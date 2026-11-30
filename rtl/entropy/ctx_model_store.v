@@ -213,7 +213,9 @@ module ctx_model_store #(
         end else begin
             if (slice_init && !init_busy) begin
                 // synthesis translate_off
+`ifndef QUIET_SIM
                 $display("Time=%0t: [CTX_MODEL_STORE] slice_init received, starting init! slice_type=%0d, qp=%0d", $time, slice_type, qp_in);
+`endif
                 // synthesis translate_on
                 init_stype_r <= slice_type;
                 init_qp_r    <= qp_in;
@@ -221,7 +223,9 @@ module ctx_model_store #(
                 init_busy    <= 1'b1;
             end else if (init_busy) begin
                 // synthesis translate_off
+`ifndef QUIET_SIM
                 $display("Time=%0t: [CTX_MODEL_STORE] Init ctx=%0d, init_val=%0d, state=%b", $time, init_cnt, get_init_val(init_stype_r, init_cnt), compute_state(get_init_val(init_stype_r, init_cnt), init_qp_r));
+`endif
                 // synthesis translate_on
                 ctx_mem[init_cnt] <= compute_state(
                                          get_init_val(init_stype_r, init_cnt),
@@ -229,7 +233,9 @@ module ctx_model_store #(
                 if (init_cnt == (N_CTX - 1)) begin
                     init_busy <= 1'b0;
                     // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [CTX_MODEL_STORE] Initialization complete!", $time);
+`endif
                     // synthesis translate_on
                 end else begin
                     init_cnt  <= init_cnt + {{(CTX_ID_W-1){1'b0}}, 1'b1};

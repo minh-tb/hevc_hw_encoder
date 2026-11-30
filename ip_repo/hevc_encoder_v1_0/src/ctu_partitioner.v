@@ -49,7 +49,10 @@
 `include "parameter_pkg.vh"
 `include "hevc_interfaces.vh"
 
-module ctu_partitioner (
+module ctu_partitioner #(
+    parameter FRAME_WIDTH  = `DEFAULT_FRAME_WIDTH,
+    parameter FRAME_HEIGHT = `DEFAULT_FRAME_HEIGHT
+)(
     input  wire         clk,
     input  wire         rst_n,
 
@@ -60,6 +63,8 @@ module ctu_partitioner (
     output wire         ctu_ready,
     output wire         ctu_accepted,
     input  wire         ctu_is_last,
+    input  wire [`CTU_COORD_WIDTH-1:0] ctu_x,
+    input  wire [`CTU_COORD_WIDTH-1:0] ctu_y,
 
     //-------------------------------------------------------------------------
     // CU output stream to mode_decision
@@ -138,6 +143,27 @@ module ctu_partitioner (
     reg        cur_is_last_ctu;
     assign cu_is_last_ctu = cur_is_last_ctu;
 
+    // Active CTU dimensions inside frame boundary (Clause 7.3.8.4)
+    // X/Z-safe for unit testbenches that leave ctu_x/ctu_y unconnected.
+    wire ctu_x_known = (^ctu_x === 1'b0) || (^ctu_x === 1'b1);
+    wire ctu_y_known = (^ctu_y === 1'b0) || (^ctu_y === 1'b1);
+    wire [`CTU_COORD_WIDTH-1:0] eff_ctu_x = ctu_x_known ? ctu_x : {`CTU_COORD_WIDTH{1'b0}};
+    wire [`CTU_COORD_WIDTH-1:0] eff_ctu_y = ctu_y_known ? ctu_y : {`CTU_COORD_WIDTH{1'b0}};
+
+    wire [11:0] rem_frame_w = FRAME_WIDTH  - ({6'd0, eff_ctu_x} << 6);
+    wire [11:0] rem_frame_h = FRAME_HEIGHT - ({6'd0, eff_ctu_y} << 6);
+    wire [6:0]  next_eff_w  = (rem_frame_w >= 12'd64) ? 7'd64 : rem_frame_w[6:0];
+    wire [6:0]  next_eff_h  = (rem_frame_h >= 12'd64) ? 7'd64 : rem_frame_h[6:0];
+
+    reg [6:0] ctu_eff_w;
+    reg [6:0] ctu_eff_h;
+
+    wire top_oob_split = (top_depth < 2'd3) &&
+                         (({1'b0, top_x} + top_size > ctu_eff_w) ||
+                          ({1'b0, top_y} + top_size > ctu_eff_h));
+    wire oob_c1_in = ({1'b0, top_x} + {1'b0, half_size}) < ctu_eff_w;
+    wire oob_c2_in = ({1'b0, top_y} + {1'b0, half_size}) < ctu_eff_h;
+
     always @(posedge clk) begin
         if (!rst_n) begin
             state           <= S_IDLE;
@@ -145,6 +171,8 @@ module ctu_partitioner (
             cu_valid        <= 1'b0;
             leaf_count      <= 7'd0;
             cur_is_last_ctu <= 1'b0;
+            ctu_eff_w       <= 7'd64;
+            ctu_eff_h       <= 7'd64;
             for (ki = 0; ki < STACK_DEPTH; ki = ki + 1)
                 stack[ki] <= {STACK_W{1'b0}};
         end else begin
@@ -157,6 +185,8 @@ module ctu_partitioner (
                     if (ctu_valid) begin
                         leaf_count      <= 7'd0;
                         cur_is_last_ctu <= ctu_is_last;
+                        ctu_eff_w       <= next_eff_w;
+                        ctu_eff_h       <= next_eff_h;
 
                         // Push root CU: x=0, y=0, size=64, depth=0
                         stack[0] <= {6'd0, 6'd0, 7'd64, 2'd0};
@@ -173,6 +203,32 @@ module ctu_partitioner (
                         // Stack empty — CTU fully partitioned
                         state    <= S_IDLE;
                         cu_valid <= 1'b0;
+                    end else if (top_oob_split) begin
+                        // Clause 7.3.8.4: auto-split CUs overlapping picture border
+                        // without asserting cu_valid / coding split_cu_flag
+                        cu_valid <= 1'b0;
+                        case ({oob_c1_in, oob_c2_in})
+                            2'b11: begin
+                                stack[sp-1+3] <= {top_x, top_y, {1'b0, half_size}, top_depth + 2'd1};
+                                stack[sp-1+2] <= {top_x + half_size, top_y, {1'b0, half_size}, top_depth + 2'd1};
+                                stack[sp-1+1] <= {top_x, top_y + half_size, {1'b0, half_size}, top_depth + 2'd1};
+                                stack[sp-1]   <= {top_x + half_size, top_y + half_size, {1'b0, half_size}, top_depth + 2'd1};
+                                sp <= sp + 4'd3;
+                            end
+                            2'b10: begin
+                                stack[sp-1+1] <= {top_x, top_y, {1'b0, half_size}, top_depth + 2'd1};
+                                stack[sp-1]   <= {top_x + half_size, top_y, {1'b0, half_size}, top_depth + 2'd1};
+                                sp <= sp + 4'd1;
+                            end
+                            2'b01: begin
+                                stack[sp-1+1] <= {top_x, top_y, {1'b0, half_size}, top_depth + 2'd1};
+                                stack[sp-1]   <= {top_x, top_y + half_size, {1'b0, half_size}, top_depth + 2'd1};
+                                sp <= sp + 4'd1;
+                            end
+                            default: begin
+                                stack[sp-1] <= {top_x, top_y, {1'b0, half_size}, top_depth + 2'd1};
+                            end
+                        endcase
                     end else begin
                         // Present current top CU
                         cu_valid       <= 1'b1;
@@ -219,8 +275,8 @@ module ctu_partitioner (
         end
     end
 
-    // The CU is the last in the CTU if its bottom-right corner reaches (64,64)
-    assign cu_is_last_in_ctu = ({1'b0, cu_x} + cu_size == 7'd64) && ({1'b0, cu_y} + cu_size == 7'd64);
+    // The CU is the last in the CTU if its bottom-right corner reaches (ctu_eff_w, ctu_eff_h)
+    assign cu_is_last_in_ctu = ({1'b0, cu_x} + cu_size == ctu_eff_w) && ({1'b0, cu_y} + cu_size == ctu_eff_h);
 
     //-------------------------------------------------------------------------
     // Simulation checks

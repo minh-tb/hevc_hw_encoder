@@ -251,11 +251,13 @@ module db_filter_chroma (
     // Simulation checks
     //-------------------------------------------------------------------------
     // synthesis translate_off
+`ifndef QUIET_SIM
     always @(posedge clk) begin
         if (rst_n && in_valid && in_ready && bs == 2'd1)
             $display("INFO  [db_filter_chroma] BS=1 chroma edge skipped (spec correct) QP=%0d",
                      edge_qp);
     end
+`endif
     // synthesis translate_on
 
 endmodule

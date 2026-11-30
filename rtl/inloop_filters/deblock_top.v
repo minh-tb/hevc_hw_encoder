@@ -174,28 +174,51 @@ module deblock_top (
     assign cur_comp  = is_luma ? 2'd0 :
                        (pass == PASS_CB_VERT || pass == PASS_CB_HORIZ) ? 2'd1 : 2'd2;
 
-    wire [2:0] max_edge_stage = is_luma ? 3'd7 : 3'd3;
-    wire [3:0] cur_edge_block = {edge_stage, 1'b0}; // 0, 2, 4, 6, 8, 10, 12, 14
-    wire [3:0] max_pos        = is_luma ? 4'd15 : 4'd7;
+    // Active CTU dimensions inside picture boundary (supports partial edge/bottom CTUs)
+    wire [11:0] cur_ctu_px_x = {cur_ctu_x[5:0], 6'd0};
+    wire [11:0] cur_ctu_px_y = {cur_ctu_y[5:0], 6'd0};
+    wire [11:0] eff_frame_w  = (cur_frame_w > 12'd0) ? cur_frame_w : 12'd128;
+    wire [11:0] eff_frame_h  = (cur_frame_h > 12'd0) ? cur_frame_h : 12'd128;
+    wire [11:0] rem_w_y      = (eff_frame_w > cur_ctu_px_x) ? (eff_frame_w - cur_ctu_px_x) : 12'd64;
+    wire [11:0] rem_h_y      = (eff_frame_h > cur_ctu_px_y) ? (eff_frame_h - cur_ctu_px_y) : 12'd64;
+    wire [6:0]  ctu_w_y      = (rem_w_y >= 12'd64) ? 7'd64 : rem_w_y[6:0];
+    wire [6:0]  ctu_h_y      = (rem_h_y >= 12'd64) ? 7'd64 : rem_h_y[6:0];
+    wire [5:0]  ctu_w_c      = ctu_w_y[6:1];
+    wire [5:0]  ctu_h_c      = ctu_h_y[6:1];
+    wire [6:0]  pic_w_ctus   = eff_frame_w[11:6] + (|eff_frame_w[5:0] ? 7'd1 : 7'd0);
+
+    wire [3:0] max_edge_stage_vert  = is_luma ? (ctu_w_y[6:3] - 4'd1) : {1'b0, (ctu_w_c[5:3] - 3'd1)};
+    wire [3:0] max_edge_stage_horiz = is_luma ? (ctu_h_y[6:3] - 4'd1) : {1'b0, (ctu_h_c[5:3] - 3'd1)};
+    wire [2:0] max_edge_stage       = is_vert ? max_edge_stage_vert[2:0] : max_edge_stage_horiz[2:0];
+    wire [3:0] cur_edge_block       = {edge_stage, 1'b0}; // 0, 2, 4, 6, 8, 10, 12, 14
+    wire [4:0] max_pos_vert         = is_luma ? (ctu_h_y[6:2] - 5'd1) : {1'b0, (ctu_h_c[5:2] - 4'd1)};
+    wire [4:0] max_pos_horiz        = is_luma ? (ctu_w_y[6:2] - 5'd1) : {1'b0, (ctu_w_c[5:2] - 4'd1)};
+    wire [3:0] max_pos              = is_vert ? max_pos_vert[3:0] : max_pos_horiz[3:0];
 
     wire has_left_neighbor    = (cur_ctu_x > 10'd0);
-    wire has_right_neighbor   = (cur_ctu_x < (cur_frame_w >> 6) - 10'd1);
-    wire [3:0] max_col_pos    = (has_right_neighbor && !is_vert) ? (max_pos - 4'd1) : max_pos;
+    wire has_right_neighbor   = ({1'b0, cur_ctu_x} + 11'd1) < {4'd0, pic_w_ctus};
+    wire [3:0] max_col_pos    = (has_right_neighbor && !is_vert) ? (max_pos_horiz[3:0] - 4'd1) : max_pos_horiz[3:0];
 
     // Derived edge coordinates:
     // When is_vert: edge_col is fixed for the edge (0 or tu_edge_target), edge_row sweeps along the edge (0..max_pos)
     // When !is_vert:
-    //   If is_corner_stage: edge_col is max_pos (column 15/7 of left CTU), edge_row is fixed
+    //   If is_corner_stage: edge_col is max_pos_horiz (column 15/7 of left CTU), edge_row is fixed
     //   Else: edge_col is edge_pos (0..max_col_pos), edge_row is fixed
     wire [3:0] edge_col = is_vert ? cur_edge_block :
-                          (is_corner_stage ? max_pos : edge_pos);
+                          (is_corner_stage ? max_pos_horiz[3:0] : edge_pos);
     wire [3:0] edge_row = is_vert ? edge_pos : cur_edge_block;
     wire is_ctu_boundary = (edge_stage == 3'd0);
 
     // Transition helper for next pass
     wire [2:0] next_pass = pass + 3'd1;
     wire next_is_vert = (next_pass == PASS_LUMA_VERT || next_pass == PASS_CB_VERT || next_pass == PASS_CR_VERT);
+    wire next_is_luma = (next_pass == PASS_LUMA_VERT || next_pass == PASS_LUMA_HORIZ);
     wire next_has_ctu_boundary = next_is_vert ? (cur_ctu_x > 10'd0) : (cur_ctu_y > 10'd0);
+    wire [2:0] next_start_edge = next_has_ctu_boundary ? 3'd0 : 3'd1;
+    wire [3:0] next_max_edge_stage_w = next_is_vert
+        ? (next_is_luma ? (ctu_w_y[6:3] - 4'd1) : {1'b0, (ctu_w_c[5:3] - 3'd1)})
+        : (next_is_luma ? (ctu_h_y[6:3] - 4'd1) : {1'b0, (ctu_h_c[5:3] - 3'd1)});
+    wire [2:0] next_max_edge_stage = next_max_edge_stage_w[2:0];
 
     // CU Map coordinates (Scale chroma 8x8 grid to 16x16 luma grid)
     wire [3:0] edge_col_cu;
@@ -644,9 +667,11 @@ module deblock_top (
                 S_NEXT_PASS: begin
                     if (pass == PASS_CR_HORIZ) begin
                         state <= S_DONE;
+                    end else if (next_start_edge > next_max_edge_stage) begin
+                        pass <= next_pass;
                     end else begin
-                        pass            <= pass + 3'd1;
-                        edge_stage      <= next_has_ctu_boundary ? 3'd0 : 3'd1;
+                        pass            <= next_pass;
+                        edge_stage      <= next_start_edge;
                         is_corner_stage <= (!next_is_vert && has_left_neighbor);
                         edge_pos        <= 4'd0;
                         sample_grp      <= 3'd0;
@@ -740,11 +765,13 @@ module deblock_top (
     // Simulation checks
     //-------------------------------------------------------------------------
     // synthesis translate_off
+`ifndef QUIET_SIM
     always @(posedge clk) begin
         if (rst_n && ctu_done)
             $display("INFO  [deblock_top] CTU done addr=%0d (%0d,%0d) at time=%0t",
                      cur_ctu_addr, cur_ctu_x, cur_ctu_y, $time);
     end
+`endif
     // synthesis translate_on
 
 endmodule

@@ -13,8 +13,15 @@ set_clock_uncertainty 0.200 [get_clocks clk]
 
 # 2. Input / Output Delay Constraints
 # Assuming ~20% cycle time budget for external inter-die / board delay
-set_input_delay -clock clk -max 1.111 [get_ports -filter {DIRECTION == IN && NAME !~ "*clk*"}]
-set_input_delay -clock clk -min 0.250 [get_ports -filter {DIRECTION == IN && NAME !~ "*clk*"}]
+set _xlnx_shared_i0 [get_ports -filter {DIRECTION == IN && NAME !~ "*clk*"}]
+set_input_delay -clock clk -max 1.111 $_xlnx_shared_i0
+set_input_delay -clock clk -min 0.250 $_xlnx_shared_i0
 
-set_output_delay -clock clk -max 1.111 [all_outputs]
-set_output_delay -clock clk -min 0.250 [all_outputs]
+set _xlnx_shared_i1 [all_outputs]
+set_output_delay -clock clk -max 1.111 $_xlnx_shared_i1
+set_output_delay -clock clk -min 0.250 $_xlnx_shared_i1
+
+set_clock_uncertainty 0.200 [get_clocks clk]
+set_clock_uncertainty -setup 0.200 [get_clocks clk]
+set_clock_uncertainty -hold 0.000 [get_clocks clk]
+set_clock_uncertainty -setup 0.200 [get_clocks clk]

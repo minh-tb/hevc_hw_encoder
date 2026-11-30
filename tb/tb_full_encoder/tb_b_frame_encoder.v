@@ -33,6 +33,7 @@ module tb_b_frame_encoder;
     reg         encode_start;
     reg  [15:0] total_frames;
     wire        encode_done;
+    wire        frame_done;
 
     reg         in_valid;
     wire        in_ready;
@@ -104,6 +105,21 @@ module tb_b_frame_encoder;
     localparam BITSTREAM_OUT = "str_b_frame_high_motion.bin";
     localparam RECON_OUT = "hw_recon_high_motion.yuv";
     localparam RECON_PRE_OUT = "hw_recon_pre_high_motion.yuv";
+`elsif CFG_720P_60F
+    localparam CFG_QP = 6'd27;
+    localparam BITSTREAM_OUT = "str_b_frame_720p_60f.bin";
+    localparam RECON_OUT = "hw_recon_720p_60f.yuv";
+    localparam RECON_PRE_OUT = "hw_recon_pre_720p_60f.yuv";
+`elsif CFG_720P
+    localparam CFG_QP = 6'd27;
+    localparam BITSTREAM_OUT = "str_b_frame_720p.bin";
+    localparam RECON_OUT = "hw_recon_720p.yuv";
+    localparam RECON_PRE_OUT = "hw_recon_pre_720p.yuv";
+`elsif CFG_15_FRAMES
+    localparam CFG_QP = 6'd27;
+    localparam BITSTREAM_OUT = "str_b_frame_15f.bin";
+    localparam RECON_OUT = "hw_recon_15f.yuv";
+    localparam RECON_PRE_OUT = "hw_recon_pre_15f.yuv";
 `elsif ENABLE_RC
     localparam CFG_QP = 6'd29;
 `ifdef CFG_SAO_ENABLE
@@ -142,6 +158,18 @@ module tb_b_frame_encoder;
     localparam HEX_FILE_Y = "high_motion_y.hex";
     localparam HEX_FILE_U = "high_motion_u.hex";
     localparam HEX_FILE_V = "high_motion_v.hex";
+`elsif CFG_720P_60F
+    localparam HEX_FILE_Y = "foreman720p_60f_y.hex";
+    localparam HEX_FILE_U = "foreman720p_60f_u.hex";
+    localparam HEX_FILE_V = "foreman720p_60f_v.hex";
+`elsif CFG_720P
+    localparam HEX_FILE_Y = "foreman720p_10f_y.hex";
+    localparam HEX_FILE_U = "foreman720p_10f_u.hex";
+    localparam HEX_FILE_V = "foreman720p_10f_v.hex";
+`elsif CFG_15_FRAMES
+    localparam HEX_FILE_Y = "foreman15_y.hex";
+    localparam HEX_FILE_U = "foreman15_u.hex";
+    localparam HEX_FILE_V = "foreman15_v.hex";
 `else
     localparam HEX_FILE_Y = "foreman_y.hex";
     localparam HEX_FILE_U = "foreman_u.hex";
@@ -156,6 +184,9 @@ module tb_b_frame_encoder;
     localparam FRAME_PIXELS_Y  = TB_WIDTH * TB_HEIGHT;
     localparam FRAME_PIXELS_C  = (TB_WIDTH / 2) * (TB_HEIGHT / 2);
     localparam CHROMA_WIDTH    = TB_WIDTH / 2;
+    localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
+    localparam DRAM_ADDR_BITS  = (TB_WIDTH * TB_HEIGHT > 65536) ? 24 : 20;
+    localparam DRAM_WORDS      = (1 << (DRAM_ADDR_BITS - 5));
 
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
     hevc_encoder_top #(
@@ -202,7 +233,7 @@ module tb_b_frame_encoder;
         .axi_rready(axi_rready),
         .axi_rdata(axi_rdata),
         .axi_rlast(axi_rlast),
-        .frame_done(),
+        .frame_done(frame_done),
         .cfg_base_qp(CFG_QP),
         .cfg_gop_structure(`DEFAULT_GOP_STRUCTURE),
         .cfg_rc_enable(CFG_RC[0]),
@@ -215,11 +246,11 @@ module tb_b_frame_encoder;
         .status_vbv_fullness_pct()
     );
 
-    // Mock DRAM Memory (4MB)
-    reg [255:0] dram_mem [0:131071];
+    // Mock DRAM Memory (1MB for 128x128, 16MB for HD)
+    reg [255:0] dram_mem [0:DRAM_WORDS-1];
     integer i_mem;
     initial begin
-        for (i_mem = 0; i_mem < 131072; i_mem = i_mem + 1) dram_mem[i_mem] = 256'd0;
+        for (i_mem = 0; i_mem < DRAM_WORDS; i_mem = i_mem + 1) dram_mem[i_mem] = 256'd0;
     end
 
     // AXI Write Channel
@@ -242,13 +273,13 @@ module tb_b_frame_encoder;
             if (w_active && axi_wvalid && axi_wready) begin : mem_write_with_strb
                 reg [255:0] cur_mem_word;
                 integer b_idx;
-                cur_mem_word = dram_mem[waddr_reg[19:5]];
+                cur_mem_word = dram_mem[waddr_reg[DRAM_ADDR_BITS-1:5]];
                 for (b_idx = 0; b_idx < 32; b_idx = b_idx + 1) begin
                     if (axi_wstrb[b_idx]) begin
                         cur_mem_word[b_idx*8 +: 8] = axi_wdata[b_idx*8 +: 8];
                     end
                 end
-                dram_mem[waddr_reg[19:5]] <= cur_mem_word;
+                dram_mem[waddr_reg[DRAM_ADDR_BITS-1:5]] <= cur_mem_word;
                 // $display("Time=%0t: [TB_AXI_W] beat_idx=%0d addr=0x%0h strb=0x%0h data=0x%0h result=0x%0h", 
                 //          $time, waddr_reg[19:5], waddr_reg, axi_wstrb, axi_wdata, cur_mem_word);
                 waddr_reg <= waddr_reg + 32;
@@ -282,7 +313,7 @@ module tb_b_frame_encoder;
                 raddr_reg   <= axi_araddr;
                 axi_rvalid  <= 1'b1;
                 axi_rlast   <= (axi_arlen == 0);
-                axi_rdata   <= dram_mem[axi_araddr[19:5]];
+                axi_rdata   <= dram_mem[axi_araddr[DRAM_ADDR_BITS-1:5]];
                 // $display("Time=%0t: [TB_AXI_AR] beat_idx=%0d addr=0x%0h rdata=0x%0h", 
                 //          $time, axi_araddr[19:5], axi_araddr, dram_mem[axi_araddr[19:5]]);
             end else if (r_active && axi_rvalid && axi_rready) begin
@@ -293,7 +324,7 @@ module tb_b_frame_encoder;
                 end else begin
                     rlen_cnt    <= rlen_cnt - 1;
                     raddr_reg   <= raddr_reg + 32;
-                    axi_rdata   <= dram_mem[(raddr_reg + 32) >> 5];
+                    axi_rdata   <= dram_mem[((raddr_reg + 32) >> 5) & (DRAM_WORDS - 1)];
                     axi_rlast   <= (rlen_cnt == 1);
                     // $display("Time=%0t: [TB_AXI_R] beat_idx=%0d addr=0x%0h rdata=0x%0h", 
                     //          $time, (raddr_reg + 32) >> 5, raddr_reg + 32, dram_mem[(raddr_reg + 32) >> 5]);
@@ -339,10 +370,10 @@ module tb_b_frame_encoder;
         $display("[%0t] Starting B-Frame & Multi-CTU Encoder with Real Video (%0dx%0d %0db, %0d Frames, %0d CTUs/frame)...",
                  $time, TB_WIDTH, TB_HEIGHT, `PIXEL_WIDTH, TOTAL_FRAMES, TOTAL_CTUS);
         @(posedge clk);
-        encode_start = 1;
-        total_frames = TOTAL_FRAMES;
+        encode_start <= 1'b1;
+        total_frames <= TOTAL_FRAMES;
         @(posedge clk);
-        encode_start = 0;
+        encode_start <= 1'b0;
 
         // ---------------------------------------------------------------------
         // Multi-Frame Streaming Loop (Foreman Frames 0 to TOTAL_FRAMES-1)
@@ -350,7 +381,9 @@ module tb_b_frame_encoder;
         for (f_idx = 0; f_idx < TOTAL_FRAMES; f_idx = f_idx + 1) begin
             $display("[%0t] Streaming Frame %0d/%0d (%0d CTUs)...", $time, f_idx, TOTAL_FRAMES, TOTAL_CTUS);
             for (ctu_idx = 0; ctu_idx < TOTAL_CTUS; ctu_idx = ctu_idx + 1) begin
+`ifndef QUIET_SIM
                 $display("[%0t] Streaming Frame %0d CTU %0d/%0d...", $time, f_idx, ctu_idx, TOTAL_CTUS);
+`endif
                 for (pix_idx = 0; pix_idx < `CTU_LUMA_SAMPLES; pix_idx = pix_idx + 1) begin
                     lx = pix_idx % `CTU_SIZE;
                     ly = pix_idx / `CTU_SIZE;
@@ -361,20 +394,20 @@ module tb_b_frame_encoder;
                     fcx = (ctu_idx % CTUS_X) * (`CTU_SIZE / 2) + cx;
                     fcy = (ctu_idx / CTUS_X) * (`CTU_SIZE / 2) + cy;
 
-                    in_valid = 1'b1;
-                    in_pixel_y = foreman_mem_y[f_idx*FRAME_PIXELS_Y + fy * TB_WIDTH + fx];
-                    in_pixel_u = foreman_mem_u[f_idx*FRAME_PIXELS_C + fcy * CHROMA_WIDTH + fcx];
-                    in_pixel_v = foreman_mem_v[f_idx*FRAME_PIXELS_C + fcy * CHROMA_WIDTH + fcx];
-                    wait(in_ready);
+                    in_valid   <= 1'b1;
+                    in_pixel_y <= foreman_mem_y[f_idx*FRAME_PIXELS_Y + ((fy  < TB_HEIGHT)     ? fy  : (TB_HEIGHT     - 1)) * TB_WIDTH     + ((fx  < TB_WIDTH)     ? fx  : (TB_WIDTH     - 1))];
+                    in_pixel_u <= foreman_mem_u[f_idx*FRAME_PIXELS_C + ((fcy < CHROMA_HEIGHT) ? fcy : (CHROMA_HEIGHT - 1)) * CHROMA_WIDTH + ((fcx < CHROMA_WIDTH) ? fcx : (CHROMA_WIDTH - 1))];
+                    in_pixel_v <= foreman_mem_v[f_idx*FRAME_PIXELS_C + ((fcy < CHROMA_HEIGHT) ? fcy : (CHROMA_HEIGHT - 1)) * CHROMA_WIDTH + ((fcx < CHROMA_WIDTH) ? fcx : (CHROMA_WIDTH - 1))];
                     @(posedge clk);
+                    while (!in_ready) @(posedge clk);
                 end
-                in_valid = 0;
+                in_valid <= 1'b0;
                 repeat(100) @(posedge clk);
             end
 
             // Wait for Frame completion before starting next frame, except for the last frame
             if (f_idx < TOTAL_FRAMES - 1) begin
-                while (!uut.sync_frame_done_pulse) @(posedge clk);
+                while (!frame_done) @(posedge clk);
                 @(posedge clk);
             end
         end
@@ -416,19 +449,19 @@ module tb_b_frame_encoder;
 
     always @(posedge clk) begin
         if (uut.filter_out_valid && uut.filter_out_ready) begin
-            if (uut.filter_out_comp == 2'd0)
+            if (uut.filter_out_comp == 2'd0 && uut.filter_out_x < TB_WIDTH && uut.filter_out_y < TB_HEIGHT)
                 hw_recon_y[uut.gop_frame_poc][uut.filter_out_y * TB_WIDTH + uut.filter_out_x] <= uut.filter_out_pixel;
-            else if (uut.filter_out_comp == 2'd1)
+            else if (uut.filter_out_comp == 2'd1 && uut.filter_out_x < CHROMA_WIDTH && uut.filter_out_y < CHROMA_HEIGHT)
                 hw_recon_cb[uut.gop_frame_poc][uut.filter_out_y * CHROMA_WIDTH + uut.filter_out_x] <= uut.filter_out_pixel;
-            else if (uut.filter_out_comp == 2'd2)
+            else if (uut.filter_out_comp == 2'd2 && uut.filter_out_x < CHROMA_WIDTH && uut.filter_out_y < CHROMA_HEIGHT)
                 hw_recon_cr[uut.gop_frame_poc][uut.filter_out_y * CHROMA_WIDTH + uut.filter_out_x] <= uut.filter_out_pixel;
         end
         if (uut.recon_out_valid) begin
-            if (uut.recon_out_comp == 2'd0)
+            if (uut.recon_out_comp == 2'd0 && uut.abs_recon_x < TB_WIDTH && uut.abs_recon_y < TB_HEIGHT)
                 hw_pre_recon_y[uut.gop_frame_poc][uut.abs_recon_y * TB_WIDTH + uut.abs_recon_x] <= uut.recon_out_pixel;
-            else if (uut.recon_out_comp == 2'd1)
+            else if (uut.recon_out_comp == 2'd1 && uut.abs_recon_x_chr < CHROMA_WIDTH && uut.abs_recon_y_chr < CHROMA_HEIGHT)
                 hw_pre_recon_cb[uut.gop_frame_poc][uut.abs_recon_y_chr * CHROMA_WIDTH + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
-            else if (uut.recon_out_comp == 2'd2)
+            else if (uut.recon_out_comp == 2'd2 && uut.abs_recon_x_chr < CHROMA_WIDTH && uut.abs_recon_y_chr < CHROMA_HEIGHT)
                 hw_pre_recon_cr[uut.gop_frame_poc][uut.abs_recon_y_chr * CHROMA_WIDTH + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
         end
     end
@@ -735,9 +768,9 @@ module tb_b_frame_encoder;
         end
     end
 
-    // Watchdog (100 x 100ms = 10s sim time)
+    // Watchdog (scaled with TOTAL_FRAMES: base 10s + 1s/frame sim time)
     initial begin
-        repeat(100) #100000000;
+        repeat(100 + TOTAL_FRAMES * 10) #100000000;
         $display("ERROR: Simulation timeout reached!");
         $finish;
     end

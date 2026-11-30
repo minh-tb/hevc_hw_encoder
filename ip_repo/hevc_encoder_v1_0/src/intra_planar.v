@@ -285,10 +285,12 @@ module intra_planar (
     // Simulation checks
     //-------------------------------------------------------------------------
     // synthesis translate_off
+`ifndef QUIET_SIM
     always @(posedge clk) begin
         if (rst_n && state == S_COMPUTE && out_valid && out_last)
             $display("INFO  [intra_planar] block done size=%0d", N);
     end
+`endif
     // synthesis translate_on
 
 endmodule

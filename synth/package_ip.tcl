@@ -109,8 +109,11 @@ set rtl_files [list \
 add_files -norecurse $rtl_files
 set_property file_type "SystemVerilog" [get_files $rtl_files]
 
-# 5. Add Constraints
-add_files -norecurse "synth/hevc_encoder_top.xdc"
+# 5. Constraints
+# Standalone OOC constraints (synth/hevc_encoder_top.xdc) are intentionally excluded
+# from the packaged Block Design IP so the core cleanly inherits its clock from the parent
+# Block Design (clk_wiz / Zynq PS) without conflicting create_clock (TIMING-6/7/8) or
+# scoped all_outputs (Vivado 12-1765) critical warnings.
 
 # Set project top and include directories
 set_property top $top_module [current_fileset]

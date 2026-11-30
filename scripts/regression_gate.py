@@ -24,10 +24,30 @@ def run_decoder(bitstream="str_b_frame.bin", output_yuv="dec_gate.yuv", enable_l
     
     print(f"Running Decoder: {' '.join(cmd)}")
     try:
-        subprocess.run(cmd, env=env, check=True)
-    except subprocess.CalledProcessError as e:
-        print(f"Error running decoder: {e}")
-        sys.exit(1)
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        tail = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if line.startswith("DEC_BIN ") or line.startswith("[BITSTREAM READ]"):
+                continue
+            print(line, end="")
+            tail.append(line.rstrip())
+            if len(tail) > 30:
+                tail.pop(0)
+        rc = proc.wait()
+        if rc != 0:
+            print(f"Error running decoder (exit code {rc}). Last lines:")
+            for ln in tail:
+                print("  ", ln)
+            sys.exit(1)
     except FileNotFoundError:
         print(f"Decoder executable not found at {decoder_exe}")
         sys.exit(1)
@@ -56,7 +76,16 @@ def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, heigh
                     sys.exit(1)
                 print(f"Reached EOF after {f} frames.")
                 break
-                
+
+            if len(hw_data) == bytes_per_frame and hw_data == dec_data:
+                frames_checked += 1
+                print(f"\n--- Frame {f} ---")
+                print(f"  [Y ] Exact: {luma_size}/{luma_size} (100.00%) | Max Diff:   0 | Avg Diff: 0.0000")
+                print(f"  [Cb] Exact: {chroma_size}/{chroma_size} (100.00%) | Max Diff:   0 | Avg Diff: 0.0000")
+                print(f"  [Cr] Exact: {chroma_size}/{chroma_size} (100.00%) | Max Diff:   0 | Avg Diff: 0.0000")
+                print(f"  [Total] Exact: {samples_per_frame}/{samples_per_frame} (100.00%) | Max Diff:   0 | Avg Diff: 0.0000")
+                continue
+
             hw_samples = struct.unpack(f"<{samples_per_frame}H", hw_data)
             dec_samples = struct.unpack(f"<{samples_per_frame}H", dec_data)
             frames_checked += 1
@@ -232,6 +261,8 @@ def main():
     parser.add_argument("--transcript", default="transcript_3frames.log", help="Simulation transcript (default: transcript_3frames.log)")
     parser.add_argument("--phase1", action="store_true", help="Deprecated (unmasked full verification is now standard)")
     parser.add_argument("--num-frames", type=int, default=3, help="Number of frames (default: 3)")
+    parser.add_argument("--width", type=int, default=128, help="Frame width in pixels (default: 128)")
+    parser.add_argument("--height", type=int, default=128, help="Frame height in pixels (default: 128)")
     args = parser.parse_args()
     if args.dec_yuv is None:
         # Never let an unfiltered decode overwrite the post-filter golden dec_gate.yuv
@@ -240,7 +271,7 @@ def main():
     print_metadata(args.bitstream, enable_loop_filters=args.enable_loop_filters)
     
     run_decoder(bitstream=args.bitstream, output_yuv=args.dec_yuv, enable_loop_filters=args.enable_loop_filters)
-    compare_yuvs(hw_yuv=args.hw_yuv, dec_yuv=args.dec_yuv, num_frames=args.num_frames, enable_loop_filters=args.enable_loop_filters, phase1=args.phase1)
+    compare_yuvs(hw_yuv=args.hw_yuv, dec_yuv=args.dec_yuv, width=args.width, height=args.height, num_frames=args.num_frames, enable_loop_filters=args.enable_loop_filters, phase1=args.phase1)
     parse_transcript(args.transcript)
 
 if __name__ == "__main__":

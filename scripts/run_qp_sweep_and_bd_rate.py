@@ -102,6 +102,7 @@ sys.path.insert(0, os.path.join(WORKSPACE, "scripts"))
 from calc_psnr_ssim import evaluate_yuv_sequence
 from calc_bd_rate import bd_rate, bd_psnr
 import plot_rd_curves
+import run_xsim
 
 def verify_bit_exact(hw_yuv, dec_yuv, width=128, height=128, frames=3):
     """Verifies sample-by-sample bit-exact match between HW reconstruction and HM decoded YUV."""
@@ -144,7 +145,7 @@ def verify_bit_exact(hw_yuv, dec_yuv, width=128, height=128, frames=3):
     print(f"  [Bit-Exact Conformance] Total Exact: {total_exact}/{total_samples} ({exact_pct:.2f}%) | Max Diff: {global_max_diff}")
     return (global_max_diff == 0), global_max_diff
 
-def run_hw_encoder(qp, force=False):
+def run_hw_encoder(qp, force=False, sim="modelsim"):
     bin_file = os.path.join(WORKSPACE, f"str_b_frame_qp{qp}.bin")
     rec_file = os.path.join(WORKSPACE, f"hw_recon_qp{qp}.yuv")
     dec_file = os.path.join(WORKSPACE, f"dec_hw_qp{qp}.yuv")
@@ -166,6 +167,26 @@ def run_hw_encoder(qp, force=False):
         print(f"      Bitstream: {bin_file} ({os.path.getsize(bin_file)} bytes)")
         print(f"      Recon YUV: {rec_file} ({os.path.getsize(rec_file)} bytes)")
         print(f"=======================================================")
+    elif sim == "xsim":
+        # Clean up stale files before simulation
+        for f in [bin_file, rec_file, dec_file, default_bin, default_rec]:
+            if os.path.exists(f):
+                try: os.remove(f)
+                except: pass
+
+        print(f"\n=======================================================")
+        print(f" [HW] Running HW Encoder Simulation (Vivado xsim): QP = {qp}")
+        print(f"=======================================================")
+        try:
+            run_xsim.run_xsim_profile(
+                mode=f"qp{qp}",
+                frames=FRAMES,
+                verify=False,
+                verbose=False,
+            )
+        except Exception as e:
+            print(f"  [ERROR] xsim failed for QP={qp}: {e}")
+            return None
     else:
         # Clean up stale files before simulation
         for f in [bin_file, rec_file, dec_file, default_bin, default_rec]:
@@ -353,13 +374,22 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description="Multi-QP Rate-Distortion Sweeper & BD-Rate Evaluator")
     parser.add_argument("-f", "--force", action="store_true", help="Force re-running HW simulation and HM encoder")
+    parser.add_argument(
+        "--sim",
+        choices=("auto", "xsim", "modelsim"),
+        default="auto",
+        help="RTL simulator backend (default: auto, prefers Vivado xsim if installed)",
+    )
     args = parser.parse_args()
+
+    active_sim = "xsim" if (args.sim == "xsim" or (args.sim == "auto" and run_xsim.has_xsim())) else "modelsim"
 
     print("================================================================================")
     print("      MULTI-QP RATE-DISTORTION (RD) BENCHMARKING & BD-RATE EVALUATION           ")
     print("================================================================================")
     print(f"Sequence: Foreman 128x128 10-bit ({FRAMES} frames)")
     print(f"QPs to evaluate: {QP_LIST}")
+    print(f"Simulator: {active_sim}")
     if args.force:
         print("Mode: FORCED RE-SIMULATION (ignoring cached outputs)")
 
@@ -371,7 +401,7 @@ def main():
         import concurrent.futures
         print(f"\n[ORCHESTRATOR] Launching concurrent HW simulation workers for QPs: {QP_LIST}...")
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            future_to_qp = {executor.submit(run_hw_encoder, qp, force=args.force): qp for qp in QP_LIST}
+            future_to_qp = {executor.submit(run_hw_encoder, qp, force=args.force, sim=active_sim): qp for qp in QP_LIST}
             res_dict = {}
             for future in concurrent.futures.as_completed(future_to_qp):
                 qp = future_to_qp[future]
@@ -443,8 +473,9 @@ def main():
         plot_rd_curves.generate_svg_rd_curve(sweep_data, svg_out)
 
     finally:
-        # 7. Restore ModelSim work library to default QP=29 compilation
-        restore_default_modelsim()
+        # 7. Restore ModelSim work library to default QP=29 compilation (ModelSim flow only)
+        if active_sim == "modelsim":
+            restore_default_modelsim()
 
 if __name__ == "__main__":
     main()

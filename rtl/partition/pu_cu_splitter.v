@@ -257,7 +257,11 @@ module pu_cu_splitter (
                                     7'b0001???: init_log2 = 3'd3; // 8  → 3
                                     default:    init_log2 = 3'd3;
                                 endcase
+                                // synthesis translate_off
+`ifndef QUIET_SIM
                                 $display("Time=%0t: [pu_cu_splitter] S_PU_OUT lcu_size=%0d init_log2=%0d", $time, lcu_size, init_log2);
+`endif
+                                // synthesis translate_on
                                 if (lcu_size == 7'd64) begin
                                     tu_stack[3] <= {lcu_x,                 lcu_y,                 3'd5, 3'd1, 2'd0}; // TL
                                     tu_stack[2] <= {lcu_x + 6'd32, lcu_y,                 3'd5, 3'd1, 2'd0}; // TR
@@ -319,7 +323,11 @@ module pu_cu_splitter (
                 // S_TU_WAIT: waiting for split feedback
                 //--------------------------------------------------------------
                 S_TU_WAIT: begin
+                    // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [pu_cu_splitter] S_TU_WAIT valid=%0b flag=%0b", $time, tu_split_fb_valid, tu_split_fb_flag);
+`endif
+                    // synthesis translate_on
                     if (tu_split_fb_valid) begin
                         if (tu_split_fb_flag) begin
                             // Split this TU
@@ -349,7 +357,11 @@ module pu_cu_splitter (
                 //--------------------------------------------------------------
                 S_TU_OUT: begin
                     if (tu_ready) begin
-$display("Time=%0t: [pu_cu_splitter] S_TU_OUT outputting tu_size_log2=%0d tu_comp=%0d", $time, tu_top_log2, tu_top_comp);
+                        // synthesis translate_off
+`ifndef QUIET_SIM
+                        $display("Time=%0t: [pu_cu_splitter] S_TU_OUT outputting tu_size_log2=%0d tu_comp=%0d", $time, tu_top_log2, tu_top_comp);
+`endif
+                        // synthesis translate_on
                         // Output this TU
                         tu_valid          <= 1'b1;
                         tu_x              <= tu_top_x;

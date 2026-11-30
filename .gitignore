@@ -92,7 +92,15 @@ synth/vivado_output_dct/
 /walkthrough*.md
 visual_verification_dashboard.html
 
-# Vivado xsim & QuestaSim UVM build/coverage artifacts
+# Vivado xsim, Verilator, & QuestaSim UVM build/coverage artifacts
 **/build_xsim/
+build_verilator/
+*.pb
 *.ucdb
 qwave.db
+
+# Downloaded source media, release zips, and local Vivado project workspaces
+*.y4m
+demo_hevc_*.zip
+hevc_ip/
+hevc_rtl/

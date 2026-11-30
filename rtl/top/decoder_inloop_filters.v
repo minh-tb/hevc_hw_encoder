@@ -12,7 +12,10 @@
 
 `include "parameter_pkg.vh"
 
-module decoder_inloop_filters (
+module decoder_inloop_filters #(
+    parameter FRAME_WIDTH  = `DEFAULT_FRAME_WIDTH,
+    parameter FRAME_HEIGHT = `DEFAULT_FRAME_HEIGHT
+)(
     input  wire         clk,
     input  wire         rst_n,
 
@@ -123,13 +126,15 @@ module decoder_inloop_filters (
     reg [9:0] stage_line_cb   [0:1][0:31];
     reg [9:0] stage_line_cr   [0:1][0:31];
 
+    localparam integer CTU_COLS = (FRAME_WIDTH + `CTU_SIZE - 1) >> `CTU_SIZE_LOG2;
+
     //=========================================================================
     // Cross-CTU Line Buffers and Column Buffers (Phase 2 Deblocking)
     //=========================================================================
-    // 4-row Line Buffer (holds bottom rows of CTU row above; up to 128 px wide)
-    reg [9:0] line_buf_luma [0:3][0:127];
-    reg [9:0] line_buf_cb   [0:1][0:63];
-    reg [9:0] line_buf_cr   [0:1][0:63];
+    // 4-row Line Buffer (holds bottom rows of CTU row above; FRAME_WIDTH px wide)
+    reg [9:0] line_buf_luma [0:3][0:FRAME_WIDTH-1];
+    reg [9:0] line_buf_cb   [0:1][0:(FRAME_WIDTH/2)-1];
+    reg [9:0] line_buf_cr   [0:1][0:(FRAME_WIDTH/2)-1];
 
     // 4-column Buffer (holds rightmost columns of left neighbor CTU)
     reg [9:0] col_buf_luma [0:63][0:3];
@@ -151,20 +156,20 @@ module decoder_inloop_filters (
     reg [95:0]   left_map_qp;
     reg [15:0]   left_map_edge_hor;
 
-    // Above CTU's bottom row (row 15, cols 0..31 for 2 CTUs)
-    reg [31:0]   top_map_pred_mode;
-    reg [31:0]   top_map_cbf_luma;
-    reg [31:0]   top_map_cbf_chroma;
-    reg [95:0]   top_map_ref_l0;
-    reg [95:0]   top_map_ref_l1;
-    reg [31:0]   top_map_bi_pred;
-    reg [511:0]  top_map_mvx_l0;
-    reg [511:0]  top_map_mvy_l0;
-    reg [511:0]  top_map_mvx_l1;
-    reg [511:0]  top_map_mvy_l1;
-    reg [191:0]  top_map_qp;
+    // Above CTU's bottom row (row 15, 16 blocks per CTU column)
+    reg [15:0]   top_map_pred_mode  [0:CTU_COLS-1];
+    reg [15:0]   top_map_cbf_luma   [0:CTU_COLS-1];
+    reg [15:0]   top_map_cbf_chroma [0:CTU_COLS-1];
+    reg [47:0]   top_map_ref_l0     [0:CTU_COLS-1];
+    reg [47:0]   top_map_ref_l1     [0:CTU_COLS-1];
+    reg [15:0]   top_map_bi_pred    [0:CTU_COLS-1];
+    reg [255:0]  top_map_mvx_l0     [0:CTU_COLS-1];
+    reg [255:0]  top_map_mvy_l0     [0:CTU_COLS-1];
+    reg [255:0]  top_map_mvx_l1     [0:CTU_COLS-1];
+    reg [255:0]  top_map_mvy_l1     [0:CTU_COLS-1];
+    reg [95:0]   top_map_qp         [0:CTU_COLS-1];
 
-    // 4x4 Corner Buffer (holds bottom-right of CTU 0 across CTU 2 execution)
+    // 4x4 Corner Buffer (holds bottom-right of above-left CTU)
     reg [9:0] corner_buf_luma [0:3][0:3];
     reg [9:0] corner_buf_cb   [0:1][0:3];
     reg [9:0] corner_buf_cr   [0:1][0:3];
@@ -184,10 +189,10 @@ module decoder_inloop_filters (
     integer init_i, init_j;
     initial begin
         for (init_i = 0; init_i < 4; init_i = init_i + 1)
-            for (init_j = 0; init_j < 128; init_j = init_j + 1)
+            for (init_j = 0; init_j < FRAME_WIDTH; init_j = init_j + 1)
                 line_buf_luma[init_i][init_j] = 10'd0;
         for (init_i = 0; init_i < 2; init_i = init_i + 1)
-            for (init_j = 0; init_j < 64; init_j = init_j + 1) begin
+            for (init_j = 0; init_j < (FRAME_WIDTH/2); init_j = init_j + 1) begin
                 line_buf_cb[init_i][init_j] = 10'd0;
                 line_buf_cr[init_i][init_j] = 10'd0;
             end
@@ -217,7 +222,13 @@ module decoder_inloop_filters (
     reg        dump_wait_drain;
     wire       dump_last_drained;
     reg [`CTU_COORD_WIDTH-1:0] cur_ctu_x, cur_ctu_y;
+    reg [`CTU_COORD_WIDTH-1:0] fill_ctu_x, fill_ctu_y;
     reg [`CTU_COORD_WIDTH-1:0] dump_ctu_x_q, dump_ctu_y_q;
+
+    wire [11:0] eff_pic_w = (frame_width_px  > 12'd0) ? frame_width_px  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_pic_h = (frame_height_px > 12'd0) ? frame_height_px : FRAME_HEIGHT[11:0];
+    wire [5:0]  pic_width_in_ctu  = eff_pic_w[11:6] + (|eff_pic_w[5:0] ? 6'd1 : 6'd0);
+    wire [5:0]  pic_height_in_ctu = eff_pic_h[11:6] + (|eff_pic_h[5:0] ? 6'd1 : 6'd0);
 
     // 2-slot registered output skid buffer (decouples db/SAO/dump combinational timing)
     reg        pre_out_valid;
@@ -246,8 +257,15 @@ module decoder_inloop_filters (
     assign out_abs_x = out_abs_x_r;
     assign out_abs_y = out_abs_y_r;
 
+    wire [11:0] fill_rem_w = (eff_pic_w > {fill_ctu_x, 6'd0}) ? (eff_pic_w - {fill_ctu_x, 6'd0}) : 12'd64;
+    wire [11:0] fill_rem_h = (eff_pic_h > {fill_ctu_y, 6'd0}) ? (eff_pic_h - {fill_ctu_y, 6'd0}) : 12'd64;
+    wire [6:0]  fill_eff_w = (fill_rem_w >= 12'd64) ? 7'd64 : fill_rem_w[6:0];
+    wire [6:0]  fill_eff_h = (fill_rem_h >= 12'd64) ? 7'd64 : fill_rem_h[6:0];
+    wire [13:0] fill_area_y = {7'd0, fill_eff_w} * {7'd0, fill_eff_h};
+    wire [12:0] fill_ctu_total_pix_m1 = fill_area_y[12:0] + fill_area_y[12:1] - 13'd1;
+
     wire fill_accept    = in_valid && !bank_full[fill_bank];
-    wire ctu_recon_done = fill_accept && (pixel_count == 13'd6143);
+    wire ctu_recon_done = fill_accept && (pixel_count == fill_ctu_total_pix_m1);
 
     //=========================================================================
     // Shadow Maps for Deblock (2-bank Ping-Pong)
@@ -320,17 +338,19 @@ module decoder_inloop_filters (
             left_map_qp         <= 96'd0;
             left_map_edge_hor   <= 16'd0;
 
-            top_map_pred_mode   <= 32'd0;
-            top_map_cbf_luma    <= 32'd0;
-            top_map_cbf_chroma  <= 32'd0;
-            top_map_ref_l0      <= 96'd0;
-            top_map_ref_l1      <= 96'd0;
-            top_map_bi_pred     <= 32'd0;
-            top_map_mvx_l0      <= 512'd0;
-            top_map_mvy_l0      <= 512'd0;
-            top_map_mvx_l1      <= 512'd0;
-            top_map_mvy_l1      <= 512'd0;
-            top_map_qp          <= 192'd0;
+            for (c_k = 0; c_k < CTU_COLS; c_k = c_k + 1) begin
+                top_map_pred_mode[c_k]   <= 16'd0;
+                top_map_cbf_luma[c_k]    <= 16'd0;
+                top_map_cbf_chroma[c_k]  <= 16'd0;
+                top_map_ref_l0[c_k]      <= 48'd0;
+                top_map_ref_l1[c_k]      <= 48'd0;
+                top_map_bi_pred[c_k]     <= 16'd0;
+                top_map_mvx_l0[c_k]      <= 256'd0;
+                top_map_mvy_l0[c_k]      <= 256'd0;
+                top_map_mvx_l1[c_k]      <= 256'd0;
+                top_map_mvy_l1[c_k]      <= 256'd0;
+                top_map_qp[c_k]          <= 96'd0;
+            end
             corner_pred_mode   <= 1'b0;
             corner_qp          <= 6'd0;
             corner_cbf_luma    <= 1'b0;
@@ -358,20 +378,19 @@ module decoder_inloop_filters (
                     cu_map_edge_hor_1   <= 256'd0;
                 end
 
-                if (cur_ctu_x == 0 && cur_ctu_y == 0) begin
-                    corner_pred_mode   <= proc_cu_map_pred_mode[(15*16) + 15];
-                    corner_qp          <= proc_cu_map_qp[((15*16) + 15)*6 +: 6];
-                    corner_cbf_luma    <= proc_cu_map_cbf_luma[(15*16) + 15];
-                    corner_cbf_chroma  <= proc_cu_map_cbf_chroma[(15*16) + 15];
-                    corner_ref_l0      <= proc_cu_map_ref_l0[((15*16) + 15)*3 +: 3];
-                    corner_ref_l1      <= proc_cu_map_ref_l1[((15*16) + 15)*3 +: 3];
-                    corner_bi_pred     <= proc_cu_map_bi_pred[(15*16) + 15];
-                    corner_mvx_l0      <= proc_cu_map_mvx_l0[((15*16) + 15)*16 +: 16];
-                    corner_mvy_l0      <= proc_cu_map_mvy_l0[((15*16) + 15)*16 +: 16];
-                    corner_mvx_l1      <= proc_cu_map_mvx_l1[((15*16) + 15)*16 +: 16];
-                    corner_mvy_l1      <= proc_cu_map_mvy_l1[((15*16) + 15)*16 +: 16];
-                    corner_edge_hor    <= proc_cu_map_edge_hor[(15*16) + 15];
-                end
+                // Snapshot block (15,15) from above CTU (cur_ctu_x, cur_ctu_y-1) before updating top_map[cur_ctu_x]
+                corner_pred_mode   <= top_map_pred_mode[cur_ctu_x][15];
+                corner_qp          <= top_map_qp[cur_ctu_x][15*6 +: 6];
+                corner_cbf_luma    <= top_map_cbf_luma[cur_ctu_x][15];
+                corner_cbf_chroma  <= top_map_cbf_chroma[cur_ctu_x][15];
+                corner_ref_l0      <= top_map_ref_l0[cur_ctu_x][15*3 +: 3];
+                corner_ref_l1      <= top_map_ref_l1[cur_ctu_x][15*3 +: 3];
+                corner_bi_pred     <= top_map_bi_pred[cur_ctu_x][15];
+                corner_mvx_l0      <= top_map_mvx_l0[cur_ctu_x][15*16 +: 16];
+                corner_mvy_l0      <= top_map_mvy_l0[cur_ctu_x][15*16 +: 16];
+                corner_mvx_l1      <= top_map_mvx_l1[cur_ctu_x][15*16 +: 16];
+                corner_mvy_l1      <= top_map_mvy_l1[cur_ctu_x][15*16 +: 16];
+                corner_edge_hor    <= proc_cu_map_edge_hor[(15*16) + 15];
 
                 for (c_k = 0; c_k < 16; c_k = c_k + 1) begin
                     left_map_pred_mode[c_k]              <= proc_cu_map_pred_mode[(c_k*16) + 15];
@@ -387,31 +406,17 @@ module decoder_inloop_filters (
                     left_map_qp[c_k*6 +: 6]              <= proc_cu_map_qp[((c_k*16) + 15)*6 +: 6];
                     left_map_edge_hor[c_k]               <= proc_cu_map_edge_hor[(c_k*16) + 15];
 
-                    if (cur_ctu_x[0]) begin
-                        top_map_pred_mode[16 + c_k]              <= proc_cu_map_pred_mode[(15*16) + c_k];
-                        top_map_cbf_luma[16 + c_k]               <= proc_cu_map_cbf_luma[(15*16) + c_k];
-                        top_map_cbf_chroma[16 + c_k]             <= proc_cu_map_cbf_chroma[(15*16) + c_k];
-                        top_map_ref_l0[(16 + c_k)*3 +: 3]        <= proc_cu_map_ref_l0[((15*16) + c_k)*3 +: 3];
-                        top_map_ref_l1[(16 + c_k)*3 +: 3]        <= proc_cu_map_ref_l1[((15*16) + c_k)*3 +: 3];
-                        top_map_bi_pred[16 + c_k]                <= proc_cu_map_bi_pred[(15*16) + c_k];
-                        top_map_mvx_l0[(16 + c_k)*16 +: 16]      <= proc_cu_map_mvx_l0[((15*16) + c_k)*16 +: 16];
-                        top_map_mvy_l0[(16 + c_k)*16 +: 16]      <= proc_cu_map_mvy_l0[((15*16) + c_k)*16 +: 16];
-                        top_map_mvx_l1[(16 + c_k)*16 +: 16]      <= proc_cu_map_mvx_l1[((15*16) + c_k)*16 +: 16];
-                        top_map_mvy_l1[(16 + c_k)*16 +: 16]      <= proc_cu_map_mvy_l1[((15*16) + c_k)*16 +: 16];
-                        top_map_qp[(16 + c_k)*6 +: 6]            <= proc_cu_map_qp[((15*16) + c_k)*6 +: 6];
-                    end else begin
-                        top_map_pred_mode[c_k]                   <= proc_cu_map_pred_mode[(15*16) + c_k];
-                        top_map_cbf_luma[c_k]                    <= proc_cu_map_cbf_luma[(15*16) + c_k];
-                        top_map_cbf_chroma[c_k]                  <= proc_cu_map_cbf_chroma[(15*16) + c_k];
-                        top_map_ref_l0[c_k*3 +: 3]               <= proc_cu_map_ref_l0[((15*16) + c_k)*3 +: 3];
-                        top_map_ref_l1[c_k*3 +: 3]               <= proc_cu_map_ref_l1[((15*16) + c_k)*3 +: 3];
-                        top_map_bi_pred[c_k]                     <= proc_cu_map_bi_pred[(15*16) + c_k];
-                        top_map_mvx_l0[c_k*16 +: 16]             <= proc_cu_map_mvx_l0[((15*16) + c_k)*16 +: 16];
-                        top_map_mvy_l0[c_k*16 +: 16]             <= proc_cu_map_mvy_l0[((15*16) + c_k)*16 +: 16];
-                        top_map_mvx_l1[c_k*16 +: 16]             <= proc_cu_map_mvx_l1[((15*16) + c_k)*16 +: 16];
-                        top_map_mvy_l1[c_k*16 +: 16]             <= proc_cu_map_mvy_l1[((15*16) + c_k)*16 +: 16];
-                        top_map_qp[c_k*6 +: 6]                   <= proc_cu_map_qp[((15*16) + c_k)*6 +: 6];
-                    end
+                    top_map_pred_mode[cur_ctu_x][c_k]          <= proc_cu_map_pred_mode[(15*16) + c_k];
+                    top_map_cbf_luma[cur_ctu_x][c_k]           <= proc_cu_map_cbf_luma[(15*16) + c_k];
+                    top_map_cbf_chroma[cur_ctu_x][c_k]         <= proc_cu_map_cbf_chroma[(15*16) + c_k];
+                    top_map_ref_l0[cur_ctu_x][c_k*3 +: 3]      <= proc_cu_map_ref_l0[((15*16) + c_k)*3 +: 3];
+                    top_map_ref_l1[cur_ctu_x][c_k*3 +: 3]      <= proc_cu_map_ref_l1[((15*16) + c_k)*3 +: 3];
+                    top_map_bi_pred[cur_ctu_x][c_k]            <= proc_cu_map_bi_pred[(15*16) + c_k];
+                    top_map_mvx_l0[cur_ctu_x][c_k*16 +: 16]    <= proc_cu_map_mvx_l0[((15*16) + c_k)*16 +: 16];
+                    top_map_mvy_l0[cur_ctu_x][c_k*16 +: 16]    <= proc_cu_map_mvy_l0[((15*16) + c_k)*16 +: 16];
+                    top_map_mvx_l1[cur_ctu_x][c_k*16 +: 16]    <= proc_cu_map_mvx_l1[((15*16) + c_k)*16 +: 16];
+                    top_map_mvy_l1[cur_ctu_x][c_k*16 +: 16]    <= proc_cu_map_mvy_l1[((15*16) + c_k)*16 +: 16];
+                    top_map_qp[cur_ctu_x][c_k*6 +: 6]          <= proc_cu_map_qp[((15*16) + c_k)*6 +: 6];
                 end
             end
 
@@ -543,7 +548,8 @@ module decoder_inloop_filters (
     wire        db_pix_wr_neighbor;
     wire        db_pix_wr_is_vert;
     wire        db_pix_wr_corner;
-    wire        db_pix_wr_ready = db_pix_wr_neighbor ? pre_out_ready : 1'b1;
+    wire        db_nbr_in_bounds;
+    wire        db_pix_wr_ready = db_pix_wr_neighbor ? (db_nbr_in_bounds ? pre_out_ready : 1'b1) : 1'b1;
 
     deblock_top u_deblock (
         .clk(clk), .rst_n(rst_n),
@@ -593,17 +599,17 @@ module decoder_inloop_filters (
         .nbr_col_mvy_l1     (left_map_mvy_l1),
         .nbr_col_qp         (left_map_qp),
         .nbr_col_edge_hor   (left_map_edge_hor),
-        .nbr_row_pred_mode  (db_pix_rd_corner ? {corner_pred_mode, 15'd0}  : (cur_ctu_x[0] ? top_map_pred_mode[31:16] : top_map_pred_mode[15:0])),
-        .nbr_row_cbf_luma   (db_pix_rd_corner ? {corner_cbf_luma, 15'd0}   : (cur_ctu_x[0] ? top_map_cbf_luma[31:16]  : top_map_cbf_luma[15:0])),
-        .nbr_row_cbf_chroma (db_pix_rd_corner ? {corner_cbf_chroma, 15'd0} : (cur_ctu_x[0] ? top_map_cbf_chroma[31:16]: top_map_cbf_chroma[15:0])),
-        .nbr_row_ref_l0     (db_pix_rd_corner ? {corner_ref_l0, 45'd0}     : (cur_ctu_x[0] ? top_map_ref_l0[95:48]    : top_map_ref_l0[47:0])),
-        .nbr_row_ref_l1     (db_pix_rd_corner ? {corner_ref_l1, 45'd0}     : (cur_ctu_x[0] ? top_map_ref_l1[95:48]    : top_map_ref_l1[47:0])),
-        .nbr_row_bi_pred    (db_pix_rd_corner ? {corner_bi_pred, 15'd0}    : (cur_ctu_x[0] ? top_map_bi_pred[31:16]   : top_map_bi_pred[15:0])),
-        .nbr_row_mvx_l0     (db_pix_rd_corner ? {corner_mvx_l0, 240'd0}    : (cur_ctu_x[0] ? top_map_mvx_l0[511:256]  : top_map_mvx_l0[255:0])),
-        .nbr_row_mvy_l0     (db_pix_rd_corner ? {corner_mvy_l0, 240'd0}    : (cur_ctu_x[0] ? top_map_mvy_l0[511:256]  : top_map_mvy_l0[255:0])),
-        .nbr_row_mvx_l1     (db_pix_rd_corner ? {corner_mvx_l1, 240'd0}    : (cur_ctu_x[0] ? top_map_mvx_l1[511:256]  : top_map_mvx_l1[255:0])),
-        .nbr_row_mvy_l1     (db_pix_rd_corner ? {corner_mvy_l1, 240'd0}    : (cur_ctu_x[0] ? top_map_mvy_l1[511:256]  : top_map_mvy_l1[255:0])),
-        .nbr_row_qp         (db_pix_rd_corner ? {corner_qp, 90'd0}         : (cur_ctu_x[0] ? top_map_qp[191:96]       : top_map_qp[95:0])),
+        .nbr_row_pred_mode  (db_pix_rd_corner ? {corner_pred_mode, 15'd0}  : top_map_pred_mode[cur_ctu_x]),
+        .nbr_row_cbf_luma   (db_pix_rd_corner ? {corner_cbf_luma, 15'd0}   : top_map_cbf_luma[cur_ctu_x]),
+        .nbr_row_cbf_chroma (db_pix_rd_corner ? {corner_cbf_chroma, 15'd0} : top_map_cbf_chroma[cur_ctu_x]),
+        .nbr_row_ref_l0     (db_pix_rd_corner ? {corner_ref_l0, 45'd0}     : top_map_ref_l0[cur_ctu_x]),
+        .nbr_row_ref_l1     (db_pix_rd_corner ? {corner_ref_l1, 45'd0}     : top_map_ref_l1[cur_ctu_x]),
+        .nbr_row_bi_pred    (db_pix_rd_corner ? {corner_bi_pred, 15'd0}    : top_map_bi_pred[cur_ctu_x]),
+        .nbr_row_mvx_l0     (db_pix_rd_corner ? {corner_mvx_l0, 240'd0}    : top_map_mvx_l0[cur_ctu_x]),
+        .nbr_row_mvy_l0     (db_pix_rd_corner ? {corner_mvy_l0, 240'd0}    : top_map_mvy_l0[cur_ctu_x]),
+        .nbr_row_mvx_l1     (db_pix_rd_corner ? {corner_mvx_l1, 240'd0}    : top_map_mvx_l1[cur_ctu_x]),
+        .nbr_row_mvy_l1     (db_pix_rd_corner ? {corner_mvy_l1, 240'd0}    : top_map_mvy_l1[cur_ctu_x]),
+        .nbr_row_qp         (db_pix_rd_corner ? {corner_qp, 90'd0}         : top_map_qp[cur_ctu_x]),
         .pix_rd_neighbor    (db_pix_rd_neighbor),
         .pix_rd_is_vert     (db_pix_rd_is_vert),
         .pix_rd_corner      (db_pix_rd_corner),
@@ -675,9 +681,6 @@ module decoder_inloop_filters (
             db_pix_resp_valid_q <= (filter_state == S_DB && db_pix_rd_valid && db_pix_rd_ready);
     end
 
-    wire [5:0] pic_width_in_ctu = (frame_width_px > 12'd0)
-                                ? (frame_width_px[11:6] + (|frame_width_px[5:0] ? 6'd1 : 6'd0))
-                                : 6'd2;
     wire       has_right_ctu    = ({1'b0, cur_ctu_x} + 7'd1 < {1'b0, pic_width_in_ctu});
 
     // db_pix_rd_ready pulses for 1 cycle when we accept the request
@@ -756,7 +759,11 @@ module decoder_inloop_filters (
     reg [11:0] s3_abs_x;
     reg [11:0] s3_abs_y;
 
-    wire dump_stall = (filter_state == S_DUMP) && s3_valid && !pre_out_ready;
+    wire       s3_in_bounds = (s3_comp == 2'd0)
+        ? ((s3_abs_x < eff_pic_w) && (s3_abs_y < eff_pic_h))
+        : ((s3_abs_x < (eff_pic_w >> 1)) && (s3_abs_y < (eff_pic_h >> 1)));
+
+    wire dump_stall = (filter_state == S_DUMP) && s3_valid && s3_in_bounds && !pre_out_ready;
 
     // Synchronous reads for main pixel, deblock neighbors, and original pixels
     always @(posedge clk) begin
@@ -865,8 +872,6 @@ module decoder_inloop_filters (
     wire [5:0]  em_max_dim= (p1_comp == 2'd0) ? 6'd63 : 6'd31;
     wire        em_last   = em_valid && (p1_comp == 2'd2) && (em_idx[9:0] == 10'd1023);
 
-    wire [11:0] eff_pic_w = (frame_width_px  > 12'd0) ? frame_width_px  : 12'd128;
-    wire [11:0] eff_pic_h = (frame_height_px > 12'd0) ? frame_height_px : 12'd128;
     wire [11:0] em_abs_x  = (p1_comp == 2'd0) ? (({6'd0, cur_ctu_x} << 6) + {6'd0, em_x})
                                               : (({7'd0, cur_ctu_x} << 5) + {7'd0, em_x[4:0]});
     wire [11:0] em_abs_y  = (p1_comp == 2'd0) ? (({6'd0, cur_ctu_y} << 6) + {6'd0, em_y})
@@ -879,24 +884,28 @@ module decoder_inloop_filters (
         ((p1_ec == 2'd2 || p1_ec == 2'd3) &&
          (em_abs_x == 12'd0 || em_abs_y == 12'd0 || em_abs_x == em_max_pic_x || em_abs_y == em_max_pic_y));
 
-    wire [9:0] nbr_left_y_m1 = (p1_comp == 2'd0) ? col_buf_luma[em_y - 6'd1][3] :
-                               (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] - 5'd1][3] :
-                                                   col_buf_cr[em_y[4:0] - 5'd1][3];
+    wire [11:0] nbr_top_idx_y = ({6'd0, cur_ctu_x} << 6) + {6'd0, em_x};
+    wire [10:0] nbr_top_idx_c = ({6'd0, cur_ctu_x} << 5) + {6'd0, em_x[4:0]};
+    wire [9:0] nbr_left_y_m1 = (em_y == 6'd0) ? 10'd0 :
+                               ((p1_comp == 2'd0) ? col_buf_luma[em_y - 6'd1][3] :
+                                (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] - 5'd1][3] :
+                                                    col_buf_cr[em_y[4:0] - 5'd1][3]);
     wire [9:0] nbr_left_y_0  = (p1_comp == 2'd0) ? col_buf_luma[em_y][3] :
                                (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0]][3] :
                                                    col_buf_cr[em_y[4:0]][3];
-    wire [9:0] nbr_left_y_p1 = (p1_comp == 2'd0) ? col_buf_luma[em_y + 6'd1][3] :
-                               (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] + 5'd1][3] :
-                                                   col_buf_cr[em_y[4:0] + 5'd1][3];
-    wire [9:0] nbr_top_x_m1  = (p1_comp == 2'd0) ? line_buf_luma[3][({7'd0, cur_ctu_x} << 6) + {1'b0, em_x} - 13'd1] :
-                               (p1_comp == 2'd1) ? line_buf_cb[1][({6'd0, cur_ctu_x} << 5) + {2'b00, em_x[4:0]} - 11'd1] :
-                                                   line_buf_cr[1][({6'd0, cur_ctu_x} << 5) + {2'b00, em_x[4:0]} - 11'd1];
-    wire [9:0] nbr_top_x_0   = (p1_comp == 2'd0) ? line_buf_luma[3][({7'd0, cur_ctu_x} << 6) + {1'b0, em_x}] :
-                               (p1_comp == 2'd1) ? line_buf_cb[1][({6'd0, cur_ctu_x} << 5) + {2'b00, em_x[4:0]}] :
-                                                   line_buf_cr[1][({6'd0, cur_ctu_x} << 5) + {2'b00, em_x[4:0]}];
-    wire [9:0] nbr_top_x_p1  = (p1_comp == 2'd0) ? line_buf_luma[3][({7'd0, cur_ctu_x} << 6) + {1'b0, em_x} + 13'd1] :
-                               (p1_comp == 2'd1) ? line_buf_cb[1][({6'd0, cur_ctu_x} << 5) + {2'b00, em_x[4:0]} + 11'd1] :
-                                                   line_buf_cr[1][({6'd0, cur_ctu_x} << 5) + {2'b00, em_x[4:0]} + 11'd1];
+    wire [9:0] nbr_left_y_p1 = (em_y >= em_max_dim) ? 10'd0 :
+                               ((p1_comp == 2'd0) ? col_buf_luma[em_y + 6'd1][3] :
+                                (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] + 5'd1][3] :
+                                                    col_buf_cr[em_y[4:0] + 5'd1][3]);
+    wire [9:0] nbr_top_x_m1  = (p1_comp == 2'd0) ? ((nbr_top_idx_y > 12'd0) ? line_buf_luma[3][nbr_top_idx_y - 12'd1] : 10'd0) :
+                               (p1_comp == 2'd1) ? ((nbr_top_idx_c > 11'd0) ? line_buf_cb[1][nbr_top_idx_c - 11'd1]   : 10'd0) :
+                                                   ((nbr_top_idx_c > 11'd0) ? line_buf_cr[1][nbr_top_idx_c - 11'd1]   : 10'd0);
+    wire [9:0] nbr_top_x_0   = (p1_comp == 2'd0) ? line_buf_luma[3][nbr_top_idx_y] :
+                               (p1_comp == 2'd1) ? line_buf_cb[1][nbr_top_idx_c]   :
+                                                   line_buf_cr[1][nbr_top_idx_c];
+    wire [9:0] nbr_top_x_p1  = (p1_comp == 2'd0) ? (((nbr_top_idx_y + 12'd1) < FRAME_WIDTH)     ? line_buf_luma[3][nbr_top_idx_y + 12'd1] : 10'd0) :
+                               (p1_comp == 2'd1) ? (((nbr_top_idx_c + 11'd1) < (FRAME_WIDTH/2)) ? line_buf_cb[1][nbr_top_idx_c + 11'd1]   : 10'd0) :
+                                                   (((nbr_top_idx_c + 11'd1) < (FRAME_WIDTH/2)) ? line_buf_cr[1][nbr_top_idx_c + 11'd1]   : 10'd0);
     wire [9:0] nbr_tl_val    = (p1_comp == 2'd0) ? corner_buf_luma[3][3] :
                                (p1_comp == 2'd1) ? corner_buf_cb[1][3] :
                                                    corner_buf_cr[1][3];
@@ -1098,21 +1107,22 @@ module decoder_inloop_filters (
     //=========================================================================
     // Unified SRAM Write Ports (2-Bank Ping-Pong: Fill Bank + Proc Bank)
     //=========================================================================
-    // Pre-deblock boundary staging write during Fill
+    // Capture final post-deblock (pre-SAO) boundary pixels during S_DUMP
+    wire p1_in_active_dump = (p1_comp == 2'd0) ? (p1_step < 13'd4096) : (p1_step < 13'd1024);
     always @(posedge clk) begin
-        if (fill_accept) begin
-            case (in_comp)
+        if ((filter_state == S_DUMP) && p1_valid && p1_in_active_dump && !dump_stall && !dump_wait_drain) begin
+            case (p1_comp)
                 2'd0: begin
-                    if (in_x[5:0] >= 6'd60) stage_col_luma[in_y[5:0]][in_x[1:0]] <= in_pixel;
-                    if (in_y[5:0] >= 6'd60) stage_line_luma[in_y[1:0]][in_x[5:0]] <= in_pixel;
+                    if (p1_step[5:0]  >= 6'd60) stage_col_luma [p1_step[11:6]][p1_step[1:0]] <= p1_pix;
+                    if (p1_step[11:6] >= 6'd60) stage_line_luma[p1_step[7:6]] [p1_step[5:0]] <= p1_pix;
                 end
                 2'd1: begin
-                    if (in_x[4:0] >= 5'd28) stage_col_cb[in_y[4:0]][in_x[1:0]] <= in_pixel;
-                    if (in_y[4:0] >= 5'd30) stage_line_cb[in_y[0]][in_x[4:0]] <= in_pixel;
+                    if (p1_step[4:0] >= 5'd28) stage_col_cb [p1_step[9:5]][p1_step[1:0]] <= p1_pix;
+                    if (p1_step[9:5] >= 5'd30) stage_line_cb[p1_step[5]]  [p1_step[4:0]] <= p1_pix;
                 end
                 2'd2: begin
-                    if (in_x[4:0] >= 5'd28) stage_col_cr[in_y[4:0]][in_x[1:0]] <= in_pixel;
-                    if (in_y[4:0] >= 5'd30) stage_line_cr[in_y[0]][in_x[4:0]] <= in_pixel;
+                    if (p1_step[4:0] >= 5'd28) stage_col_cr [p1_step[9:5]][p1_step[1:0]] <= p1_pix;
+                    if (p1_step[9:5] >= 5'd30) stage_line_cr[p1_step[5]]  [p1_step[4:0]] <= p1_pix;
                 end
                 default: ;
             endcase
@@ -1157,126 +1167,87 @@ module decoder_inloop_filters (
         end
     end
 
-    // Cross-CTU neighbor col/line/corner buffers: atomic stage commit on S_FILL->S_DB + deblock writes
+    // Cross-CTU neighbor col/line/corner buffers: atomic stage commit on S_DUMP complete + deblock writes
     integer st_i, st_j;
     always @(posedge clk) begin
-        if (filter_state == S_FILL && bank_full[proc_bank]) begin
-            if (cur_ctu_x == 0) begin
-                for (st_i = 0; st_i < 64; st_i = st_i + 1)
-                    for (st_j = 0; st_j < 4; st_j = st_j + 1)
-                        col_buf_luma[st_i][st_j] <= stage_col_luma[st_i][st_j];
-                for (st_i = 0; st_i < 32; st_i = st_i + 1)
-                    for (st_j = 0; st_j < 4; st_j = st_j + 1) begin
-                        col_buf_cb[st_i][st_j] <= stage_col_cb[st_i][st_j];
-                        col_buf_cr[st_i][st_j] <= stage_col_cr[st_i][st_j];
-                    end
-            end
-            if (cur_ctu_y == 0) begin
-                for (st_i = 0; st_i < 4; st_i = st_i + 1)
-                    for (st_j = 0; st_j < 64; st_j = st_j + 1)
-                        line_buf_luma[st_i][({7'd0, cur_ctu_x} << 6) + st_j] <= stage_line_luma[st_i][st_j];
-                for (st_i = 0; st_i < 2; st_i = st_i + 1)
-                    for (st_j = 0; st_j < 32; st_j = st_j + 1) begin
-                        line_buf_cb[st_i][({6'd0, cur_ctu_x} << 5) + st_j] <= stage_line_cb[st_i][st_j];
-                        line_buf_cr[st_i][({6'd0, cur_ctu_x} << 5) + st_j] <= stage_line_cr[st_i][st_j];
-                    end
-            end
-            if (cur_ctu_x == 0 && cur_ctu_y == 0) begin
-                for (st_i = 0; st_i < 4; st_i = st_i + 1)
-                    for (st_j = 0; st_j < 4; st_j = st_j + 1)
-                        corner_buf_luma[st_i][st_j] <= stage_col_luma[60 + st_i][st_j];
-                for (st_i = 0; st_i < 2; st_i = st_i + 1)
-                    for (st_j = 0; st_j < 4; st_j = st_j + 1) begin
-                        corner_buf_cb[st_i][st_j] <= stage_col_cb[30 + st_i][st_j];
-                        corner_buf_cr[st_i][st_j] <= stage_col_cr[30 + st_i][st_j];
-                    end
-            end
-        end else if (db_pix_wr_valid && db_pix_wr_ready) begin
-            if (db_pix_wr_neighbor) begin
-                if (db_pix_wr_corner) begin
-                    case (db_pix_wr_comp)
-                        2'd0: begin
-                            if (db_pix_wr_y < 6'd60)
-                                col_buf_luma[db_pix_wr_y[5:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            else
-                                corner_buf_luma[db_pix_wr_y[1:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        end
-                        2'd1: begin
-                            if (db_pix_wr_y < 6'd30)
-                                col_buf_cb[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            else
-                                corner_buf_cb[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        end
-                        2'd2: begin
-                            if (db_pix_wr_y < 6'd30)
-                                col_buf_cr[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            else
-                                corner_buf_cr[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        end
-                        default: ;
-                    endcase
-                end else if (db_pix_wr_is_vert) begin
-                    case (db_pix_wr_comp)
-                        2'd0: begin
-                            col_buf_luma[db_pix_wr_y[5:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            if (db_pix_wr_y >= 6'd60 && cur_ctu_x > 0) begin
-                                line_buf_luma[db_pix_wr_y[1:0]][({7'd0, cur_ctu_x - 1'b1} << 6) + {1'b0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
-                                if (cur_ctu_y == 0)
-                                    corner_buf_luma[db_pix_wr_y[1:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            end
-                        end
-                        2'd1: begin
-                            col_buf_cb[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            if (db_pix_wr_y >= 6'd30 && cur_ctu_x > 0) begin
-                                line_buf_cb[db_pix_wr_y[0]][({6'd0, cur_ctu_x - 1'b1} << 5) + {1'b0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
-                                if (cur_ctu_y == 0)
-                                    corner_buf_cb[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            end
-                        end
-                        2'd2: begin
-                            col_buf_cr[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            if (db_pix_wr_y >= 6'd30 && cur_ctu_x > 0) begin
-                                line_buf_cr[db_pix_wr_y[0]][({6'd0, cur_ctu_x - 1'b1} << 5) + {1'b0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
-                                if (cur_ctu_y == 0)
-                                    corner_buf_cr[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                            end
-                        end
-                        default: ;
-                    endcase
-                end else begin
-                    case (db_pix_wr_comp)
-                        2'd0: line_buf_luma[db_pix_wr_y[1:0]][({7'd0, cur_ctu_x} << 6) + {1'b0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
-                        2'd1: line_buf_cb[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {1'b0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
-                        2'd2: line_buf_cr[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {1'b0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
-                        default: ;
-                    endcase
+        if (filter_state == S_DUMP && dump_wait_drain && dump_last_drained) begin
+            for (st_i = 0; st_i < 64; st_i = st_i + 1)
+                for (st_j = 0; st_j < 4; st_j = st_j + 1)
+                    col_buf_luma[st_i][st_j] <= stage_col_luma[st_i][st_j];
+            for (st_i = 0; st_i < 32; st_i = st_i + 1)
+                for (st_j = 0; st_j < 4; st_j = st_j + 1) begin
+                    col_buf_cb[st_i][st_j] <= stage_col_cb[st_i][st_j];
+                    col_buf_cr[st_i][st_j] <= stage_col_cr[st_i][st_j];
                 end
-            end else begin
+
+            // Snapshot above CTU (cur_ctu_x, cur_ctu_y-1) untouched bottom-right 4x4 before updating line_buf[cur_ctu_x]
+            for (st_i = 0; st_i < 4; st_i = st_i + 1)
+                for (st_j = 0; st_j < 4; st_j = st_j + 1)
+                    corner_buf_luma[st_i][st_j] <= line_buf_luma[st_i][({6'd0, cur_ctu_x} << 6) + 12'd60 + st_j];
+            for (st_i = 0; st_i < 2; st_i = st_i + 1)
+                for (st_j = 0; st_j < 4; st_j = st_j + 1) begin
+                    corner_buf_cb[st_i][st_j] <= line_buf_cb[st_i][({6'd0, cur_ctu_x} << 5) + 12'd28 + st_j];
+                    corner_buf_cr[st_i][st_j] <= line_buf_cr[st_i][({6'd0, cur_ctu_x} << 5) + 12'd28 + st_j];
+                end
+
+            for (st_i = 0; st_i < 4; st_i = st_i + 1)
+                for (st_j = 0; st_j < 64; st_j = st_j + 1)
+                    line_buf_luma[st_i][({6'd0, cur_ctu_x} << 6) + st_j] <= stage_line_luma[st_i][st_j];
+            for (st_i = 0; st_i < 2; st_i = st_i + 1)
+                for (st_j = 0; st_j < 32; st_j = st_j + 1) begin
+                    line_buf_cb[st_i][({6'd0, cur_ctu_x} << 5) + st_j] <= stage_line_cb[st_i][st_j];
+                    line_buf_cr[st_i][({6'd0, cur_ctu_x} << 5) + st_j] <= stage_line_cr[st_i][st_j];
+                end
+        end else if (db_pix_wr_valid && db_pix_wr_ready && db_pix_wr_neighbor) begin
+            if (db_pix_wr_corner) begin
                 case (db_pix_wr_comp)
                     2'd0: begin
-                        if (cur_ctu_x == 0 && db_pix_wr_x[5:0] >= 6'd60)
+                        if (db_pix_wr_y < 6'd60)
                             col_buf_luma[db_pix_wr_y[5:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        if (cur_ctu_y == 0 && db_pix_wr_y[5:0] >= 6'd60)
-                            line_buf_luma[db_pix_wr_y[1:0]][({7'd0, cur_ctu_x} << 6) + {1'b0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
-                        if (cur_ctu_x == 0 && cur_ctu_y == 0 && db_pix_wr_y[5:0] >= 6'd60 && db_pix_wr_x[5:0] >= 6'd60)
+                        else
                             corner_buf_luma[db_pix_wr_y[1:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
                     end
                     2'd1: begin
-                        if (cur_ctu_x == 0 && db_pix_wr_x[4:0] >= 5'd28)
+                        if (db_pix_wr_y < 6'd30)
                             col_buf_cb[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        if (cur_ctu_y == 0 && db_pix_wr_y[4:0] >= 5'd30)
-                            line_buf_cb[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {1'b0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
-                        if (cur_ctu_x == 0 && cur_ctu_y == 0 && db_pix_wr_y[4:0] >= 5'd30 && db_pix_wr_x[4:0] >= 5'd28)
+                        else
                             corner_buf_cb[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
                     end
                     2'd2: begin
-                        if (cur_ctu_x == 0 && db_pix_wr_x[4:0] >= 5'd28)
+                        if (db_pix_wr_y < 6'd30)
                             col_buf_cr[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        if (cur_ctu_y == 0 && db_pix_wr_y[4:0] >= 5'd30)
-                            line_buf_cr[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {1'b0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
-                        if (cur_ctu_x == 0 && cur_ctu_y == 0 && db_pix_wr_y[4:0] >= 5'd30 && db_pix_wr_x[4:0] >= 5'd28)
+                        else
                             corner_buf_cr[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
                     end
+                    default: ;
+                endcase
+            end else if (db_pix_wr_is_vert) begin
+                case (db_pix_wr_comp)
+                    2'd0: begin
+                        col_buf_luma[db_pix_wr_y[5:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                        if (db_pix_wr_y >= 6'd60 && cur_ctu_x > 0) begin
+                            line_buf_luma[db_pix_wr_y[1:0]][({6'd0, cur_ctu_x - 6'd1} << 6) + {6'd0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
+                        end
+                    end
+                    2'd1: begin
+                        col_buf_cb[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                        if (db_pix_wr_y >= 6'd30 && cur_ctu_x > 0) begin
+                            line_buf_cb[db_pix_wr_y[0]][({6'd0, cur_ctu_x - 6'd1} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
+                        end
+                    end
+                    2'd2: begin
+                        col_buf_cr[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                        if (db_pix_wr_y >= 6'd30 && cur_ctu_x > 0) begin
+                            line_buf_cr[db_pix_wr_y[0]][({6'd0, cur_ctu_x - 6'd1} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
+                        end
+                    end
+                    default: ;
+                endcase
+            end else begin
+                case (db_pix_wr_comp)
+                    2'd0: line_buf_luma[db_pix_wr_y[1:0]][({6'd0, cur_ctu_x} << 6) + {6'd0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
+                    2'd1: line_buf_cb[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
+                    2'd2: line_buf_cr[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
                     default: ;
                 endcase
             end
@@ -1332,6 +1303,8 @@ module decoder_inloop_filters (
             skid_abs_y_r           <= 12'd0;
             cur_ctu_x              <= 0;
             cur_ctu_y              <= 0;
+            fill_ctu_x             <= 0;
+            fill_ctu_y             <= 0;
             left_sao_type          <= 6'd0;
             left_sao_band_pos      <= 15'd0;
             left_sao_bo_offset     <= 60'd0;
@@ -1386,6 +1359,15 @@ module decoder_inloop_filters (
                     bank_ctu_addr[fill_bank] <= ctu_addr;
                     bank_ctu_qp[fill_bank]   <= ctu_qp;
                     fill_bank                <= ~fill_bank;
+                    if (fill_ctu_x == pic_width_in_ctu - 6'd1) begin
+                        fill_ctu_x <= 0;
+                        if (fill_ctu_y == pic_height_in_ctu - 6'd1)
+                            fill_ctu_y <= 0;
+                        else
+                            fill_ctu_y <= fill_ctu_y + 1;
+                    end else begin
+                        fill_ctu_x <= fill_ctu_x + 1;
+                    end
                 end else begin
                     pixel_count <= pixel_count + 13'd1;
                 end
@@ -1396,32 +1378,40 @@ module decoder_inloop_filters (
                     if (bank_full[proc_bank]) begin
                         filter_state <= S_DB;
                         // synthesis translate_off
+`ifndef QUIET_SIM
                         $display("Time=%0t: [INLOOP_FILTERS] CTU (%0d,%0d) Reconstructed. Starting Deblocking Filter...", $time, cur_ctu_x, cur_ctu_y);
+`endif
                         // synthesis translate_on
                     end
                 end
                 S_DB: if (db_ctu_done) begin
                     if (sao_enable) begin
                         // synthesis translate_off
+`ifndef QUIET_SIM
                         $display("Time=%0t: [INLOOP_FILTERS] Deblock complete. Starting SAO stats (sao_enable=1)...", $time);
+`endif
                         // synthesis translate_on
                         filter_state <= S_STATS;
                     end else begin
                         // synthesis translate_off
+`ifndef QUIET_SIM
                         $display("Time=%0t: [INLOOP_FILTERS] Deblock complete. Bypassing SAO (sao_enable=0)...", $time);
+`endif
                         // synthesis translate_on
                         filter_state <= S_DUMP;
                     end
                 end
                 S_STATS: if (stats_ctu_done) begin
                     // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [INLOOP_FILTERS] SAO Stats complete. Starting fused SAO+Dump (6144 pixels)...", $time);
+`endif
                     // synthesis translate_on
                     filter_state <= S_DUMP;
                 end
                 S_DUMP: begin
                     if (!dump_wait_drain) begin
-                        if (pre_out_ready && s3_valid && s3_last) begin
+                        if (s3_valid && s3_last && (!s3_in_bounds || pre_out_ready)) begin
                             dump_wait_drain <= 1'b1;
                         end
                     end else if (dump_last_drained) begin
@@ -1432,7 +1422,7 @@ module decoder_inloop_filters (
                         top_sao_type[cur_ctu_x]      <= dump_eff_sao_type;
                         top_sao_band_pos[cur_ctu_x]  <= dump_eff_band_pos;
                         top_sao_bo_offset[cur_ctu_x] <= dump_eff_bo_off;
-                        if (cur_ctu_x == (frame_width_px >> 6) - 1) begin
+                        if (cur_ctu_x == pic_width_in_ctu - 6'd1) begin
                             cur_ctu_x              <= 0;
                             left_sao_type          <= 6'd0;
                             left_sao_band_pos      <= 15'd0;
@@ -1440,7 +1430,7 @@ module decoder_inloop_filters (
                             top_left_sao_type      <= 6'd0;
                             top_left_sao_band_pos  <= 15'd0;
                             top_left_sao_bo_offset <= 60'd0;
-                            if (cur_ctu_y == (frame_height_px >> 6) - 1)
+                            if (cur_ctu_y == pic_height_in_ctu - 6'd1)
                                 cur_ctu_y <= 0;
                             else
                                 cur_ctu_y <= cur_ctu_y + 1;
@@ -1454,7 +1444,9 @@ module decoder_inloop_filters (
                             top_left_sao_bo_offset <= top_sao_bo_offset[cur_ctu_x];
                         end
                         // synthesis translate_off
+`ifndef QUIET_SIM
                         $display("Time=%0t: [INLOOP_FILTERS] Dump complete for CTU (%0d,%0d).", $time, cur_ctu_x, cur_ctu_y);
+`endif
                         // synthesis translate_on
                     end
                 end
@@ -1527,6 +1519,10 @@ module decoder_inloop_filters (
         end
     end
 
+    assign db_nbr_in_bounds = (db_pix_wr_comp == 2'd0)
+        ? ((db_nbr_abs_x < eff_pic_w) && (db_nbr_abs_y < eff_pic_h))
+        : ((db_nbr_abs_x < (eff_pic_w >> 1)) && (db_nbr_abs_y < (eff_pic_h >> 1)));
+
     always @(*) begin
         pre_out_valid = 1'b0;
         pre_out_comp  = 2'd0;
@@ -1535,13 +1531,13 @@ module decoder_inloop_filters (
         pre_out_abs_y = 12'd0;
 
         if (filter_state == S_DB && db_pix_wr_valid && db_pix_wr_neighbor) begin
-            pre_out_valid = 1'b1;
+            pre_out_valid = db_nbr_in_bounds;
             pre_out_comp  = db_pix_wr_comp;
             pre_out_pixel = db_nbr_sao_pixel;
             pre_out_abs_x = db_nbr_abs_x;
             pre_out_abs_y = db_nbr_abs_y;
         end else if (s3_valid) begin
-            pre_out_valid = 1'b1;
+            pre_out_valid = s3_in_bounds;
             pre_out_comp  = s3_comp;
             pre_out_pixel = s3_pixel;
             pre_out_abs_x = s3_abs_x;
@@ -1564,9 +1560,11 @@ module decoder_inloop_filters (
     end
 
     // synthesis translate_off
+`ifndef QUIET_SIM
     always @(posedge clk)
         if (rst_n && inloop_ctu_done)
             $display("INFO [inloop_filters] CTU (%0d,%0d) done t=%0t", cur_ctu_x, cur_ctu_y, $time);
+`endif
     // synthesis translate_on
 
 endmodule

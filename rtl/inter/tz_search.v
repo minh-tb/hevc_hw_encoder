@@ -225,21 +225,22 @@ module tz_search #(
         (dy_lut[pt_idx[2:0]] == -2'sd1) ? -step_val :
         (dy_lut[pt_idx[2:0]] ==  2'sd1) ?  step_val : {MV_W{1'b0}};
 
-    wire signed [MV_W-1:0] next_cand_x = center_x + dx_scaled;
-    wire signed [MV_W-1:0] next_cand_y = center_y + dy_scaled;
-
-    // Search range bounds check (relative to MVP)
-    // Sign-extend to MV_W+1 to prevent boundary wrap-around false evaluations
+    // Search range bounds check (relative to MVP) and 12-bit qpel safe bounds
+    // Sign-extend to MV_W+1 BEFORE adding to prevent 10-bit wrap-around
     wire signed [MV_W:0] mvp_x_ext  = mvp_x_r;
     wire signed [MV_W:0] mvp_y_ext  = mvp_y_r;
-    wire signed [MV_W:0] next_x_ext = next_cand_x;
-    wire signed [MV_W:0] next_y_ext = next_cand_y;
+    wire signed [MV_W:0] next_x_ext = $signed({center_x[MV_W-1], center_x}) + $signed({dx_scaled[MV_W-1], dx_scaled});
+    wire signed [MV_W:0] next_y_ext = $signed({center_y[MV_W-1], center_y}) + $signed({dy_scaled[MV_W-1], dy_scaled});
+    wire signed [MV_W-1:0] next_cand_x = next_x_ext[MV_W-1:0];
+    wire signed [MV_W-1:0] next_cand_y = next_y_ext[MV_W-1:0];
 
     wire cand_in_range =
         (next_x_ext >= (mvp_x_ext - $signed(SRCH_RNG))) &&
         (next_x_ext <= (mvp_x_ext + $signed(SRCH_RNG))) &&
         (next_y_ext >= (mvp_y_ext - $signed(SRCH_RNG))) &&
-        (next_y_ext <= (mvp_y_ext + $signed(SRCH_RNG)));
+        (next_y_ext <= (mvp_y_ext + $signed(SRCH_RNG))) &&
+        (next_x_ext >= -11'sd480) && (next_x_ext <= 11'sd480) &&
+        (next_y_ext >= -11'sd480) && (next_y_ext <= 11'sd480);
 
     wire req_accepted   = ref_req_valid && ref_req_ready;
     wire next_in_flight = (ref_in_flight && !ref_resp_valid) || req_accepted;
@@ -313,7 +314,9 @@ module tz_search #(
                     mvp_y_r      <= mvp_y;
                     state        <= S_INIT;
                     // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [tz_search] search_valid accepted, going to S_INIT", $time);
+`endif
                     // synthesis translate_on
                 end
             end
@@ -457,7 +460,9 @@ module tz_search #(
             // ---------------------------------------------------------------
             S_DONE: begin
                 // synthesis translate_off
+`ifndef QUIET_SIM
                 $display("Time=%0t: [tz_search] DONE best_mv=(%0d,%0d) best_sad=%0d", $time, best_mv_x, best_mv_y, best_sad);
+`endif
                 // synthesis translate_on
                 result_valid <= 1'b1;
                 search_ready <= 1'b1;

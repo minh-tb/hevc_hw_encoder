@@ -34,7 +34,7 @@
 // 2. DEFAULT FRAME DIMENSIONS & TOP-LEVEL DEFAULTS
 //-----------------------------------------------------------------------------
 `ifndef DEFAULT_FRAME_WIDTH
-`define DEFAULT_FRAME_WIDTH      128    // Default frame width (64, 128, 256, 1920, 3840 in ROM)
+`define DEFAULT_FRAME_WIDTH      128    // Default frame width (64, 128, 256, 1280, 1920, 3840 in ROM)
 `endif
 `ifndef DEFAULT_FRAME_HEIGHT
 `define DEFAULT_FRAME_HEIGHT     128    // Default frame height
@@ -281,5 +281,6 @@
 `define SPS_RES_1080P       3'd3    // 1920x1080 Full HD
 `define SPS_RES_1088P       3'd4    // 1920x1088 (CTU-aligned Full HD)
 `define SPS_RES_4K          3'd5    // 3840x2160 4K UHD
+`define SPS_RES_720P        3'd6    // 1280x720 HD
 
 `endif // PARAMETER_PKG_VH

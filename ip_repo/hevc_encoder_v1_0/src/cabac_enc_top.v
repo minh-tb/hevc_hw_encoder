@@ -310,12 +310,14 @@ module cabac_enc_top #(
                                                        cu_intra_mode[4:0];
 
     // synthesis translate_off
+`ifndef QUIET_SIM
     always @(posedge clk) begin
         if (pred_req) begin
             $display("Time=%0t: [CABAC_ENC_TOP] pred_req fired! cu_intra_mode=%0d, left=%0d, above=%0d, cand0=%0d, cand1=%0d, cand2=%0d, prev_flag=%b, mpm_idx=%0d",
                      $time, cu_intra_mode, cu_left_intra_mode, cu_above_intra_mode, cand0, cand1, cand2, prev_intra_luma_flag, intra_mpm_idx);
         end
     end
+`endif
     // synthesis translate_on
 
     syntax_pred #(.CTX_ID_W(CTX_ID_W), .MVD_W(MVD_W)) u_sp (

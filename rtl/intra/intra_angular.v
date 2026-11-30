@@ -466,9 +466,11 @@ module intra_angular (
         if (rst_n && in_valid && !in_ready)
             $display("WARN  [intra_angular] stall mode=%0d size=%0d time=%0t",
                      intra_mode, pu_size_log2, $time);
+`ifndef QUIET_SIM
         if (rst_n && fire_in && in_last)
             $display("INFO  [intra_angular] refs buffered mode=%0d N=%0d angle=%0d",
                      intra_mode, N, pred_angle(intra_mode));
+`endif
     end
     // synthesis translate_on
 

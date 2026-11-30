@@ -799,8 +799,12 @@ module syntax_coeff #(
             case (state)
                 S_IDLE: begin
                     if (coeff_valid) begin
+                        // synthesis translate_off
+`ifndef QUIET_SIM
                         $display("Time=%0t: [syntax_coeff] S_IDLE -> coeff_valid! comp=%0d, tu_idx=%0d, size=%0d, cbf=%0d, last_sig=%0d",
                                  $time, comp_id, tu_idx, tu_size_log2, tu_cbf, last_sig_pos);
+`endif
+                        // synthesis translate_on
                         comp_r          <= comp_id;
                         is_intra_r      <= is_intra;
                         tu_size_log2_r  <= tu_size_log2;
@@ -1200,7 +1204,11 @@ module syntax_coeff #(
                 end
 
                 S_TU_DONE: begin
+                    // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [syntax_coeff] TU done! comp=%0d, tu_idx=%0d", $time, comp_r, tu_idx);
+`endif
+                    // synthesis translate_on
                     if (comp_r == 2'd2) begin
                         tu_idx <= tu_idx + 2'd1;
                     end

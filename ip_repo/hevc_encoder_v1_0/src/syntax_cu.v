@@ -324,10 +324,12 @@ module syntax_cu #(
         if (cu_valid && state != S_IDLE)
             $display("WARN  [syntax_cu] cu_valid while busy (state=%0d) at t=%0t",
                      state, $time);
+`ifndef QUIET_SIM
         if (cu_done)
             $display("INFO  [syntax_cu] CU done: depth=%0d split=%0d skip=%0d merge=%0d pred_intra=%0d part=%0d",
                      cu_depth, cu_is_split, cu_skip, cu_merge,
                      cu_pred_intra, cu_part_mode);
+`endif
         // Verify ctx_id in valid range when emitting regular bins
         if (bin_valid && !bin_is_ep && bin_ctx_id >= 8'd186)
             $display("ERROR [syntax_cu] ctx_id=%0d out of range at t=%0t",

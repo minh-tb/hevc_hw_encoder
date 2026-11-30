@@ -251,6 +251,7 @@ module intra_dc (
     // Simulation checks
     //-------------------------------------------------------------------------
     // synthesis translate_off
+`ifndef QUIET_SIM
     integer check_dc_done;
     initial check_dc_done = 0;
     always @(posedge clk) begin
@@ -261,6 +262,7 @@ module intra_dc (
             check_dc_done = 1;
         end
     end
+`endif
     // synthesis translate_on
 
 endmodule

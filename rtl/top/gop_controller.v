@@ -244,15 +244,6 @@ module gop_controller #(
                         end
                     end
 
-                    // DPB Slot Recycling: Free POC - 2 when base_poc >= 2 (sliding window RPS delta=-1)
-                    if (alloc_ready && base_poc >= 10'd2) begin
-                        free_valid <= 1'b1;
-                        free_slot  <= find_slot(base_poc - 10'd2);
-                        slot_map_valid[find_slot(base_poc - 10'd2)] <= 1'b0;
-                        $display("Time=%0t: [GOP] FREE slot=%0d poc=%0d", 
-                                 $time, find_slot(base_poc - 10'd2), base_poc - 10'd2);
-                    end
-
                     // Fire allocation to frame_store
                     alloc_valid <= 1'b1;
                     if (alloc_ready) begin
@@ -264,6 +255,23 @@ module gop_controller #(
                         $display("Time=%0t: [GOP] slot_map: v[0]=%b p[0]=%0d, v[1]=%b p[1]=%0d, v[2]=%b p[2]=%0d, v[3]=%b p[3]=%0d",
                                  $time, slot_map_valid[0], slot_map_poc[0], slot_map_valid[1], slot_map_poc[1],
                                  slot_map_valid[2], slot_map_poc[2], slot_map_valid[3], slot_map_poc[3]);
+                    end
+                end
+
+                S_WAIT_FRAME: begin
+                    // Free the obsolete reference frame (POC - 1) as soon as the current
+                    // frame completes, 2 cycles before S_ALLOC for the next frame.
+                    // Ensures frame_store clears slot_valid[free_slot] before alloc_slot
+                    // is evaluated, enforcing strict 2-slot ping-pong (0 <-> 1) so
+                    // latched_wr_slot[0] never aliases ref_slot_0[0] in the 2-slot DPB BRAMs.
+                    if (frame_done && frames_encoded >= 16'd1) begin
+                        free_valid <= 1'b1;
+                        free_slot  <= find_slot(base_poc - 10'd1);
+                        slot_map_valid[find_slot(base_poc - 10'd1)] <= 1'b0;
+                        // synthesis translate_off
+                        $display("Time=%0t: [GOP] FREE slot=%0d poc=%0d",
+                                 $time, find_slot(base_poc - 10'd1), base_poc - 10'd1);
+                        // synthesis translate_on
                     end
                 end
 

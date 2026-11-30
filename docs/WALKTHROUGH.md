@@ -19,7 +19,7 @@ All behavioral/synthesis divergences in inter motion compensation remain permane
 | **Phase C2 Dual-Lane TQ & Inter TU Overlap (`ecac14c`)** | Dual-lane `u_fwd_quant_0/1` + `u_inv_quant_0/1`, zero-CBF Luma IDCT bypass (`reg_tu_comp == 2'd0`), even/odd banked [`coeff_buffer.v`](file:///d:/UIT_Doc/hevc_hw_encoder/rtl/entropy/coeff_buffer.v), and 2-bank `pred_sram` Inter TU prefetch overlap + 4-cycle end-of-slice flush. | **`27,739 cycles/CTU`** (`-30.6%` vs `v3.0`), `158.83 MHz` Fmax (`+0.371 ns` @ `150 MHz`). |
 | **Phase C3 `180 MHz` Timing Closure (`d15568b`, `v4.0` Freeze)** | `2-entry be_skid_mem` in [`cabac_enc_top.v`](file:///d:/UIT_Doc/hevc_hw_encoder/rtl/entropy/cabac_enc_top.v), streaming reverse-order `S_LOAD_CG` in [`syntax_coeff.v`](file:///d:/UIT_Doc/hevc_hw_encoder/rtl/entropy/syntax_coeff.v), and pipeline registers in `intra_angular` / `intra_planar` / `ref_sample_filter` / `ref_frame_buffer` / `hevc_encoder_top`. | **`27,785 cycles/CTU`**, **`188.50 MHz` Fmax** (`+0.250 ns` WNS @ **`180 MHz`**), **`0` stalls**, `1,696.1 / 282.7 / 30.8 / 13.3 fps` @ Fmax. |
 | **Core Pillars (`v2.0` Foundation)** | TDP 2-sample/cycle DPB reads (`mc_window_fetch.v`), Depth-0 `64x64` bypass (`FAST_EARLY_CU_SPLIT = 0`), Pillar 3 per-CU `tu_cg_nonzero_mask` zero-CG skip, and Pillar 4 `deblock_top` `bs_comb` 1-cycle skip + write-skip. | `T_DB = 6,951` cycles/CTU (`<= 12,500` target), total 3-frame sim cut `8,001,545 ns -> 4,920,865 ns -> 3,458,665 ns` (`-56.8%` vs `v2.0`). |
-| **IP Packaging & Compliance** | `ip_repo/hevc_encoder_v1_0/src/` synchronized 1-to-1 with `rtl/` (**64 / 64** RTL `.v`/`.vh` files SHA-256 identical + `hevc_encoder_top.xdc` = `65` files); normative mapping in `docs/H265_CONFORMANCE_MATRIX.md`. | `0` SHA-256 mismatches; `ipx::check_integrity status: 1`. |
+| **IP Packaging & Compliance** | `ip_repo/hevc_encoder_v1_0/src/` synchronized 1-to-1 with `rtl/` (**64 / 64** RTL `.v`/`.vh` files SHA-256 identical; standalone OOC `hevc_encoder_top.xdc` excluded from BD IP); normative mapping in `docs/H265_CONFORMANCE_MATRIX.md`. | `0` SHA-256 mismatches; `ipx::check_integrity status: 1`. |
 
 ---
 
@@ -90,7 +90,7 @@ All behavioral/synthesis divergences in inter motion compensation remain permane
 
 ### Gate G6: IP Packaging Parity
 - **Command:** SHA-256 comparison between `rtl/` and `ip_repo/hevc_encoder_v1_0/src/`.
-- **Result:** `diff=0` across all **64 / 64** RTL `.v` and `.vh` files (`60` `.v` + `4` `.vh`, `65` total files in `ip_repo/hevc_encoder_v1_0/src/` including `hevc_encoder_top.xdc`), and `ipx::check_integrity status: 1` / Vivado IP Integrator catalog verification passed (`synth/vivado_verify.log`).
+- **Result:** `diff=0` across all **64 / 64** RTL `.v` and `.vh` files (`60` `.v` + `4` `.vh`, `64` packaged files in `ip_repo/hevc_encoder_v1_0/src/`; standalone OOC `hevc_encoder_top.xdc` intentionally excluded from BD IP), and `ipx::check_integrity status: 1` / Vivado IP Integrator catalog verification passed (`synth/vivado_verify.log`).
 
 ### Gate G7: AMD Vivado 2026.1 Synthesis & `180 MHz` Timing Closure (`hevc_encoder_axi_top`)
 - **Target Part:** AMD Zynq UltraScale+ `xczu19eg-ffvb1517-2-e`

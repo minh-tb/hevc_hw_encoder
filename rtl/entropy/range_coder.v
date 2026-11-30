@@ -228,13 +228,19 @@ module range_coder (
         else if (coder_init) bin_counter <= 0;
         else if (state == S_READY) begin
             if (trm_valid) begin
+`ifndef QUIET_SIM
                 $display("ENC_BIN #%0d: TRM bin=%0b range=%0d", bin_counter, bin_value, range_r);
+`endif
                 bin_counter <= bin_counter + 1;
             end else if (ep_valid) begin
+`ifndef QUIET_SIM
                 $display("ENC_BIN #%0d: EP  bin=%0b range=%0d", bin_counter, bin_value, range_r);
+`endif
                 bin_counter <= bin_counter + 1;
             end else if (bin_valid) begin
+`ifndef QUIET_SIM
                 $display("ENC_BIN #%0d: REG bin=%0b range=%0d pstate=%0d valmps=%0d ctx=%0d", bin_counter, bin_value, range_r, bin_pstate, bin_valmps, bin_ctx_id);
+`endif
                 bin_counter <= bin_counter + 1;
             end
         end
@@ -293,7 +299,9 @@ module range_coder (
                 if (trm_valid) begin
                     bin_ready <= 1'b0;
                     // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [RANGE_CODER] TRM_VALID received! bin_value=%0b, range=%0d, bits_left=%0d", $time, bin_value, range_r, bits_left);
+`endif
                     // synthesis translate_on
                     if (bin_value) begin
                         low_r     <= (low_r + {23'd0, range_r - 9'd2}) << 7;

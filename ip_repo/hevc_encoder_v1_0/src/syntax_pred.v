@@ -801,12 +801,20 @@ module syntax_pred #(
             S_INTRA_CHROMA: begin
                 if (bin_rdy) begin
                     if (eg_symbol == 0 && chroma_mode_r == 4) begin
+                        // synthesis translate_off
+`ifndef QUIET_SIM
                         $display("Time=%0t: [syntax_pred] S_INTRA_CHROMA -> S_DONE (chroma=4)", $time);
+`endif
+                        // synthesis translate_on
                         state <= S_DONE;
                     end else if (eg_symbol == 0) begin
                         eg_symbol <= 1;
                     end else if (eg_symbol == 2) begin
+                        // synthesis translate_off
+`ifndef QUIET_SIM
                         $display("Time=%0t: [syntax_pred] S_INTRA_CHROMA -> S_DONE", $time);
+`endif
+                        // synthesis translate_on
                         state <= S_DONE;
                     end else begin
                         eg_symbol <= eg_symbol + 1;
@@ -816,7 +824,11 @@ module syntax_pred #(
 
             // ── DONE ─────────────────────────────────────────────────────────
             S_DONE: begin
+                // synthesis translate_off
+`ifndef QUIET_SIM
                 $display("Time=%0t: [syntax_pred] S_DONE reached!", $time);
+`endif
+                // synthesis translate_on
                 pred_done <= 1'b1;
                 state     <= S_IDLE;
             end
@@ -833,9 +845,11 @@ module syntax_pred #(
     always @(posedge clk) begin
         if (pred_valid && state != S_IDLE)
             $display("WARN  [syntax_pred] pred_valid while busy (state=%0d)", state);
+`ifndef QUIET_SIM
         if (pred_done)
             $display("INFO  [syntax_pred] pred done: B=%0d dir=%0d ref0=%0d mvp0=%0d",
                      is_b_r, inter_dir_r, ref_l0_r, mvp_l0_r);
+`endif
     end
     // synthesis translate_on
 

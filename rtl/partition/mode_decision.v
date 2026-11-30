@@ -60,8 +60,8 @@ module mode_decision #(
     // Merge Candidates (from inter_prediction / mvp_predictor)
     //-------------------------------------------------------------------------
     input  wire [4:0]               merge_cand_valid,  // 5-bit: one per candidate
-    input  wire [(`MV_TOTAL_BITS-`MV_FRAC_BITS)*5-1:0] merge_cand_mv_x_flat, // 10-bit × 5
-    input  wire [(`MV_TOTAL_BITS-`MV_FRAC_BITS)*5-1:0] merge_cand_mv_y_flat, // 10-bit × 5
+    input  wire [`MV_TOTAL_BITS*5-1:0] merge_cand_mv_x_flat, // 12-bit × 5 (quarter-pel)
+    input  wire [`MV_TOTAL_BITS*5-1:0] merge_cand_mv_y_flat, // 12-bit × 5 (quarter-pel)
 
     //-------------------------------------------------------------------------
     // Cost inputs from CABAC (Rate Estimation) - Simplified for FEN
@@ -214,7 +214,7 @@ module mode_decision #(
     //=========================================================================
     // Merge candidate extraction
     //=========================================================================
-    localparam MV_W = `MV_TOTAL_BITS - `MV_FRAC_BITS; // 10
+    localparam MV_W = `MV_TOTAL_BITS; // 12 (quarter-pel)
     wire signed [MV_W-1:0] merge_mv_x [0:4];
     wire signed [MV_W-1:0] merge_mv_y [0:4];
     
@@ -378,8 +378,10 @@ module mode_decision #(
                         inter_done <= 1'b1;
                     end
                     // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [MODE_DECISION] S_EVAL_ENGINES: slice=%0d eval_intra=1 eval_inter=%0b",
                              $time, cur_slice_type, (cur_slice_type != SLICE_I));
+`endif
                     // synthesis translate_on
                 end
 
@@ -395,9 +397,8 @@ module mode_decision #(
                             if (cur_merge_cost < best_merge_cost) begin
                                 best_merge_cost <= cur_merge_cost;
                                 best_merge_cand <= merge_scan_idx;
-                                // Sign-extend 10-bit merge MV to 12-bit quarter-pel
-                                best_merge_mv_x <= {{2{merge_mv_x[merge_scan_idx][MV_W-1]}}, merge_mv_x[merge_scan_idx]};
-                                best_merge_mv_y <= {{2{merge_mv_y[merge_scan_idx][MV_W-1]}}, merge_mv_y[merge_scan_idx]};
+                                best_merge_mv_x <= merge_mv_x[merge_scan_idx];
+                                best_merge_mv_y <= merge_mv_y[merge_scan_idx];
                             end
                         end
                         merge_scan_idx <= merge_scan_idx + 3'd1;
@@ -464,12 +465,14 @@ module mode_decision #(
                         split_flag <= 1'b0;
                     end
                     // synthesis translate_off
+`ifndef QUIET_SIM
                     $display("Time=%0t: [MODE_DECISION] POC=%0d SLICE=%0d SIZE=%0d INTRA=%0d INTER=%0d MERGE=%0d BEST=%s MRG=%b SKIP=%b SPLIT=%b", 
                               $time, cur_poc, cur_slice_type, cur_pu_size, 
                               latched_intra_cost, latched_inter_cost, best_merge_cost,
                               best_is_intra ? "INTRA" : (best_merge_flag ? "MERGE" : "AMVP"),
                               best_merge_flag, best_skip_flag,
                               (best_rd_cost < 32'hFFFF0000 && best_rd_cost > split_threshold));
+`endif
                     // synthesis translate_on
                 end
             endcase

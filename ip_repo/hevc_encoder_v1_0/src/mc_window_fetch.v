@@ -22,7 +22,10 @@
 `timescale 1ns / 1ps
 
 module mc_window_fetch #(
-    parameter PW = 10
+    parameter PW        = 10,
+    parameter FRAME_W_Y = 128,
+    parameter FRAME_H_Y = 128,
+    parameter ADDR_W    = 14
 )(
     input  wire                   clk,
     input  wire                   rst_n,
@@ -38,8 +41,8 @@ module mc_window_fetch #(
     input  wire                   rd_hold,             // Hold Stage-1 DPB read during Port-A write collision
 
     // Synchronous True Dual-Port DPB RAM read interface (Port A + Port B)
-    output reg  [13:0]            rd_addr_a,           // {y, x} without slot bit, Clip3-clamped
-    output reg  [13:0]            rd_addr_b,
+    output reg  [ADDR_W-1:0]      rd_addr_a,           // Linear y*stride+x without slot offset, Clip3-clamped
+    output reg  [ADDR_W-1:0]      rd_addr_b,
     input  wire [PW-1:0]          rd_data_l0_a,        // 1-cycle sync BRAM return L0 Port A
     input  wire [PW-1:0]          rd_data_l0_b,        // 1-cycle sync BRAM return L0 Port B
     input  wire [PW-1:0]          rd_data_l1_a,        // 1-cycle sync BRAM return L1 Port A
@@ -55,24 +58,51 @@ module mc_window_fetch #(
     output wire                   busy                 // High while processing TU
 );
 
+    localparam integer FRAME_W_C = FRAME_W_Y / 2;
+    localparam integer FRAME_H_C = FRAME_H_Y / 2;
+    localparam [ADDR_W-1:0] STRIDE_Y = FRAME_W_Y;
+    localparam [ADDR_W-1:0] STRIDE_C = FRAME_W_C;
+    localparam signed [12:0] MAX_X_LUMA   = FRAME_W_Y - 1;
+    localparam signed [12:0] MAX_Y_LUMA   = FRAME_H_Y - 1;
+    localparam signed [12:0] MAX_X_CHROMA = FRAME_W_C - 1;
+    localparam signed [12:0] MAX_Y_CHROMA = FRAME_H_C - 1;
+
     //-------------------------------------------------------------------------
     // Clamping helpers (Clause 8.5.3.3.3.1)
     //-------------------------------------------------------------------------
-    function automatic [6:0] clamp_128;
+    function automatic [11:0] clamp_x_luma;
         input signed [12:0] val;
         begin
-            if (val < 13'sd0) clamp_128 = 7'd0;
-            else if (val > 13'sd127) clamp_128 = 7'd127;
-            else clamp_128 = val[6:0];
+            if (val < 13'sd0) clamp_x_luma = 12'd0;
+            else if (val > MAX_X_LUMA) clamp_x_luma = MAX_X_LUMA[11:0];
+            else clamp_x_luma = val[11:0];
         end
     endfunction
 
-    function automatic [5:0] clamp_64;
+    function automatic [11:0] clamp_y_luma;
         input signed [12:0] val;
         begin
-            if (val < 13'sd0) clamp_64 = 6'd0;
-            else if (val > 13'sd63) clamp_64 = 6'd63;
-            else clamp_64 = val[5:0];
+            if (val < 13'sd0) clamp_y_luma = 12'd0;
+            else if (val > MAX_Y_LUMA) clamp_y_luma = MAX_Y_LUMA[11:0];
+            else clamp_y_luma = val[11:0];
+        end
+    endfunction
+
+    function automatic [11:0] clamp_x_chroma;
+        input signed [12:0] val;
+        begin
+            if (val < 13'sd0) clamp_x_chroma = 12'd0;
+            else if (val > MAX_X_CHROMA) clamp_x_chroma = MAX_X_CHROMA[11:0];
+            else clamp_x_chroma = val[11:0];
+        end
+    endfunction
+
+    function automatic [11:0] clamp_y_chroma;
+        input signed [12:0] val;
+        begin
+            if (val < 13'sd0) clamp_y_chroma = 12'd0;
+            else if (val > MAX_Y_CHROMA) clamp_y_chroma = MAX_Y_CHROMA[11:0];
+            else clamp_y_chroma = val[11:0];
         end
     endfunction
 
@@ -330,10 +360,12 @@ module mc_window_fetch #(
         endcase
     end
 
-    wire [13:0] comb_rd_addr_a = iss_is_luma ? {clamp_128(comb_tya), clamp_128(comb_txa)}
-                                             : {2'b00, clamp_64(comb_tya), clamp_64(comb_txa)};
-    wire [13:0] comb_rd_addr_b = iss_is_luma ? {clamp_128(comb_tyb), clamp_128(comb_txb)}
-                                             : {2'b00, clamp_64(comb_tyb), clamp_64(comb_txb)};
+    wire [ADDR_W-1:0] comb_rd_addr_a = iss_is_luma
+        ? ({{(ADDR_W-12){1'b0}}, clamp_y_luma(comb_tya)} * STRIDE_Y + {{(ADDR_W-12){1'b0}}, clamp_x_luma(comb_txa)})
+        : ({{(ADDR_W-12){1'b0}}, clamp_y_chroma(comb_tya)} * STRIDE_C + {{(ADDR_W-12){1'b0}}, clamp_x_chroma(comb_txa)});
+    wire [ADDR_W-1:0] comb_rd_addr_b = iss_is_luma
+        ? ({{(ADDR_W-12){1'b0}}, clamp_y_luma(comb_tyb)} * STRIDE_Y + {{(ADDR_W-12){1'b0}}, clamp_x_luma(comb_txb)})
+        : ({{(ADDR_W-12){1'b0}}, clamp_y_chroma(comb_tyb)} * STRIDE_C + {{(ADDR_W-12){1'b0}}, clamp_x_chroma(comb_txb)});
 
     //-------------------------------------------------------------------------
     // Write-Through Window Bypass & Flatten (eliminates drain->emit bubble)
@@ -414,8 +446,8 @@ module mc_window_fetch #(
             issue_x          <= 6'd0;
             issue_y          <= 6'd0;
             issue_step       <= 5'd0;
-            rd_addr_a        <= 14'd0;
-            rd_addr_b        <= 14'd0;
+            rd_addr_a        <= {ADDR_W{1'b0}};
+            rd_addr_b        <= {ADDR_W{1'b0}};
             pipe1_en         <= 1'b0;
             pipe1_b_en       <= 1'b0;
             pipe1_mode       <= PMODE_WRITE;
