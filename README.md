@@ -4,7 +4,7 @@ An RTL implementation of a high-throughput, pipelined **HEVC (ITU-T H.265 / ISO/
 
 ---
 
-## Conformance & Performance Scorecard (`v4.0-final-signoff`)
+## Conformance & Performance Scorecard
 
 - **Bit-Exact Conformance:** **100.00% sample-by-sample match (`max_diff == 0`)** across all 3 frames ($Y, Cb, Cr$: `73,728 / 73,728` post-filter `hw_recon.yuv` vs. `dec_gate.yuv` and `73,728 / 73,728` pre-filter `hw_recon_pre.yuv` vs. `rec_before_filter.yuv`) against the Fraunhofer **HM 18.0** reference decoder on `Foreman 128x128` 10-bit (and **100.00% `max_diff == 0` across all 4 QPs** $QP \in \{22, 27, 32, 37\}$ in refreshed [`qp_sweep_results.json`](file:///d:/UIT_Doc/hevc_hw_encoder/qp_sweep_results.json)).
 - **`v4.0` Throughput & Timing Optimization (Phase A + B + Phase C1–C3):** Achieved **`27,785 cycles/CTU` steady-state CTU initiation interval** (**-30.5%** vs `v3.0` `39,970`, **-55.6%** vs `v2.0` `62,568`, **-78.2%** vs initial `127,647` baseline; total 3-frame simulation `3,458,665 ns` / `345,866.5` cycles), **`T_MD = 6,403`**, **`T_TQ = 11,220`**, **`T_DB = 6,951`** (`<= 12,500` target), **`T_CABAC = 35,094`** (2-stage overlapped FE->BE lifetime), **`Stall_CABAC = 0`** and **`Stall_Inloop = 0` (`0.00%`)** across all 12 CTUs. Projected steady-state throughput reaches **`1,619.6 / 269.9 / 29.4 / 12.7 fps`** (`128x128 / CIF / 720p / 1080p`) at **`180 MHz`**, and **`1,696.1 / 282.7 / 30.8 / 13.3 fps`** at achieved **`188.50 MHz` $F_{\max}$**, enabled by:
