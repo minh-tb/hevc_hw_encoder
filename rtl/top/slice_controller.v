@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 //=============================================================================
 // slice_controller.v
-// Top-Level Slice Controller
+// Top-Level Slice Controller (Dynamic RBSP Bit-Packer for HLS & Slice Headers)
 //=============================================================================
 
 `include "parameter_pkg.vh"
@@ -23,6 +23,18 @@ module slice_controller #(
     input  wire         sao_enable,
     output reg          frame_done,
 
+    // G-01 / G-02 Dynamic Configuration & Suffix SEI Hash Hooks (X/Z-safe)
+    input  wire         cfg_aud_enable,
+    input  wire         cfg_vui_enable,
+    input  wire         cfg_sei_hash_enable,
+    input  wire [11:0]  cfg_crop_right_px,
+    input  wire [11:0]  cfg_crop_bottom_px,
+    input  wire         cfg_mvd_l1_zero,
+    input  wire         pic_hash_valid,
+    input  wire [31:0]  pic_hash_y,
+    input  wire [31:0]  pic_hash_cb,
+    input  wire [31:0]  pic_hash_cr,
+
     output reg          ctu_frame_start,
     input  wire         ctu_frame_done,
 
@@ -42,67 +54,239 @@ module slice_controller #(
     localparam SLICE_P = 2'd1;
     localparam SLICE_I = 2'd2;
 
-    localparam S_IDLE         = 5'd0;
-    localparam S_VPS_START    = 5'd1;
-    localparam S_VPS_SEND     = 5'd2;
-    localparam S_VPS_WAIT     = 5'd3;
-    localparam S_SPS_START    = 5'd4;
-    localparam S_SPS_SEND     = 5'd5;
-    localparam S_SPS_WAIT     = 5'd6;
-    localparam S_PPS_START    = 5'd7;
-    localparam S_PPS_SEND     = 5'd8;
-    localparam S_PPS_WAIT     = 5'd9;
-    localparam S_NAL_START    = 5'd10;
-    localparam S_HDR_PACK     = 5'd11;
-    localparam S_HDR_SEND     = 5'd12;
-    localparam S_CTU_SCAN     = 5'd13;
-    localparam S_WAIT_NAL_END = 5'd14;
-    localparam S_DONE         = 5'd15;
+    localparam [4:0]
+        S_IDLE          = 5'd0,
+        S_VPS_START     = 5'd1,
+        S_VPS_SEND      = 5'd2,
+        S_VPS_WAIT      = 5'd3,
+        S_SPS_START     = 5'd4,
+        S_SPS_SEND      = 5'd5,
+        S_SPS_WAIT      = 5'd6,
+        S_PPS_START     = 5'd7,
+        S_PPS_SEND      = 5'd8,
+        S_PPS_WAIT      = 5'd9,
+        S_NAL_START     = 5'd10,
+        S_HDR_PACK      = 5'd11,
+        S_HDR_SEND      = 5'd12,
+        S_CTU_SCAN      = 5'd13,
+        S_WAIT_NAL_END  = 5'd14,
+        S_DONE          = 5'd15,
+        S_AUD_START     = 5'd16,
+        S_AUD_SEND      = 5'd17,
+        S_AUD_WAIT      = 5'd18,
+        S_SEI_WAIT_HASH = 5'd19,
+        S_SEI_START     = 5'd20,
+        S_SEI_SEND      = 5'd21,
+        S_SEI_WAIT      = 5'd22;
 
     reg [4:0] state, next_state;
     reg [2:0] wait_cnt;
 
-    reg  [63:0] hdr_shift_reg;
-    reg  [6:0]  hdr_bits_left;
+    // X/Z-safe configuration conditioning (preserves legacy 22-port TBs)
+    wire eff_aud_en      = (cfg_aud_enable === 1'b1);
+    wire eff_vui_en      = (cfg_vui_enable === 1'b1);
+    wire eff_sei_hash_en = (cfg_sei_hash_enable === 1'b1);
+    wire eff_mvd_l1_zero = (cfg_mvd_l1_zero === 1'b1);
+    wire eff_hash_valid  = (pic_hash_valid === 1'b1);
 
     // Latched frame parameters (captured at frame_start)
     reg  [1:0]  latched_slice_type;
     reg  [5:0]  latched_nal_type;
     reg  [2:0]  latched_temporal_id;
     reg  [9:0]  latched_poc;
+    reg  [5:0]  latched_qp;
     reg         latched_sao_enable;
+    reg         latched_aud_en;
+    reg         latched_sei_hash_en;
+    reg         latched_mvd_l1_zero;
 
+    wire is_irap = (latched_nal_type >= 6'd16) && (latched_nal_type <= 6'd23);
+    wire is_idr  = (latched_nal_type == 6'd19) || (latched_nal_type == 6'd20);
+
+    // Parameter Set / AUD / SEI Writer
     reg         psw_vps_req;
     reg         psw_sps_req;
     reg         psw_pps_req;
+    reg         psw_aud_req;
+    reg         psw_sei_req;
     wire        psw_vps_done;
     wire        psw_sps_done;
     wire        psw_pps_done;
+    wire        psw_aud_done;
+    wire        psw_sei_done;
 
     wire        psw_rbsp_valid;
     wire        psw_rbsp_ready;
     wire [7:0]  psw_rbsp_byte;
     wire        psw_rbsp_last;
 
-    assign psw_rbsp_ready = (state == S_VPS_SEND || state == S_SPS_SEND || state == S_PPS_SEND) ? rbsp_ready : 1'b0;
+    wire psw_sending = (state == S_VPS_SEND || state == S_SPS_SEND || state == S_PPS_SEND ||
+                        state == S_AUD_SEND || state == S_SEI_SEND);
+    assign psw_rbsp_ready = psw_sending ? rbsp_ready : 1'b0;
 
     param_set_writer #(
         .FRAME_WIDTH  (FRAME_WIDTH),
         .FRAME_HEIGHT (FRAME_HEIGHT)
     ) u_param_set_writer (
-        .clk        (clk),
-        .rst_n      (rst_n),
-        .vps_req    (psw_vps_req),
-        .sps_req    (psw_sps_req),
-        .pps_req    (psw_pps_req),
-        .vps_done   (psw_vps_done),
-        .sps_done   (psw_sps_done),
-        .pps_done   (psw_pps_done),
-        .rbsp_valid (psw_rbsp_valid),
-        .rbsp_ready (psw_rbsp_ready),
-        .rbsp_byte  (psw_rbsp_byte),
-        .rbsp_last  (psw_rbsp_last)
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .vps_req           (psw_vps_req),
+        .sps_req           (psw_sps_req),
+        .pps_req           (psw_pps_req),
+        .vps_done          (psw_vps_done),
+        .sps_done          (psw_sps_done),
+        .pps_done          (psw_pps_done),
+        .aud_req           (psw_aud_req),
+        .aud_done          (psw_aud_done),
+        .aud_slice_type    (latched_slice_type),
+        .sei_req           (psw_sei_req),
+        .sei_done          (psw_sei_done),
+        .sei_hash_y        (pic_hash_y),
+        .sei_hash_cb       (pic_hash_cb),
+        .sei_hash_cr       (pic_hash_cr),
+        .cfg_frame_width   (FRAME_WIDTH[11:0]),
+        .cfg_frame_height  (FRAME_HEIGHT[11:0]),
+        .cfg_crop_right_px (cfg_crop_right_px),
+        .cfg_crop_bottom_px(cfg_crop_bottom_px),
+        .cfg_vui_en        (eff_vui_en),
+        .cfg_fps           (8'd30),
+        .cfg_max_th_inter  (3'd2),
+        .cfg_max_th_intra  (3'd2),
+        .cfg_scaling_list_en(1'b0),
+        .cfg_amp_en        (1'b0),
+        .cfg_sao_en        (1'b1),
+        .cfg_pcm_en        (1'b0),
+        .cfg_ltrp_en       (1'b0),
+        .cfg_tmvp_en       (1'b0),
+        .cfg_dep_slice_en  (1'b0),
+        .cfg_sdh_en        (1'b0),
+        .cfg_num_ref_l0_m1 (4'd0),
+        .cfg_num_ref_l1_m1 (4'd0),
+        .cfg_init_qp_m26   (7'sd0),
+        .cfg_ts_en         (1'b0),
+        .cfg_cu_qp_delta_en(1'b0),
+        .cfg_diff_cu_qp_depth(2'd0),
+        .cfg_cb_qp_off     (5'sd0),
+        .cfg_cr_qp_off     (5'sd0),
+        .cfg_wp_en         (1'b0),
+        .cfg_wbp_en        (1'b0),
+        .cfg_tq_bypass_en  (1'b0),
+        .cfg_tiles_en      (1'b0),
+        .cfg_wpp_en        (1'b0),
+        .cfg_db_ctrl_en    (1'b0),
+        .rbsp_valid        (psw_rbsp_valid),
+        .rbsp_ready        (psw_rbsp_ready),
+        .rbsp_byte         (psw_rbsp_byte),
+        .rbsp_last         (psw_rbsp_last)
     );
+
+    // Dynamic Slice Segment Header Bit-Packer (Clause 7.3.6.1)
+    localparam [1:0] CMD_BITS  = 2'd0;
+    localparam [1:0] CMD_UE    = 2'd1;
+    localparam [1:0] CMD_SE    = 2'd2;
+    localparam [1:0] CMD_ALIGN = 2'd3;
+
+    reg         hdr_bp_init;
+    reg         hdr_bp_cmd_valid;
+    wire        hdr_bp_cmd_ready;
+    reg  [1:0]  hdr_bp_cmd_type;
+    reg  [31:0] hdr_bp_cmd_val;
+    reg  [5:0]  hdr_bp_cmd_nbits;
+    wire        hdr_rbsp_valid;
+    wire        hdr_rbsp_ready = (state == S_HDR_SEND) ? rbsp_ready : 1'b0;
+    wire [7:0]  hdr_rbsp_byte;
+    wire        hdr_rbsp_last;
+    wire        hdr_packer_idle;
+
+    rbsp_bit_packer u_hdr_bp (
+        .clk           (clk),
+        .rst_n         (rst_n),
+        .init          (hdr_bp_init),
+        .cmd_valid     (hdr_bp_cmd_valid),
+        .cmd_ready     (hdr_bp_cmd_ready),
+        .cmd_type      (hdr_bp_cmd_type),
+        .cmd_val       (hdr_bp_cmd_val),
+        .cmd_nbits     (hdr_bp_cmd_nbits),
+        .cmd_emit_last (1'b0), // Slice NAL continues with CABAC payload
+        .rbsp_valid    (hdr_rbsp_valid),
+        .rbsp_ready    (hdr_rbsp_ready),
+        .rbsp_byte     (hdr_rbsp_byte),
+        .rbsp_last     (hdr_rbsp_last),
+        .packer_idle   (hdr_packer_idle)
+    );
+
+    reg [3:0] hdr_step;
+    reg       hdr_pack_done;
+    reg       hdr_step_last;
+    reg [1:0] hdr_next_type;
+    reg [31:0] hdr_next_val;
+    reg [5:0] hdr_next_nbits;
+    reg [3:0] hdr_next_step;
+
+    wire signed [6:0] slice_qp_delta = $signed({1'b0, latched_qp}) - 7'sd26;
+
+    always @(*) begin
+        hdr_step_last  = 1'b0;
+        hdr_next_type  = CMD_BITS;
+        hdr_next_val   = 32'd0;
+        hdr_next_nbits = 6'd1;
+        hdr_next_step  = hdr_step + 4'd1;
+
+        case (hdr_step)
+            4'd0: begin // first_slice_segment_in_pic_flag = 1 (+ optional no_output_of_prior_pics_flag = 0)
+                hdr_next_type  = CMD_BITS;
+                hdr_next_nbits = is_irap ? 6'd2 : 6'd1;
+                hdr_next_val   = is_irap ? 32'b10 : 32'b1;
+            end
+            4'd1: begin // slice_pic_parameter_set_id = 0
+                hdr_next_type = CMD_UE;
+                hdr_next_val  = 32'd0;
+            end
+            4'd2: begin // slice_type (0=B, 1=P, 2=I)
+                hdr_next_type = CMD_UE;
+                hdr_next_val  = {30'd0, latched_slice_type};
+                hdr_next_step = is_idr ? 4'd5 : 4'd3;
+            end
+            4'd3: begin // slice_pic_order_cnt_lsb (8-bit, non-IDR)
+                hdr_next_type  = CMD_BITS;
+                hdr_next_nbits = 6'd8;
+                hdr_next_val   = {24'd0, latched_poc[7:0]};
+            end
+            4'd4: begin // short_term_ref_pic_set_sps_flag = 1
+                hdr_next_type  = CMD_BITS;
+                hdr_next_nbits = 6'd1;
+                hdr_next_val   = 32'd1;
+            end
+            4'd5: begin // slice_sao_luma_flag, slice_sao_chroma_flag
+                hdr_next_type  = CMD_BITS;
+                hdr_next_nbits = 6'd2;
+                hdr_next_val   = {30'd0, {2{latched_sao_enable}}};
+                hdr_next_step  = (latched_slice_type == SLICE_I) ? 4'd8 : 4'd6;
+            end
+            4'd6: begin // num_ref_idx_active_override_flag=0 (+ mvd_l1_zero_flag in B-slice)
+                hdr_next_type  = CMD_BITS;
+                hdr_next_nbits = (latched_slice_type == SLICE_B) ? 6'd2 : 6'd1;
+                hdr_next_val   = (latched_slice_type == SLICE_B) ? {30'd0, 1'b0, latched_mvd_l1_zero} : 32'd0;
+            end
+            4'd7: begin // five_minus_max_num_merge_cand = 0
+                hdr_next_type = CMD_UE;
+                hdr_next_val  = 32'd0;
+            end
+            4'd8: begin // slice_qp_delta (full QP 0..51)
+                hdr_next_type = CMD_SE;
+                hdr_next_val  = {{25{slice_qp_delta[6]}}, slice_qp_delta};
+            end
+            4'd9: begin // slice_loop_filter_across_slices_enabled_flag = 0
+                hdr_next_type  = CMD_BITS;
+                hdr_next_nbits = 6'd1;
+                hdr_next_val   = 32'd0;
+            end
+            default: begin // byte_alignment()
+                hdr_next_type = CMD_ALIGN;
+                hdr_step_last = 1'b1;
+            end
+        endcase
+    end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) state <= S_IDLE;
@@ -114,122 +298,146 @@ module slice_controller #(
         case (state)
             S_IDLE: begin
                 if (frame_start) begin
-                    // Send VPS/SPS/PPS only before I-frames (CRA)
-                    if (frame_slice_type == SLICE_I)
+                    if (eff_aud_en)
+                        next_state = S_AUD_START;
+                    else if (frame_slice_type == SLICE_I)
                         next_state = S_VPS_START;
                     else
-                        next_state = S_NAL_START;  // P-frame: skip to slice NAL
+                        next_state = S_NAL_START;
                 end
             end
-            S_VPS_START: begin
-                next_state = S_VPS_SEND;
+            S_AUD_START: next_state = S_AUD_SEND;
+            S_AUD_SEND:  if (psw_aud_done) next_state = S_AUD_WAIT;
+            S_AUD_WAIT: begin
+                if (wait_cnt == 3'd3 && nal_ready)
+                    next_state = (latched_slice_type == SLICE_I) ? S_VPS_START : S_NAL_START;
             end
-            S_VPS_SEND: begin
-                if (psw_vps_done) next_state = S_VPS_WAIT;
-            end
-            S_VPS_WAIT: begin
-                if (wait_cnt == 3'd3 && nal_ready) next_state = S_SPS_START;
-            end
-            S_SPS_START: begin
-                next_state = S_SPS_SEND;
-            end
-            S_SPS_SEND: begin
-                if (psw_sps_done) next_state = S_SPS_WAIT;
-            end
-            S_SPS_WAIT: begin
-                if (wait_cnt == 3'd3 && nal_ready) next_state = S_PPS_START;
-            end
-            S_PPS_START: begin
-                next_state = S_PPS_SEND;
-            end
-            S_PPS_SEND: begin
-                if (psw_pps_done) next_state = S_PPS_WAIT;
-            end
-            S_PPS_WAIT: begin
-                if (wait_cnt == 3'd3 && nal_ready) next_state = S_NAL_START;
-            end
-            S_NAL_START: begin
-                next_state = S_HDR_PACK;
-            end
-            S_HDR_PACK: begin
-                next_state = S_HDR_SEND;
-            end
+            S_VPS_START: next_state = S_VPS_SEND;
+            S_VPS_SEND:  if (psw_vps_done) next_state = S_VPS_WAIT;
+            S_VPS_WAIT:  if (wait_cnt == 3'd3 && nal_ready) next_state = S_SPS_START;
+            S_SPS_START: next_state = S_SPS_SEND;
+            S_SPS_SEND:  if (psw_sps_done) next_state = S_SPS_WAIT;
+            S_SPS_WAIT:  if (wait_cnt == 3'd3 && nal_ready) next_state = S_PPS_START;
+            S_PPS_START: next_state = S_PPS_SEND;
+            S_PPS_SEND:  if (psw_pps_done) next_state = S_PPS_WAIT;
+            S_PPS_WAIT:  if (wait_cnt == 3'd3 && nal_ready) next_state = S_NAL_START;
+            S_NAL_START: next_state = S_HDR_PACK;
+            S_HDR_PACK:  next_state = S_HDR_SEND;
             S_HDR_SEND: begin
-                if (rbsp_valid && rbsp_ready && hdr_bits_left <= 8) begin
+                if (hdr_pack_done && hdr_packer_idle)
                     next_state = S_CTU_SCAN;
-                end
             end
             S_CTU_SCAN: begin
                 if (ctu_frame_done) next_state = S_WAIT_NAL_END;
             end
             S_WAIT_NAL_END: begin
-                next_state = S_DONE;
+                next_state = latched_sei_hash_en ? S_SEI_WAIT_HASH : S_DONE;
             end
-            S_DONE: begin
-                next_state = S_IDLE;
+            S_SEI_WAIT_HASH: begin
+                if (wait_cnt == 3'd3 && nal_ready && eff_hash_valid)
+                    next_state = S_SEI_START;
             end
-            default: next_state = S_IDLE;
+            S_SEI_START: next_state = S_SEI_SEND;
+            S_SEI_SEND:  if (psw_sei_done) next_state = S_SEI_WAIT;
+            S_SEI_WAIT:  if (wait_cnt == 3'd3 && nal_ready) next_state = S_DONE;
+            S_DONE:      next_state = S_IDLE;
+            default:     next_state = S_IDLE;
         endcase
     end
 
-    reg         int_rbsp_valid;
-    reg  [7:0]  int_rbsp_byte;
-    reg         int_rbsp_last;
-
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            frame_done       <= 1'b0;
-            ctu_frame_start  <= 1'b0;
-            nal_start        <= 1'b0;
-            nal_end          <= 1'b0;
-            out_nal_type     <= 6'd0;
-            out_temporal_id  <= 3'd0;
-            int_rbsp_valid   <= 1'b0;
-            int_rbsp_byte    <= 8'd0;
-            int_rbsp_last    <= 1'b0;
-            hdr_shift_reg    <= 64'd0;
-            hdr_bits_left    <= 7'd0;
-            psw_vps_req      <= 1'b0;
-            psw_sps_req      <= 1'b0;
-            psw_pps_req      <= 1'b0;
-            wait_cnt         <= 3'd0;
-            latched_sao_enable <= 1'b0;
+            frame_done          <= 1'b0;
+            ctu_frame_start     <= 1'b0;
+            nal_start           <= 1'b0;
+            nal_end             <= 1'b0;
+            out_nal_type        <= 6'd0;
+            out_temporal_id     <= 3'd0;
+            psw_vps_req         <= 1'b0;
+            psw_sps_req         <= 1'b0;
+            psw_pps_req         <= 1'b0;
+            psw_aud_req         <= 1'b0;
+            psw_sei_req         <= 1'b0;
+            wait_cnt            <= 3'd0;
+            latched_slice_type  <= SLICE_I;
+            latched_nal_type    <= 6'd19;
+            latched_temporal_id <= 3'd0;
+            latched_poc         <= 10'd0;
+            latched_qp          <= 6'd26;
+            latched_sao_enable  <= 1'b0;
+            latched_aud_en      <= 1'b0;
+            latched_sei_hash_en <= 1'b0;
+            latched_mvd_l1_zero <= 1'b0;
+            hdr_bp_init         <= 1'b0;
+            hdr_bp_cmd_valid    <= 1'b0;
+            hdr_bp_cmd_type     <= CMD_BITS;
+            hdr_bp_cmd_val      <= 32'd0;
+            hdr_bp_cmd_nbits    <= 6'd1;
+            hdr_step            <= 4'd0;
+            hdr_pack_done       <= 1'b0;
         end else begin
             frame_done       <= 1'b0;
             ctu_frame_start  <= 1'b0;
             nal_start        <= 1'b0;
             nal_end          <= 1'b0;
-            int_rbsp_valid   <= 1'b0;
-            int_rbsp_last    <= 1'b0;
             psw_vps_req      <= 1'b0;
             psw_sps_req      <= 1'b0;
             psw_pps_req      <= 1'b0;
+            psw_aud_req      <= 1'b0;
+            psw_sei_req      <= 1'b0;
+            hdr_bp_init      <= 1'b0;
 
             case (state)
                 S_IDLE: begin
-                    wait_cnt <= 3'd0;
+                    wait_cnt         <= 3'd0;
+                    hdr_bp_cmd_valid <= 1'b0;
+                    hdr_pack_done    <= 1'b0;
+                    hdr_step         <= 4'd0;
                     if (frame_start) begin
                         latched_slice_type  <= frame_slice_type;
                         latched_nal_type    <= nal_type;
                         latched_temporal_id <= temporal_id;
                         latched_poc         <= frame_poc;
+                        latched_qp          <= frame_qp;
                         latched_sao_enable  <= (sao_enable === 1'b1);
+                        latched_aud_en      <= eff_aud_en;
+                        latched_sei_hash_en <= eff_sei_hash_en;
+                        latched_mvd_l1_zero <= eff_mvd_l1_zero;
                     end
                 end
-                
+
+                S_AUD_START: begin
+                    wait_cnt        <= 3'd0;
+                    nal_start       <= 1'b1;
+                    psw_aud_req     <= 1'b1;
+                    out_nal_type    <= 6'd35; // NAL_AUD_NUT
+                    out_temporal_id <= 3'd0;
+                end
+
+                S_AUD_SEND: begin
+                    out_nal_type    <= 6'd35;
+                    out_temporal_id <= 3'd0;
+                    if (psw_aud_done) nal_end <= 1'b1;
+                end
+
+                S_AUD_WAIT: begin
+                    if (wait_cnt < 3'd3) wait_cnt <= wait_cnt + 3'd1;
+                end
+
                 S_VPS_START: begin
+                    wait_cnt        <= 3'd0;
                     nal_start       <= 1'b1;
                     psw_vps_req     <= 1'b1;
                     out_nal_type    <= 6'd32; // VPS
                     out_temporal_id <= 3'd0;
                 end
-                
+
                 S_VPS_SEND: begin
                     out_nal_type    <= 6'd32;
                     out_temporal_id <= 3'd0;
                     if (psw_vps_done) nal_end <= 1'b1;
                 end
-                
+
                 S_VPS_WAIT: begin
                     if (wait_cnt < 3'd3) wait_cnt <= wait_cnt + 3'd1;
                 end
@@ -241,13 +449,13 @@ module slice_controller #(
                     out_nal_type    <= 6'd33; // SPS
                     out_temporal_id <= 3'd0;
                 end
-                
+
                 S_SPS_SEND: begin
                     out_nal_type    <= 6'd33;
                     out_temporal_id <= 3'd0;
                     if (psw_sps_done) nal_end <= 1'b1;
                 end
-                
+
                 S_SPS_WAIT: begin
                     if (wait_cnt < 3'd3) wait_cnt <= wait_cnt + 3'd1;
                 end
@@ -259,13 +467,13 @@ module slice_controller #(
                     out_nal_type    <= 6'd34; // PPS
                     out_temporal_id <= 3'd0;
                 end
-                
+
                 S_PPS_SEND: begin
                     out_nal_type    <= 6'd34;
                     out_temporal_id <= 3'd0;
                     if (psw_pps_done) nal_end <= 1'b1;
                 end
-                
+
                 S_PPS_WAIT: begin
                     if (wait_cnt < 3'd3) wait_cnt <= wait_cnt + 3'd1;
                 end
@@ -273,62 +481,91 @@ module slice_controller #(
                 S_NAL_START: begin
                     wait_cnt        <= 3'd0;
                     nal_start       <= 1'b1;
-                    out_nal_type    <= latched_nal_type;   // CRA=21 or TRAIL_R=1
+                    out_nal_type    <= latched_nal_type;
                     out_temporal_id <= latched_temporal_id;
                 end
 
                 S_HDR_PACK: begin
-                    hdr_shift_reg   <= 64'd0;
-                    out_nal_type    <= latched_nal_type;
-                    out_temporal_id <= latched_temporal_id;
-
-`include "slice_cases.vh"
+                    hdr_bp_init      <= 1'b1;
+                    hdr_bp_cmd_valid <= 1'b0;
+                    hdr_step         <= 4'd0;
+                    hdr_pack_done    <= 1'b0;
+                    out_nal_type     <= latched_nal_type;
+                    out_temporal_id  <= latched_temporal_id;
                 end
 
                 S_HDR_SEND: begin
-                    int_rbsp_valid <= 1'b1;
-                    int_rbsp_byte  <= hdr_shift_reg[63:56];
-                    
                     out_nal_type    <= latched_nal_type;
                     out_temporal_id <= latched_temporal_id;
-                    
-                    if (hdr_bits_left <= 8) begin
-                        int_rbsp_last <= 1'b0;
-                        if (int_rbsp_valid && rbsp_ready) begin
-                            ctu_frame_start <= 1'b1;
-                            hdr_bits_left <= 0;
-                            int_rbsp_valid <= 1'b0;
+
+                    if (!hdr_pack_done) begin
+                        if (!hdr_bp_cmd_valid) begin
+                            if (!hdr_bp_init && hdr_bp_cmd_ready) begin
+                                hdr_bp_cmd_valid <= 1'b1;
+                                hdr_bp_cmd_type  <= hdr_next_type;
+                                hdr_bp_cmd_val   <= hdr_next_val;
+                                hdr_bp_cmd_nbits <= hdr_next_nbits;
+                            end
+                        end else if (hdr_bp_cmd_ready) begin
+                            hdr_bp_cmd_valid <= 1'b0;
+                            if (hdr_step_last)
+                                hdr_pack_done <= 1'b1;
+                            else
+                                hdr_step <= hdr_next_step;
                         end
-                    end else begin
-                        if (int_rbsp_valid && rbsp_ready) begin
-                            hdr_shift_reg <= hdr_shift_reg << 8;
-                            hdr_bits_left <= hdr_bits_left - 7'd8;
-                        end
+                    end else if (hdr_packer_idle) begin
+                        ctu_frame_start <= 1'b1;
                     end
                 end
 
                 S_CTU_SCAN: begin
-                    out_nal_type    <= latched_nal_type;
+                    out_nal_type <= latched_nal_type;
                 end
 
                 S_WAIT_NAL_END: begin
-                    out_nal_type    <= latched_nal_type;
+                    out_nal_type <= latched_nal_type;
+                    wait_cnt     <= 3'd0;
+                    if (latched_sei_hash_en)
+                        nal_end <= 1'b1;
+                end
+
+                S_SEI_WAIT_HASH: begin
+                    if (wait_cnt < 3'd3) wait_cnt <= wait_cnt + 3'd1;
+                end
+
+                S_SEI_START: begin
+                    wait_cnt        <= 3'd0;
+                    nal_start       <= 1'b1;
+                    psw_sei_req     <= 1'b1;
+                    out_nal_type    <= 6'd40; // NAL_SUFFIX_SEI_NUT
+                    out_temporal_id <= latched_temporal_id;
+                end
+
+                S_SEI_SEND: begin
+                    out_nal_type    <= 6'd40;
+                    out_temporal_id <= latched_temporal_id;
+                    if (psw_sei_done) nal_end <= 1'b1;
+                end
+
+                S_SEI_WAIT: begin
+                    if (wait_cnt < 3'd3) wait_cnt <= wait_cnt + 3'd1;
                 end
 
                 S_DONE: begin
-                    nal_end    <= 1'b1;
-                    frame_done <= 1'b1;
-                    out_nal_type    <= latched_nal_type;
+                    if (!latched_sei_hash_en)
+                        nal_end <= 1'b1;
+                    frame_done   <= 1'b1;
+                    out_nal_type <= latched_nal_type;
                 end
             endcase
         end
     end
 
-    assign rbsp_valid = (state == S_HDR_SEND) ? int_rbsp_valid :
-                        (state == S_VPS_SEND || state == S_SPS_SEND || state == S_PPS_SEND) ? psw_rbsp_valid : 1'b0;
-    assign rbsp_byte  = (state == S_HDR_SEND) ? hdr_shift_reg[63:56] :
-                        (state == S_VPS_SEND || state == S_SPS_SEND || state == S_PPS_SEND) ? psw_rbsp_byte : 8'd0;
-    assign rbsp_last  = (state == S_HDR_SEND) ? int_rbsp_last :
-                        (state == S_VPS_SEND || state == S_SPS_SEND || state == S_PPS_SEND) ? psw_rbsp_last : 1'b0;
+    assign rbsp_valid = (state == S_HDR_SEND) ? hdr_rbsp_valid :
+                        psw_sending           ? psw_rbsp_valid : 1'b0;
+    assign rbsp_byte  = (state == S_HDR_SEND) ? hdr_rbsp_byte  :
+                        psw_sending           ? psw_rbsp_byte  : 8'd0;
+    assign rbsp_last  = (state == S_HDR_SEND) ? hdr_rbsp_last  :
+                        psw_sending           ? psw_rbsp_last  : 1'b0;
 
 endmodule

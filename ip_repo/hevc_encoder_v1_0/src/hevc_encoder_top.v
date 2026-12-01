@@ -85,6 +85,11 @@ module hevc_encoder_top #(
     input  wire         cfg_rc_enable,
     input  wire [15:0]  cfg_target_bitrate_kbps,
     input  wire         cfg_sao_enable,
+    input  wire         cfg_aud_enable,
+    input  wire         cfg_vui_enable,
+    input  wire         cfg_sei_hash_enable,
+    input  wire [11:0]  cfg_crop_right_px,
+    input  wire [11:0]  cfg_crop_bottom_px,
     output wire [15:0]  status_vbv_fullness_pct
 );
 
@@ -113,12 +118,12 @@ module hevc_encoder_top #(
             $fatal(1, "[SPEC VIOLATION] NUM_INTRA_MODES must be 35 per HEVC Clause 8.4.2.");
         end
 
-        // --- Tier 3 ROM Enumeration Guard ---
-        if (FRAME_WIDTH != 64 && FRAME_WIDTH != 128 && FRAME_WIDTH != 256 && FRAME_WIDTH != 1280 && FRAME_WIDTH != 1920 && FRAME_WIDTH != 3840) begin
-            $fatal(1, "[ROM MISSING] FRAME_WIDTH %0d requires generating a corresponding SPS/VPS ROM in param_set_writer.v!", FRAME_WIDTH);
+        // --- Tier 3 Resolution Constraint (Dynamic HLS in param_set_writer) ---
+        if (FRAME_WIDTH < 16 || FRAME_WIDTH > 4096 || (FRAME_WIDTH % 8 != 0)) begin
+            $fatal(1, "[CONFIG ERROR] FRAME_WIDTH (%0d) must be a multiple of 8 in [16..4096]!", FRAME_WIDTH);
         end
-        if (FRAME_HEIGHT != 64 && FRAME_HEIGHT != 128 && FRAME_HEIGHT != 256 && FRAME_HEIGHT != 720 && FRAME_HEIGHT != 1080 && FRAME_HEIGHT != 1088 && FRAME_HEIGHT != 2160) begin
-            $fatal(1, "[ROM MISSING] FRAME_HEIGHT %0d requires generating a corresponding SPS/VPS ROM in param_set_writer.v!", FRAME_HEIGHT);
+        if (FRAME_HEIGHT < 16 || FRAME_HEIGHT > 4096 || (FRAME_HEIGHT % 8 != 0)) begin
+            $fatal(1, "[CONFIG ERROR] FRAME_HEIGHT (%0d) must be a multiple of 8 in [16..4096]!", FRAME_HEIGHT);
         end
     end
 
@@ -439,31 +444,59 @@ module hevc_encoder_top #(
     wire [15:0]       rc_vbv_fullness;
     assign status_vbv_fullness_pct = rc_vbv_fullness;
 
+    // G-01 / G-02 X/Z-safe configuration conditioning & Suffix SEI hash hooks
+    wire        eff_aud_enable      = (cfg_aud_enable === 1'b1);
+    wire        eff_vui_enable      = (cfg_vui_enable === 1'b1);
+    wire        eff_sei_hash_enable = (cfg_sei_hash_enable === 1'b1);
+    wire        crop_r_known        = (^cfg_crop_right_px  === 1'b0) || (^cfg_crop_right_px  === 1'b1);
+    wire        crop_b_known        = (^cfg_crop_bottom_px === 1'b0) || (^cfg_crop_bottom_px === 1'b1);
+    wire [11:0] eff_crop_right_px   = crop_r_known ? cfg_crop_right_px  : 12'd0;
+    wire [11:0] eff_crop_bottom_px  = crop_b_known ? cfg_crop_bottom_px : 12'd0;
+
+    wire        pic_hash_active;
+    wire        pic_hash_rd_slot;
+    wire [23:0] pic_hash_rd_addr_y;
+    wire [23:0] pic_hash_rd_addr_c;
+    wire        pic_hash_valid;
+    wire [31:0] pic_hash_y;
+    wire [31:0] pic_hash_cb;
+    wire [31:0] pic_hash_cr;
+
     slice_controller #(
         .FRAME_WIDTH      (FRAME_WIDTH),
         .FRAME_HEIGHT     (FRAME_HEIGHT)
     ) u_slice_controller (
-        .clk              (clk),
-        .rst_n            (rst_n),
-        .frame_start      (gop_frame_start),
-        .frame_poc        (gop_frame_poc),
-        .frame_slice_type (gop_frame_slice_type),
-        .frame_qp         (rc_frame_qp),
-        .temporal_id      (gop_temporal_id),
-        .nal_type         (gop_nal_type),
-        .sao_enable       (cfg_sao_enable),
-        .frame_done       (slice_frame_done),
-        .ctu_frame_start  (ctu_frame_start),
-        .ctu_frame_done   (cabac_flush_done),
-        .nal_start        (nal_start),
-        .out_nal_type     (nal_type),
-        .out_temporal_id  (nal_temporal_id),
-        .nal_end          (nal_end),
-        .nal_ready        (nal_writer_ready),
-        .rbsp_valid       (rbsp_valid),
-        .rbsp_ready       (rbsp_ready),
-        .rbsp_byte        (rbsp_byte),
-        .rbsp_last        (rbsp_last)
+        .clk                (clk),
+        .rst_n              (rst_n),
+        .frame_start        (gop_frame_start),
+        .frame_poc          (gop_frame_poc),
+        .frame_slice_type   (gop_frame_slice_type),
+        .frame_qp           (rc_frame_qp),
+        .temporal_id        (gop_temporal_id),
+        .nal_type           (gop_nal_type),
+        .sao_enable         (cfg_sao_enable),
+        .cfg_aud_enable     (eff_aud_enable),
+        .cfg_vui_enable     (eff_vui_enable),
+        .cfg_sei_hash_enable(eff_sei_hash_enable),
+        .cfg_crop_right_px  (eff_crop_right_px),
+        .cfg_crop_bottom_px (eff_crop_bottom_px),
+        .cfg_mvd_l1_zero    (1'b0),
+        .pic_hash_valid     (pic_hash_valid),
+        .pic_hash_y         (pic_hash_y),
+        .pic_hash_cb        (pic_hash_cb),
+        .pic_hash_cr        (pic_hash_cr),
+        .frame_done         (slice_frame_done),
+        .ctu_frame_start    (ctu_frame_start),
+        .ctu_frame_done     (cabac_flush_done),
+        .nal_start          (nal_start),
+        .out_nal_type       (nal_type),
+        .out_temporal_id    (nal_temporal_id),
+        .nal_end            (nal_end),
+        .nal_ready          (nal_writer_ready),
+        .rbsp_valid         (rbsp_valid),
+        .rbsp_ready         (rbsp_ready),
+        .rbsp_byte          (rbsp_byte),
+        .rbsp_last          (rbsp_last)
     );
 
     //-------------------------------------------------------------------------
@@ -2688,13 +2721,18 @@ module hevc_encoder_top #(
     end
 
     // Port B: Independent Synchronous Read B (0 extra BRAM tiles)
+    // Shared between MC L0 reads (active CTU phase) and G-02 Decoded Picture Hash (post-recon phase).
+    wire                  dpb_b_l0_slot  = pic_hash_active ? pic_hash_rd_slot   : ref_slot_0[0];
+    wire [DPB_ADDR_W-1:0] dpb_b_l0_y_off = pic_hash_active ? pic_hash_rd_addr_y : mc_rd_addr_b;
+    wire [DPB_ADDR_W-1:0] dpb_b_l0_c_off = pic_hash_active ? pic_hash_rd_addr_c : mc_rd_addr_b_chr;
+
     always @(posedge clk) begin
-        dpb_rd_luma_l0_b <= dpb_luma_ram_l0[(ref_slot_0[0] ? DPB_LUMA_STRIDE_24   : 24'd0) + mc_rd_addr_b];
-        dpb_rd_luma_l1_b <= dpb_luma_ram_l1[(ref_slot_1[0] ? DPB_LUMA_STRIDE_24   : 24'd0) + mc_rd_addr_b];
-        dpb_rd_cb_l0_b   <= dpb_cb_ram_l0  [(ref_slot_0[0] ? DPB_CHROMA_STRIDE_24 : 24'd0) + mc_rd_addr_b_chr];
-        dpb_rd_cb_l1_b   <= dpb_cb_ram_l1  [(ref_slot_1[0] ? DPB_CHROMA_STRIDE_24 : 24'd0) + mc_rd_addr_b_chr];
-        dpb_rd_cr_l0_b   <= dpb_cr_ram_l0  [(ref_slot_0[0] ? DPB_CHROMA_STRIDE_24 : 24'd0) + mc_rd_addr_b_chr];
-        dpb_rd_cr_l1_b   <= dpb_cr_ram_l1  [(ref_slot_1[0] ? DPB_CHROMA_STRIDE_24 : 24'd0) + mc_rd_addr_b_chr];
+        dpb_rd_luma_l0_b <= dpb_luma_ram_l0[(dpb_b_l0_slot  ? DPB_LUMA_STRIDE_24   : 24'd0) + dpb_b_l0_y_off];
+        dpb_rd_luma_l1_b <= dpb_luma_ram_l1[(ref_slot_1[0]  ? DPB_LUMA_STRIDE_24   : 24'd0) + mc_rd_addr_b];
+        dpb_rd_cb_l0_b   <= dpb_cb_ram_l0  [(dpb_b_l0_slot  ? DPB_CHROMA_STRIDE_24 : 24'd0) + dpb_b_l0_c_off];
+        dpb_rd_cb_l1_b   <= dpb_cb_ram_l1  [(ref_slot_1[0]  ? DPB_CHROMA_STRIDE_24 : 24'd0) + mc_rd_addr_b_chr];
+        dpb_rd_cr_l0_b   <= dpb_cr_ram_l0  [(dpb_b_l0_slot  ? DPB_CHROMA_STRIDE_24 : 24'd0) + dpb_b_l0_c_off];
+        dpb_rd_cr_l1_b   <= dpb_cr_ram_l1  [(ref_slot_1[0]  ? DPB_CHROMA_STRIDE_24 : 24'd0) + mc_rd_addr_b_chr];
     end
 
     wire is_bi_pred = (ctu_slice_type == 2'd0); // B-slice: Average L0 and L1
@@ -3407,13 +3445,17 @@ module hevc_encoder_top #(
     wire [74:0] sao_eo_offset_out;
     wire [14:0] sao_band_pos_out;
     wire [59:0] sao_bo_offset_out;
+    wire        sao_merge_left_out;
+    wire        sao_merge_up_out;
 
     // 2-entry SAO Stats FIFO decouples inloop S_STATS from CABAC Backend (Phase B2 Ping-Pong)
-    reg [5:0]  sao_fifo_type      [0:1];
-    reg [5:0]  sao_fifo_eo_class  [0:1];
-    reg [74:0] sao_fifo_eo_offset [0:1];
-    reg [14:0] sao_fifo_band_pos  [0:1];
-    reg [59:0] sao_fifo_bo_offset [0:1];
+    reg [5:0]  sao_fifo_type       [0:1];
+    reg [5:0]  sao_fifo_eo_class   [0:1];
+    reg [74:0] sao_fifo_eo_offset  [0:1];
+    reg [14:0] sao_fifo_band_pos   [0:1];
+    reg [59:0] sao_fifo_bo_offset  [0:1];
+    reg        sao_fifo_merge_left [0:1];
+    reg        sao_fifo_merge_up   [0:1];
     reg        sao_fifo_wr_ptr;
     reg        sao_fifo_rd_ptr;
     reg [1:0]  sao_fifo_count;
@@ -3423,6 +3465,8 @@ module hevc_encoder_top #(
     reg [74:0] latched_sao_eo_offset;
     reg [14:0] latched_sao_band_pos;
     reg [59:0] latched_sao_bo_offset;
+    reg        latched_sao_merge_left;
+    reg        latched_sao_merge_up;
 
     reg [1:0]  cabac_be_pending_cnt;
     wire       sao_fifo_push = inloop_sao_stats_done;
@@ -3439,11 +3483,15 @@ module hevc_encoder_top #(
             sao_fifo_eo_offset[0]  <= 75'd0; sao_fifo_eo_offset[1]  <= 75'd0;
             sao_fifo_band_pos[0]   <= 15'd0; sao_fifo_band_pos[1]   <= 15'd0;
             sao_fifo_bo_offset[0]  <= 60'd0; sao_fifo_bo_offset[1]  <= 60'd0;
+            sao_fifo_merge_left[0] <= 1'b0;  sao_fifo_merge_left[1] <= 1'b0;
+            sao_fifo_merge_up[0]   <= 1'b0;  sao_fifo_merge_up[1]   <= 1'b0;
             latched_sao_type       <= 6'd0;
             latched_sao_eo_class   <= 6'd0;
             latched_sao_eo_offset  <= 75'd0;
             latched_sao_band_pos   <= 15'd0;
             latched_sao_bo_offset  <= 60'd0;
+            latched_sao_merge_left <= 1'b0;
+            latched_sao_merge_up   <= 1'b0;
         end else if (ctu_frame_start) begin
             sao_fifo_wr_ptr        <= 1'b0;
             sao_fifo_rd_ptr        <= 1'b0;
@@ -3453,22 +3501,28 @@ module hevc_encoder_top #(
             latched_sao_eo_offset  <= 75'd0;
             latched_sao_band_pos   <= 15'd0;
             latched_sao_bo_offset  <= 60'd0;
+            latched_sao_merge_left <= 1'b0;
+            latched_sao_merge_up   <= 1'b0;
         end else begin
             if (sao_fifo_push) begin
-                sao_fifo_type[sao_fifo_wr_ptr]      <= sao_type_out;
-                sao_fifo_eo_class[sao_fifo_wr_ptr]  <= sao_eo_class_out;
-                sao_fifo_eo_offset[sao_fifo_wr_ptr] <= sao_eo_offset_out;
-                sao_fifo_band_pos[sao_fifo_wr_ptr]  <= sao_band_pos_out;
-                sao_fifo_bo_offset[sao_fifo_wr_ptr] <= sao_bo_offset_out;
-                sao_fifo_wr_ptr                     <= ~sao_fifo_wr_ptr;
+                sao_fifo_type[sao_fifo_wr_ptr]       <= sao_type_out;
+                sao_fifo_eo_class[sao_fifo_wr_ptr]   <= sao_eo_class_out;
+                sao_fifo_eo_offset[sao_fifo_wr_ptr]  <= sao_eo_offset_out;
+                sao_fifo_band_pos[sao_fifo_wr_ptr]   <= sao_band_pos_out;
+                sao_fifo_bo_offset[sao_fifo_wr_ptr]  <= sao_bo_offset_out;
+                sao_fifo_merge_left[sao_fifo_wr_ptr] <= sao_merge_left_out;
+                sao_fifo_merge_up[sao_fifo_wr_ptr]   <= sao_merge_up_out;
+                sao_fifo_wr_ptr                      <= ~sao_fifo_wr_ptr;
             end
             if (sao_fifo_pop) begin
-                latched_sao_type      <= sao_fifo_type[sao_fifo_rd_ptr];
-                latched_sao_eo_class  <= sao_fifo_eo_class[sao_fifo_rd_ptr];
-                latched_sao_eo_offset <= sao_fifo_eo_offset[sao_fifo_rd_ptr];
-                latched_sao_band_pos  <= sao_fifo_band_pos[sao_fifo_rd_ptr];
-                latched_sao_bo_offset <= sao_fifo_bo_offset[sao_fifo_rd_ptr];
-                sao_fifo_rd_ptr       <= ~sao_fifo_rd_ptr;
+                latched_sao_type       <= sao_fifo_type[sao_fifo_rd_ptr];
+                latched_sao_eo_class   <= sao_fifo_eo_class[sao_fifo_rd_ptr];
+                latched_sao_eo_offset  <= sao_fifo_eo_offset[sao_fifo_rd_ptr];
+                latched_sao_band_pos   <= sao_fifo_band_pos[sao_fifo_rd_ptr];
+                latched_sao_bo_offset  <= sao_fifo_bo_offset[sao_fifo_rd_ptr];
+                latched_sao_merge_left <= sao_fifo_merge_left[sao_fifo_rd_ptr];
+                latched_sao_merge_up   <= sao_fifo_merge_up[sao_fifo_rd_ptr];
+                sao_fifo_rd_ptr        <= ~sao_fifo_rd_ptr;
             end
             case ({sao_fifo_push, sao_fifo_pop})
                 2'b10:   sao_fifo_count <= sao_fifo_count + 2'd1;
@@ -3484,19 +3538,31 @@ module hevc_encoder_top #(
     //-------------------------------------------------------------------------
     reg cabac_finished;
     reg recon_finished;
+    reg recon_finished_d1;
+    reg recon_finished_d2;
+    reg slice_done_seen;
     reg [15:0] inloop_ctus_done_count;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             cabac_finished         <= 1'b0;
             recon_finished         <= 1'b0;
+            recon_finished_d1      <= 1'b0;
+            recon_finished_d2      <= 1'b0;
+            slice_done_seen        <= 1'b0;
             inloop_ctus_done_count <= 16'd0;
         end else if (ctu_frame_start) begin
             cabac_finished         <= 1'b0;
             recon_finished         <= 1'b0;
+            recon_finished_d1      <= 1'b0;
+            recon_finished_d2      <= 1'b0;
+            slice_done_seen        <= 1'b0;
             inloop_ctus_done_count <= 16'd0;
         end else begin
-            if (cabac_flush_done) cabac_finished <= 1'b1;
+            recon_finished_d1 <= recon_finished;
+            recon_finished_d2 <= recon_finished_d1;
+            if (cabac_flush_done) cabac_finished  <= 1'b1;
+            if (slice_frame_done) slice_done_seen <= 1'b1;
             if (inloop_ctu_done) begin
                 inloop_ctus_done_count <= inloop_ctus_done_count + 16'd1;
                 if (inloop_ctus_done_count + 16'd1 >= total_frame_ctus) begin
@@ -3506,7 +3572,30 @@ module hevc_encoder_top #(
         end
     end
 
-    wire combined_frame_done = cabac_finished && recon_finished;
+    pic_hash_calc #(
+        .FRAME_WIDTH  (FRAME_WIDTH),
+        .FRAME_HEIGHT (FRAME_HEIGHT),
+        .DPB_ADDR_W   (DPB_ADDR_W)
+    ) u_pic_hash_calc (
+        .clk                (clk),
+        .rst_n              (rst_n),
+        .frame_clear        (gop_frame_start),
+        .start              (eff_sei_hash_enable && recon_finished_d1 && !recon_finished_d2),
+        .wr_slot            (latched_wr_slot[0]),
+        .active             (pic_hash_active),
+        .rd_slot            (pic_hash_rd_slot),
+        .rd_addr_y          (pic_hash_rd_addr_y),
+        .rd_addr_c          (pic_hash_rd_addr_c),
+        .dpb_y_data         (dpb_rd_luma_l0_b),
+        .dpb_cb_data        (dpb_rd_cb_l0_b),
+        .dpb_cr_data        (dpb_rd_cr_l0_b),
+        .hash_valid         (pic_hash_valid),
+        .hash_y             (pic_hash_y),
+        .hash_cb            (pic_hash_cb),
+        .hash_cr            (pic_hash_cr)
+    );
+
+    wire combined_frame_done = cabac_finished && recon_finished && (!eff_sei_hash_enable || slice_done_seen);
     reg  combined_frame_done_d;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) combined_frame_done_d <= 1'b0;
@@ -3593,12 +3682,14 @@ module hevc_encoder_top #(
         .out_comp         (filter_out_comp),
         .out_abs_x        (filter_out_x),
         .out_abs_y        (filter_out_y),
-        .out_sao_type     (sao_type_out),
-        .out_eo_class     (sao_eo_class_out),
-        .out_eo_offset    (sao_eo_offset_out),
-        .out_band_pos     (sao_band_pos_out),
-        .out_bo_offset    (sao_bo_offset_out),
-        .inloop_ctu_done  (inloop_ctu_done),
+        .out_sao_type       (sao_type_out),
+        .out_eo_class       (sao_eo_class_out),
+        .out_eo_offset      (sao_eo_offset_out),
+        .out_band_pos       (sao_band_pos_out),
+        .out_bo_offset      (sao_bo_offset_out),
+        .out_sao_merge_left (sao_merge_left_out),
+        .out_sao_merge_up   (sao_merge_up_out),
+        .inloop_ctu_done    (inloop_ctu_done),
         .inloop_ready     (inloop_ready)
     );
 
@@ -4441,6 +4532,8 @@ module hevc_encoder_top #(
         .sao_eo_offset       (latched_sao_eo_offset),
         .sao_band_pos        (latched_sao_band_pos),
         .sao_bo_offset       (latched_sao_bo_offset),
+        .sao_merge_left      (latched_sao_merge_left),
+        .sao_merge_up        (latched_sao_merge_up),
 
         // CTU Delay / Drain
         .ctu_sao_delay_en    (cfg_sao_enable),

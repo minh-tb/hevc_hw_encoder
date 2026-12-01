@@ -34,7 +34,7 @@ XSIM_BAT = VIVADO_BIN / "xsim.bat"
 DEFAULT_LICENSE_FILE = r"C:\Users\Admin\.Xilinx\Xilinx.lic"
 
 EXPECTED_YUV_BYTES_64X64_10BIT = 12288  # 64*64*2 (Y) + 2*32*32*2 (Cb, Cr)
-EXPECTED_RTL_FILE_COUNT = 64
+EXPECTED_RTL_FILE_COUNT = 65
 
 
 @dataclass
@@ -578,11 +578,14 @@ def run_xsim_tier2_full_uvm(
 
 def find_hm_decoder(repo_root: Path) -> Optional[Path]:
     if os.name == "nt":
-        win_default = (
-            repo_root / "HM" / "bin" / "mgwmake" / "gcc-mingw-14.2" / "x86_64" / "release" / "TAppDecoder.exe"
-        )
-        if win_default.is_file():
-            return win_default
+        candidates = [
+            repo_root / "HM" / "bin" / "mgwmake" / "gcc-mingw-14.2" / "x86_64" / "release" / "TAppDecoder.exe",
+            Path(r"D:\UIT_Doc\hevc_hw_encoder\HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe"),
+            repo_root / "demo" / "TAppDecoder.exe",
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                return cand
         for name in ("TAppDecoder.exe", "TAppDecoder"):
             found = shutil.which(name)
             if found:

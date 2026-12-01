@@ -3,11 +3,11 @@
 // Decoder In-loop Filters — Deblock + SAO integration wrapper
 //
 // Pipeline per CTU:
-//   S_FILL  — receive 6144 recon pixels into SRAMs + original pixels
-//   S_DB    — run deblock_top (reads/writes SRAMs in-place)
-//   S_STATS — run sao_stats (reads SRAMs + original, decides SAO params)
-//   S_SAO   — run sao_top (reads/writes SRAMs with SAO offsets)
-//   S_DUMP  — output all 6144 pixels (Y/Cb/Cr) to DPB via frame_store
+//   S_FILL   — receive 6144 recon pixels into SRAMs + original pixels
+//   S_DB     — run deblock_top (reads/writes SRAMs in-place)
+//   S_NBR_EO — apply finalized 3x3 EO to neighbor CTU strips before S_STATS
+//   S_STATS  — run sao_stats (reads SRAMs + original, decides SAO params + merge)
+//   S_DUMP   — output all 6144 pixels (Y/Cb/Cr) to DPB via frame_store
 //=============================================================================
 
 `include "parameter_pkg.vh"
@@ -69,6 +69,8 @@ module decoder_inloop_filters #(
     output wire [74:0]  out_eo_offset,
     output wire [14:0]  out_band_pos,
     output wire [59:0]  out_bo_offset,
+    output wire         out_sao_merge_left,
+    output wire         out_sao_merge_up,
 
     // SAO Control & Status
     input  wire         sao_enable,
@@ -84,11 +86,11 @@ module decoder_inloop_filters #(
     // FSM
     //=========================================================================
     localparam [2:0]
-        S_FILL  = 3'd0,
-        S_DB    = 3'd1,
-        S_STATS = 3'd2,
-        S_SAO   = 3'd3,
-        S_DUMP  = 3'd4;
+        S_FILL   = 3'd0,
+        S_DB     = 3'd1,
+        S_STATS  = 3'd2,
+        S_NBR_EO = 3'd3,
+        S_DUMP   = 3'd4;
 
     reg [2:0] filter_state;
     reg       fill_bank;
@@ -117,29 +119,32 @@ module decoder_inloop_filters #(
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_v_ram_0 [0:1023];
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_v_ram_1 [0:1023];
 
-    // Pre-deblock boundary staging buffers written during S_FILL and committed
-    // atomically to col_buf / line_buf / corner_buf when proc FSM enters S_DB.
-    reg [9:0] stage_col_luma  [0:63][0:3];
-    reg [9:0] stage_col_cb    [0:31][0:3];
-    reg [9:0] stage_col_cr    [0:31][0:3];
-    reg [9:0] stage_line_luma [0:3][0:63];
-    reg [9:0] stage_line_cb   [0:1][0:31];
-    reg [9:0] stage_line_cr   [0:1][0:31];
+    // Pre-deblock boundary staging buffers written during S_DUMP and committed
+    // atomically to col_buf / line_buf / corner_buf when proc FSM completes S_DUMP.
+    // Widened to 6 cols (x=58..63 Y / 26..31 C) and 5 Y / 3 C rows for G-25 3x3 EO taps.
+    reg [9:0] stage_col_luma  [0:63][0:5];
+    reg [9:0] stage_col_cb    [0:31][0:5];
+    reg [9:0] stage_col_cr    [0:31][0:5];
+    reg [9:0] stage_line_luma [0:4][0:63];
+    reg [9:0] stage_line_cb   [0:2][0:31];
+    reg [9:0] stage_line_cr   [0:2][0:31];
 
-    localparam integer CTU_COLS = (FRAME_WIDTH + `CTU_SIZE - 1) >> `CTU_SIZE_LOG2;
+    localparam integer CTU_COLS   = (FRAME_WIDTH + `CTU_SIZE - 1) >> `CTU_SIZE_LOG2;
+    localparam integer LINE_BUF_W_Y = CTU_COLS * 64;
+    localparam integer LINE_BUF_W_C = CTU_COLS * 32;
 
     //=========================================================================
-    // Cross-CTU Line Buffers and Column Buffers (Phase 2 Deblocking)
+    // Cross-CTU Line Buffers and Column Buffers (Deblock + Pre-SAO G-25 Strip)
     //=========================================================================
-    // 4-row Line Buffer (holds bottom rows of CTU row above; FRAME_WIDTH px wide)
-    reg [9:0] line_buf_luma [0:3][0:FRAME_WIDTH-1];
-    reg [9:0] line_buf_cb   [0:1][0:(FRAME_WIDTH/2)-1];
-    reg [9:0] line_buf_cr   [0:1][0:(FRAME_WIDTH/2)-1];
+    // 5-row (Luma y=59..63) / 3-row (Chroma y=29..31) Line Buffer
+    reg [9:0] line_buf_luma [0:4][0:LINE_BUF_W_Y-1];
+    reg [9:0] line_buf_cb   [0:2][0:LINE_BUF_W_C-1];
+    reg [9:0] line_buf_cr   [0:2][0:LINE_BUF_W_C-1];
 
-    // 4-column Buffer (holds rightmost columns of left neighbor CTU)
-    reg [9:0] col_buf_luma [0:63][0:3];
-    reg [9:0] col_buf_cb   [0:31][0:3];
-    reg [9:0] col_buf_cr   [0:31][0:3];
+    // 6-column Buffer (x=58..63 Y / 26..31 C of left neighbor CTU)
+    reg [9:0] col_buf_luma [0:63][0:5];
+    reg [9:0] col_buf_cb   [0:31][0:5];
+    reg [9:0] col_buf_cr   [0:31][0:5];
 
     // Neighbor CU Metadata Caches
     // Left CTU's rightmost column (column 15, rows 0..15)
@@ -169,10 +174,10 @@ module decoder_inloop_filters #(
     reg [255:0]  top_map_mvy_l1     [0:CTU_COLS-1];
     reg [95:0]   top_map_qp         [0:CTU_COLS-1];
 
-    // 4x4 Corner Buffer (holds bottom-right of above-left CTU)
-    reg [9:0] corner_buf_luma [0:3][0:3];
-    reg [9:0] corner_buf_cb   [0:1][0:3];
-    reg [9:0] corner_buf_cr   [0:1][0:3];
+    // 5x6 (Y) / 3x6 (C) Corner Buffer (holds bottom-right of above-left CTU)
+    reg [9:0] corner_buf_luma [0:4][0:5];
+    reg [9:0] corner_buf_cb   [0:2][0:5];
+    reg [9:0] corner_buf_cr   [0:2][0:5];
     reg        corner_pred_mode;
     reg [5:0]  corner_qp;
     reg        corner_cbf_luma;
@@ -188,24 +193,27 @@ module decoder_inloop_filters #(
 
     integer init_i, init_j;
     initial begin
-        for (init_i = 0; init_i < 4; init_i = init_i + 1)
-            for (init_j = 0; init_j < FRAME_WIDTH; init_j = init_j + 1)
+        for (init_i = 0; init_i < 5; init_i = init_i + 1)
+            for (init_j = 0; init_j < LINE_BUF_W_Y; init_j = init_j + 1)
                 line_buf_luma[init_i][init_j] = 10'd0;
-        for (init_i = 0; init_i < 2; init_i = init_i + 1)
-            for (init_j = 0; init_j < (FRAME_WIDTH/2); init_j = init_j + 1) begin
+        for (init_i = 0; init_i < 3; init_i = init_i + 1)
+            for (init_j = 0; init_j < LINE_BUF_W_C; init_j = init_j + 1) begin
                 line_buf_cb[init_i][init_j] = 10'd0;
                 line_buf_cr[init_i][init_j] = 10'd0;
             end
         for (init_i = 0; init_i < 64; init_i = init_i + 1)
-            for (init_j = 0; init_j < 4; init_j = init_j + 1)
+            for (init_j = 0; init_j < 6; init_j = init_j + 1)
                 col_buf_luma[init_i][init_j] = 10'd0;
         for (init_i = 0; init_i < 32; init_i = init_i + 1)
-            for (init_j = 0; init_j < 4; init_j = init_j + 1) begin
+            for (init_j = 0; init_j < 6; init_j = init_j + 1) begin
                 col_buf_cb[init_i][init_j] = 10'd0;
                 col_buf_cr[init_i][init_j] = 10'd0;
             end
-        for (init_i = 0; init_i < 2; init_i = init_i + 1)
-            for (init_j = 0; init_j < 4; init_j = init_j + 1) begin
+        for (init_i = 0; init_i < 5; init_i = init_i + 1)
+            for (init_j = 0; init_j < 6; init_j = init_j + 1)
+                corner_buf_luma[init_i][init_j] = 10'd0;
+        for (init_i = 0; init_i < 3; init_i = init_i + 1)
+            for (init_j = 0; init_j < 6; init_j = init_j + 1) begin
                 corner_buf_cb[init_i][init_j] = 10'd0;
                 corner_buf_cr[init_i][init_j] = 10'd0;
             end
@@ -548,8 +556,9 @@ module decoder_inloop_filters #(
     wire        db_pix_wr_neighbor;
     wire        db_pix_wr_is_vert;
     wire        db_pix_wr_corner;
-    wire        db_nbr_in_bounds;
-    wire        db_pix_wr_ready = db_pix_wr_neighbor ? (db_nbr_in_bounds ? pre_out_ready : 1'b1) : 1'b1;
+    wire db_nbr_in_bounds;
+    wire db_nbr_emit;
+    wire db_pix_wr_ready = db_pix_wr_neighbor ? (db_nbr_emit ? pre_out_ready : 1'b1) : 1'b1;
 
     deblock_top u_deblock (
         .clk(clk), .rst_n(rst_n),
@@ -620,7 +629,33 @@ module decoder_inloop_filters #(
     );
 
     //=========================================================================
-    // SAO Stats Interface (Single-Pass 3-Plane Parallel Y+Cb+Cr)
+    // Cross-CTU Neighbor SAO Parameter Latches (Merge RDO, BO fwd, G-25 S_NBR_EO)
+    //=========================================================================
+    reg [5:0]  left_sao_type;
+    reg [5:0]  left_sao_eo_class;
+    reg [74:0] left_sao_eo_offset;
+    reg [14:0] left_sao_band_pos;
+    reg [59:0] left_sao_bo_offset;
+    reg [5:0]  top_left_sao_type;
+    reg [5:0]  top_left_sao_eo_class;
+    reg [74:0] top_left_sao_eo_offset;
+    reg [14:0] top_left_sao_band_pos;
+    reg [59:0] top_left_sao_bo_offset;
+    reg [5:0]  top_sao_type      [0:CTU_COLS-1];
+    reg [5:0]  top_sao_eo_class  [0:CTU_COLS-1];
+    reg [74:0] top_sao_eo_offset [0:CTU_COLS-1];
+    reg [14:0] top_sao_band_pos  [0:CTU_COLS-1];
+    reg [59:0] top_sao_bo_offset [0:CTU_COLS-1];
+    integer    sao_lat_i;
+
+    wire [5:0]  dump_eff_sao_type = sao_enable ? out_sao_type  : 6'd0;
+    wire [5:0]  dump_eff_eo_class = sao_enable ? out_eo_class  : 6'd0;
+    wire [74:0] dump_eff_eo_off   = sao_enable ? out_eo_offset : 75'd0;
+    wire [14:0] dump_eff_band_pos = sao_enable ? out_band_pos  : 15'd0;
+    wire [59:0] dump_eff_bo_off   = sao_enable ? out_bo_offset : 60'd0;
+
+    //=========================================================================
+    // SAO Stats Interface (Single-Pass 3-Plane Parallel Y+Cb+Cr + G-24/G-25)
     //=========================================================================
     wire        stats_ctu_done;
     assign sao_stats_done = stats_ctu_done;
@@ -637,7 +672,8 @@ module decoder_inloop_filters #(
 
     sao_stats #(
         .SINGLE_PASS_CAUSAL_SYNC(0),
-        .PARALLEL_YCBCR_MODE(1)
+        .PARALLEL_YCBCR_MODE(1),
+        .FULL_FRAME_EO_EN(1)
     ) u_sao_stats (
         .clk(clk), .rst_n(rst_n),
         .start            (filter_state == S_STATS && !stats_ctu_done),
@@ -661,15 +697,321 @@ module decoder_inloop_filters #(
         .rec_cr_resp_data (cr_rd_q),
         .org_u_resp_data  (orig_u_rd_q),
         .org_v_resp_data  (orig_v_rd_q),
+        .left_sao_valid   (cur_ctu_x > 0),
+        .left_sao_type    (left_sao_type),
+        .left_eo_class    (left_sao_eo_class),
+        .left_eo_offset   (left_sao_eo_offset),
+        .left_band_pos    (left_sao_band_pos),
+        .left_bo_offset   (left_sao_bo_offset),
+        .top_sao_valid    (cur_ctu_y > 0),
+        .top_sao_type     (top_sao_type[cur_ctu_x]),
+        .top_eo_class     (top_sao_eo_class[cur_ctu_x]),
+        .top_eo_offset    (top_sao_eo_offset[cur_ctu_x]),
+        .top_band_pos     (top_sao_band_pos[cur_ctu_x]),
+        .top_bo_offset    (top_sao_bo_offset[cur_ctu_x]),
         .sao_type         (out_sao_type),
         .eo_class         (out_eo_class),
         .eo_offset        (out_eo_offset),
         .band_pos         (out_band_pos),
-        .bo_offset        (out_bo_offset)
+        .bo_offset        (out_bo_offset),
+        .sao_merge_left   (out_sao_merge_left),
+        .sao_merge_up     (out_sao_merge_up)
     );
 
     //=========================================================================
-    // SRAM Read Multiplexer (Deblock / SAO Stats / Fused Streaming SAO+Dump)
+    // G-25 Row-Major Post-DB Neighbor EO Strip Engine (S_NBR_EO)
+    //=========================================================================
+    wire [11:0] cur_ctu_px_x  = {6'd0, cur_ctu_x} << 6;
+    wire [11:0] cur_ctu_px_y  = {6'd0, cur_ctu_y} << 6;
+    wire [11:0] cur_rem_w_y   = (eff_pic_w > cur_ctu_px_x) ? (eff_pic_w - cur_ctu_px_x) : 12'd64;
+    wire [11:0] cur_rem_h_y   = (eff_pic_h > cur_ctu_px_y) ? (eff_pic_h - cur_ctu_px_y) : 12'd64;
+    wire [6:0]  cur_ctu_w_y   = (cur_rem_w_y >= 12'd64) ? 7'd64 : cur_rem_w_y[6:0];
+    wire [6:0]  cur_ctu_h_y   = (cur_rem_h_y >= 12'd64) ? 7'd64 : cur_rem_h_y[6:0];
+    wire [5:0]  cur_ctu_w_c   = cur_ctu_w_y[6:1];
+    wire [5:0]  cur_ctu_h_c   = cur_ctu_h_y[6:1];
+    wire        has_right_ctu = ({1'b0, cur_ctu_x} + 7'd1 < {1'b0, pic_width_in_ctu});
+    wire        cur_last_col  = !has_right_ctu;
+    wire        cur_last_row  = ({1'b0, cur_ctu_y} + 7'd1 >= {1'b0, pic_height_in_ctu});
+
+    wire        nbr_tl_en     = sao_enable && (cur_ctu_x > 0) && (cur_ctu_y > 0);
+    wire        nbr_top_en    = sao_enable && (cur_ctu_y > 0);
+    wire        nbr_left_en   = sao_enable && (cur_ctu_x > 0);
+
+    wire [8:0]  neo_task_mask = {
+        nbr_left_en && (left_sao_type[5:4] == 2'd1),
+        nbr_left_en && (left_sao_type[3:2] == 2'd1),
+        nbr_left_en && (left_sao_type[1:0] == 2'd1),
+        nbr_top_en  && (top_sao_type[cur_ctu_x][5:4] == 2'd1),
+        nbr_top_en  && (top_sao_type[cur_ctu_x][3:2] == 2'd1),
+        nbr_top_en  && (top_sao_type[cur_ctu_x][1:0] == 2'd1),
+        nbr_tl_en   && (top_left_sao_type[5:4] == 2'd1),
+        nbr_tl_en   && (top_left_sao_type[3:2] == 2'd1),
+        nbr_tl_en   && (top_left_sao_type[1:0] == 2'd1)
+    };
+    wire        any_nbr_eo = |neo_task_mask;
+
+    function automatic [3:0] neo_find_next;
+        input [8:0] mask;
+        input [3:0] start_tid;
+        integer k;
+        reg found;
+        begin
+            neo_find_next = 4'd9;
+            found = 1'b0;
+            for (k = 0; k < 9; k = k + 1) begin
+                if (!found && (k >= start_tid) && mask[k]) begin
+                    neo_find_next = k[3:0];
+                    found = 1'b1;
+                end
+            end
+        end
+    endfunction
+
+    function automatic [5:0] neo_task_xmin;
+        input [3:0] tid;
+        begin
+            case (tid)
+                4'd0: neo_task_xmin = 6'd59;
+                4'd1, 4'd2: neo_task_xmin = 6'd27;
+                4'd3, 4'd4, 4'd5: neo_task_xmin = 6'd0;
+                4'd6: neo_task_xmin = 6'd59;
+                default: neo_task_xmin = 6'd27;
+            endcase
+        end
+    endfunction
+
+    function automatic [5:0] neo_task_ymin;
+        input [3:0] tid;
+        begin
+            case (tid)
+                4'd0, 4'd3: neo_task_ymin = 6'd60;
+                4'd1, 4'd2, 4'd4, 4'd5: neo_task_ymin = 6'd30;
+                default: neo_task_ymin = 6'd0;
+            endcase
+        end
+    endfunction
+
+    reg        neo_issue_active;
+    reg [3:0]  neo_tid;
+    reg [5:0]  neo_x, neo_y;
+
+    wire [1:0] neo_reg  = (neo_tid < 4'd3) ? 2'd0 : ((neo_tid < 4'd6) ? 2'd1 : 2'd2);
+    wire [1:0] neo_comp = (neo_tid == 4'd0 || neo_tid == 4'd3 || neo_tid == 4'd6) ? 2'd0 :
+                          (neo_tid == 4'd1 || neo_tid == 4'd4 || neo_tid == 4'd7) ? 2'd1 : 2'd2;
+
+    wire [6:0] top_xmax_y_w  = cur_last_col ? (cur_ctu_w_y - 7'd1) : 7'd58;
+    wire [5:0] top_xmax_c_w  = cur_last_col ? (cur_ctu_w_c - 6'd1) : 6'd26;
+    wire [6:0] left_ymax_y_w = cur_last_row ? (cur_ctu_h_y - 7'd1) : 7'd59;
+    wire [5:0] left_ymax_c_w = cur_last_row ? (cur_ctu_h_c - 6'd1) : 6'd29;
+
+    wire [5:0] neo_xmin = neo_task_xmin(neo_tid);
+    wire [5:0] neo_ymin = neo_task_ymin(neo_tid);
+    wire [5:0] neo_xmax = (neo_reg == 2'd0) ? ((neo_comp == 2'd0) ? 6'd63 : 6'd31) :
+                          (neo_reg == 2'd1) ? ((neo_comp == 2'd0) ? top_xmax_y_w[5:0] : top_xmax_c_w) :
+                                              ((neo_comp == 2'd0) ? 6'd63 : 6'd31);
+    wire [5:0] neo_ymax = (neo_reg == 2'd0) ? ((neo_comp == 2'd0) ? 6'd63 : 6'd31) :
+                          (neo_reg == 2'd1) ? ((neo_comp == 2'd0) ? 6'd63 : 6'd31) :
+                                              ((neo_comp == 2'd0) ? left_ymax_y_w[5:0] : left_ymax_c_w);
+
+    wire [5:0] neo_ec_vec = (neo_reg == 2'd0) ? top_left_sao_eo_class :
+                            (neo_reg == 2'd1) ? top_sao_eo_class[cur_ctu_x] : left_sao_eo_class;
+    wire [74:0] neo_eo_vec_all = (neo_reg == 2'd0) ? top_left_sao_eo_offset :
+                                 (neo_reg == 2'd1) ? top_sao_eo_offset[cur_ctu_x] : left_sao_eo_offset;
+    wire [1:0]  neo_ec     = (neo_comp == 2'd0) ? neo_ec_vec[1:0] :
+                             (neo_comp == 2'd1) ? neo_ec_vec[3:2] : neo_ec_vec[5:4];
+    wire [24:0] neo_eo_off = (neo_comp == 2'd0) ? neo_eo_vec_all[24:0] :
+                             (neo_comp == 2'd1) ? neo_eo_vec_all[49:25] : neo_eo_vec_all[74:50];
+
+    reg signed [7:0] neo_dx0, neo_dy0, neo_dx1, neo_dy1;
+    always @(*) begin
+        case (neo_ec)
+            2'd0: begin neo_dx0 = -8'sd1; neo_dy0 =  8'sd0; neo_dx1 =  8'sd1; neo_dy1 =  8'sd0; end
+            2'd1: begin neo_dx0 =  8'sd0; neo_dy0 = -8'sd1; neo_dx1 =  8'sd0; neo_dy1 =  8'sd1; end
+            2'd2: begin neo_dx0 = -8'sd1; neo_dy0 = -8'sd1; neo_dx1 =  8'sd1; neo_dy1 =  8'sd1; end
+            2'd3: begin neo_dx0 =  8'sd1; neo_dy0 = -8'sd1; neo_dx1 = -8'sd1; neo_dy1 =  8'sd1; end
+        endcase
+    end
+
+    wire [5:0] neo_tgt_cx = (neo_reg == 2'd1) ? cur_ctu_x : (cur_ctu_x - 6'd1);
+    wire [5:0] neo_tgt_cy = (neo_reg == 2'd2) ? cur_ctu_y : (cur_ctu_y - 6'd1);
+    wire [11:0] neo_abs_x = (neo_comp == 2'd0) ? (({6'd0, neo_tgt_cx} << 6) + {6'd0, neo_x})
+                                               : (({6'd0, neo_tgt_cx} << 5) + {6'd0, neo_x});
+    wire [11:0] neo_abs_y = (neo_comp == 2'd0) ? (({6'd0, neo_tgt_cy} << 6) + {6'd0, neo_y})
+                                               : (({6'd0, neo_tgt_cy} << 5) + {6'd0, neo_y});
+
+    wire signed [7:0] neo_tx_a = $signed({2'b00, neo_x}) + neo_dx0;
+    wire signed [7:0] neo_ty_a = $signed({2'b00, neo_y}) + neo_dy0;
+    wire signed [7:0] neo_tx_b = $signed({2'b00, neo_x}) + neo_dx1;
+    wire signed [7:0] neo_ty_b = $signed({2'b00, neo_y}) + neo_dy1;
+
+    reg [9:0]  neo_c_buf_pix;
+    reg [9:0]  neo_n0_buf_pix, neo_n1_buf_pix;
+    reg        neo_tap0_ram, neo_tap1_ram;
+    reg [5:0]  neo_tap0_rx, neo_tap0_ry, neo_tap1_rx, neo_tap1_ry;
+    reg        neo_tap0_oob, neo_tap1_oob;
+
+    always @(*) begin : neo_tap_resolve_blk
+        reg [11:0] pw_c, ph_c, top_base;
+        reg signed [12:0] abx, aby;
+        reg [5:0]  cx0, cy0;
+        reg [2:0]  ylast;
+        reg signed [7:0] maxc;
+        integer ti;
+        reg signed [7:0] ttx, tty;
+        reg        oob, fram;
+        reg [5:0]  rx, ry;
+        reg [9:0]  bval;
+
+        pw_c     = (neo_comp == 2'd0) ? eff_pic_w : (eff_pic_w >> 1);
+        ph_c     = (neo_comp == 2'd0) ? eff_pic_h : (eff_pic_h >> 1);
+        top_base = (neo_comp == 2'd0) ? ({6'd0, cur_ctu_x} << 6) : ({6'd0, cur_ctu_x} << 5);
+        cx0      = (neo_comp == 2'd0) ? 6'd58 : 6'd26;
+        cy0      = (neo_comp == 2'd0) ? 6'd59 : 6'd29;
+        ylast    = (neo_comp == 2'd0) ? 3'd4  : 3'd2;
+        maxc     = (neo_comp == 2'd0) ? 8'sd64 : 8'sd32;
+
+        // Center pixel always lives in pre-SAO neighbor registers
+        if (neo_reg == 2'd0) begin
+            if (neo_comp == 2'd0)      neo_c_buf_pix = corner_buf_luma[neo_y - cy0][neo_x - cx0];
+            else if (neo_comp == 2'd1) neo_c_buf_pix = corner_buf_cb  [neo_y - cy0][neo_x - cx0];
+            else                       neo_c_buf_pix = corner_buf_cr  [neo_y - cy0][neo_x - cx0];
+        end else if (neo_reg == 2'd1) begin
+            if (neo_comp == 2'd0)      neo_c_buf_pix = line_buf_luma[neo_y - cy0][top_base + {6'd0, neo_x}];
+            else if (neo_comp == 2'd1) neo_c_buf_pix = line_buf_cb  [neo_y - cy0][top_base + {6'd0, neo_x}];
+            else                       neo_c_buf_pix = line_buf_cr  [neo_y - cy0][top_base + {6'd0, neo_x}];
+        end else begin
+            if (neo_comp == 2'd0)      neo_c_buf_pix = col_buf_luma[neo_y][neo_x - cx0];
+            else if (neo_comp == 2'd1) neo_c_buf_pix = col_buf_cb  [neo_y][neo_x - cx0];
+            else                       neo_c_buf_pix = col_buf_cr  [neo_y][neo_x - cx0];
+        end
+
+        neo_n0_buf_pix = 10'd0; neo_tap0_ram = 1'b0; neo_tap0_rx = 6'd0; neo_tap0_ry = 6'd0; neo_tap0_oob = 1'b0;
+        neo_n1_buf_pix = 10'd0; neo_tap1_ram = 1'b0; neo_tap1_rx = 6'd0; neo_tap1_ry = 6'd0; neo_tap1_oob = 1'b0;
+
+        for (ti = 0; ti < 2; ti = ti + 1) begin
+            ttx  = (ti == 0) ? neo_tx_a : neo_tx_b;
+            tty  = (ti == 0) ? neo_ty_a : neo_ty_b;
+            abx  = $signed({1'b0, (neo_comp == 2'd0) ? ({6'd0, neo_tgt_cx} << 6) : ({6'd0, neo_tgt_cx} << 5)}) + $signed({{5{ttx[7]}}, ttx});
+            aby  = $signed({1'b0, (neo_comp == 2'd0) ? ({6'd0, neo_tgt_cy} << 6) : ({6'd0, neo_tgt_cy} << 5)}) + $signed({{5{tty[7]}}, tty});
+            oob  = (abx < 13'sd0) || (aby < 13'sd0) || (abx >= $signed({1'b0, pw_c})) || (aby >= $signed({1'b0, ph_c}));
+            fram = 1'b0;
+            rx   = 6'd0;
+            ry   = 6'd0;
+            bval = 10'd0;
+
+            if (!oob) begin
+                if (neo_reg == 2'd0) begin // TL
+                    if (ttx == maxc && tty == maxc) begin
+                        fram = 1'b1; rx = 6'd0; ry = 6'd0;
+                    end else if (ttx == maxc) begin
+                        if (neo_comp == 2'd0)      bval = line_buf_luma[tty[5:0] - cy0][top_base];
+                        else if (neo_comp == 2'd1) bval = line_buf_cb  [tty[5:0] - cy0][top_base];
+                        else                       bval = line_buf_cr  [tty[5:0] - cy0][top_base];
+                    end else if (tty == maxc) begin
+                        if (neo_comp == 2'd0)      bval = col_buf_luma[0][ttx[5:0] - cx0];
+                        else if (neo_comp == 2'd1) bval = col_buf_cb  [0][ttx[5:0] - cx0];
+                        else                       bval = col_buf_cr  [0][ttx[5:0] - cx0];
+                    end else begin
+                        if (neo_comp == 2'd0)      bval = corner_buf_luma[tty[5:0] - cy0][ttx[5:0] - cx0];
+                        else if (neo_comp == 2'd1) bval = corner_buf_cb  [tty[5:0] - cy0][ttx[5:0] - cx0];
+                        else                       bval = corner_buf_cr  [tty[5:0] - cy0][ttx[5:0] - cx0];
+                    end
+                end else if (neo_reg == 2'd1) begin // TOP
+                    if (ttx < 8'sd0) begin
+                        if (tty == maxc) begin
+                            if (neo_comp == 2'd0)      bval = col_buf_luma[0][5];
+                            else if (neo_comp == 2'd1) bval = col_buf_cb  [0][5];
+                            else                       bval = col_buf_cr  [0][5];
+                        end else begin
+                            if (neo_comp == 2'd0)      bval = corner_buf_luma[tty[5:0] - cy0][5];
+                            else if (neo_comp == 2'd1) bval = corner_buf_cb  [tty[5:0] - cy0][5];
+                            else                       bval = corner_buf_cr  [tty[5:0] - cy0][5];
+                        end
+                    end else if (tty == maxc) begin
+                        fram = 1'b1; rx = ttx[5:0]; ry = 6'd0;
+                    end else begin
+                        if (neo_comp == 2'd0)      bval = line_buf_luma[tty[5:0] - cy0][top_base + {6'd0, ttx[5:0]}];
+                        else if (neo_comp == 2'd1) bval = line_buf_cb  [tty[5:0] - cy0][top_base + {6'd0, ttx[5:0]}];
+                        else                       bval = line_buf_cr  [tty[5:0] - cy0][top_base + {6'd0, ttx[5:0]}];
+                    end
+                end else begin // LEFT
+                    if (tty < 8'sd0) begin
+                        if (ttx == maxc) begin
+                            if (neo_comp == 2'd0)      bval = line_buf_luma[ylast][top_base];
+                            else if (neo_comp == 2'd1) bval = line_buf_cb  [ylast][top_base];
+                            else                       bval = line_buf_cr  [ylast][top_base];
+                        end else begin
+                            if (neo_comp == 2'd0)      bval = corner_buf_luma[ylast][ttx[5:0] - cx0];
+                            else if (neo_comp == 2'd1) bval = corner_buf_cb  [ylast][ttx[5:0] - cx0];
+                            else                       bval = corner_buf_cr  [ylast][ttx[5:0] - cx0];
+                        end
+                    end else if (ttx == maxc) begin
+                        fram = 1'b1; rx = 6'd0; ry = tty[5:0];
+                    end else begin
+                        if (neo_comp == 2'd0)      bval = col_buf_luma[tty[5:0]][ttx[5:0] - cx0];
+                        else if (neo_comp == 2'd1) bval = col_buf_cb  [tty[5:0]][ttx[5:0] - cx0];
+                        else                       bval = col_buf_cr  [tty[5:0]][ttx[5:0] - cx0];
+                    end
+                end
+            end
+
+            if (ti == 0) begin
+                neo_n0_buf_pix = bval; neo_tap0_ram = fram; neo_tap0_rx = rx; neo_tap0_ry = ry; neo_tap0_oob = oob;
+            end else begin
+                neo_n1_buf_pix = bval; neo_tap1_ram = fram; neo_tap1_rx = rx; neo_tap1_ry = ry; neo_tap1_oob = oob;
+            end
+        end
+    end
+
+    wire [5:0] neo_ram_rd_x = neo_tap0_ram ? neo_tap0_rx : neo_tap1_rx;
+    wire [5:0] neo_ram_rd_y = neo_tap0_ram ? neo_tap0_ry : neo_tap1_ry;
+    wire       neo_px_end   = (neo_x == neo_xmax) && (neo_y == neo_ymax);
+    wire [3:0] neo_next_tid = neo_find_next(neo_task_mask, neo_tid + 4'd1);
+    wire       neo_is_last  = neo_px_end && (neo_next_tid == 4'd9);
+
+    reg        n1_valid;
+    reg        n1_last;
+    reg [1:0]  n1_comp;
+    reg [11:0] n1_abs_x, n1_abs_y;
+    reg [9:0]  n1_c_pix, n1_n0_buf, n1_n1_buf;
+    reg        n1_a_from_ram, n1_b_from_ram, n1_pic_bnd;
+    reg [24:0] n1_eo_off;
+
+    wire       neo_stall = (filter_state == S_NBR_EO) && n1_valid && !pre_out_ready;
+
+    wire [9:0]        n1_ram_pix = (n1_comp == 2'd0) ? luma_rd_q : ((n1_comp == 2'd1) ? cb_rd_q : cr_rd_q);
+    wire [9:0]        n1_n0      = n1_a_from_ram ? n1_ram_pix : n1_n0_buf;
+    wire [9:0]        n1_n1      = n1_b_from_ram ? n1_ram_pix : n1_n1_buf;
+    wire signed [1:0] n1_eo_s0   = (n1_c_pix > n1_n0) ? 2'sd1 : ((n1_c_pix < n1_n0) ? -2'sd1 : 2'sd0);
+    wire signed [1:0] n1_eo_s1   = (n1_c_pix > n1_n1) ? 2'sd1 : ((n1_c_pix < n1_n1) ? -2'sd1 : 2'sd0);
+    wire signed [2:0] n1_eo_idx  = $signed({n1_eo_s0[1], n1_eo_s0}) + $signed({n1_eo_s1[1], n1_eo_s1});
+    wire [2:0]        n1_eo_cat  = n1_eo_idx[2:0] + 3'd2;
+
+    reg signed [4:0]  n1_sel_off;
+    reg signed [11:0] n1_sao_sum;
+    reg [9:0]         n1_sao_pix;
+    always @(*) begin
+        n1_sel_off = 5'sd0;
+        if (!n1_pic_bnd) begin
+            case (n1_eo_cat)
+                3'd0:    n1_sel_off = n1_eo_off[4:0];
+                3'd1:    n1_sel_off = n1_eo_off[9:5];
+                3'd3:    n1_sel_off = n1_eo_off[19:15];
+                3'd4:    n1_sel_off = n1_eo_off[24:20];
+                default: n1_sel_off = 5'sd0;
+            endcase
+        end
+        n1_sao_sum = $signed({2'b00, n1_c_pix}) + $signed({{7{n1_sel_off[4]}}, n1_sel_off});
+        if (n1_sao_sum < 12'sd0)
+            n1_sao_pix = 10'd0;
+        else if (n1_sao_sum > 12'sd1023)
+            n1_sao_pix = 10'd1023;
+        else
+            n1_sao_pix = n1_sao_sum[9:0];
+    end
+
+    //=========================================================================
+    // SRAM Read Multiplexer (Deblock / S_NBR_EO / SAO Stats / Streaming SAO+Dump)
     //=========================================================================
     reg [5:0] rd_x, rd_y;
     reg [1:0] rd_comp;
@@ -680,8 +1022,6 @@ module decoder_inloop_filters #(
         else
             db_pix_resp_valid_q <= (filter_state == S_DB && db_pix_rd_valid && db_pix_rd_ready);
     end
-
-    wire       has_right_ctu    = ({1'b0, cur_ctu_x} + 7'd1 < {1'b0, pic_width_in_ctu});
 
     // db_pix_rd_ready pulses for 1 cycle when we accept the request
     always @(*) begin
@@ -694,6 +1034,9 @@ module decoder_inloop_filters #(
                 // Pillar 4: Pipelined 1-cycle SRAM read throughput (always ready in S_DB)
                 db_pix_rd_ready = 1'b1;
             end
+            S_NBR_EO: begin
+                rd_x = neo_ram_rd_x; rd_y = neo_ram_rd_y; rd_comp = neo_comp;
+            end
             S_STATS: begin
                 rd_x = stats_rec_rd_x; rd_y = stats_rec_rd_y; rd_comp = stats_rec_rd_comp;
             end
@@ -701,8 +1044,13 @@ module decoder_inloop_filters #(
         endcase
     end
 
-    wire db_rd_from_corner = db_pix_rd_corner && (rd_comp == 2'd0 ? (rd_y >= 6'd60) : (rd_y >= 6'd30));
-    wire db_rd_from_col    = db_pix_rd_corner ? (rd_comp == 2'd0 ? (rd_y < 6'd60) : (rd_y < 6'd30)) : db_pix_rd_is_vert;
+    wire db_rd_from_corner = db_pix_rd_corner && (db_pix_rd_comp == 2'd0 ? (db_pix_rd_y >= 6'd60) : (db_pix_rd_y >= 6'd30));
+    wire db_rd_from_col    = db_pix_rd_corner ? (db_pix_rd_comp == 2'd0 ? (db_pix_rd_y < 6'd60) : (db_pix_rd_y < 6'd30)) : db_pix_rd_is_vert;
+
+    wire [2:0] db_rd_cx_y = db_pix_rd_x[5:0] - 6'd58;
+    wire [2:0] db_rd_cx_c = db_pix_rd_x[4:0] - 5'd26;
+    wire [2:0] db_rd_ry_y = db_pix_rd_y[5:0] - 6'd59;
+    wire [1:0] db_rd_ry_c = db_pix_rd_y[4:0] - 5'd29;
 
     // Unified synchronous read addresses for Block RAM inference (S_DB / S_STATS / S_DUMP)
     wire [11:0] syn_luma_rd_addr = (filter_state == S_DUMP) ? d_rd_step[11:0] : {rd_y[5:0], rd_x[5:0]};
@@ -770,30 +1118,30 @@ module decoder_inloop_filters #(
         db_rd_neighbor_q <= (filter_state == S_DB && db_pix_rd_neighbor);
         if (filter_state == S_DB && db_pix_rd_neighbor) begin
             if (db_rd_from_corner) begin
-                case (rd_comp)
-                    2'd0: db_nbr_rd_q <= corner_buf_luma[rd_y[1:0]][rd_x[1:0]];
-                    2'd1: db_nbr_rd_q <= corner_buf_cb[rd_y[0]][rd_x[1:0]];
-                    2'd2: db_nbr_rd_q <= corner_buf_cr[rd_y[0]][rd_x[1:0]];
+                case (db_pix_rd_comp)
+                    2'd0: db_nbr_rd_q <= corner_buf_luma[db_rd_ry_y][db_rd_cx_y];
+                    2'd1: db_nbr_rd_q <= corner_buf_cb  [db_rd_ry_c][db_rd_cx_c];
+                    2'd2: db_nbr_rd_q <= corner_buf_cr  [db_rd_ry_c][db_rd_cx_c];
                     default: db_nbr_rd_q <= 10'd0;
                 endcase
             end else if (db_rd_from_col) begin
-                case (rd_comp)
-                    2'd0: db_nbr_rd_q <= col_buf_luma[rd_y[5:0]][rd_x[1:0]];
-                    2'd1: db_nbr_rd_q <= col_buf_cb[rd_y[4:0]][rd_x[1:0]];
-                    2'd2: db_nbr_rd_q <= col_buf_cr[rd_y[4:0]][rd_x[1:0]];
+                case (db_pix_rd_comp)
+                    2'd0: db_nbr_rd_q <= col_buf_luma[db_pix_rd_y[5:0]][db_rd_cx_y];
+                    2'd1: db_nbr_rd_q <= col_buf_cb  [db_pix_rd_y[4:0]][db_rd_cx_c];
+                    2'd2: db_nbr_rd_q <= col_buf_cr  [db_pix_rd_y[4:0]][db_rd_cx_c];
                     default: db_nbr_rd_q <= 10'd0;
                 endcase
             end else begin
-                case (rd_comp)
-                    2'd0: db_nbr_rd_q <= line_buf_luma[rd_y[1:0]][({7'd0, cur_ctu_x} << 6) + {1'b0, rd_x[5:0]}];
-                    2'd1: db_nbr_rd_q <= line_buf_cb[rd_y[0]][({6'd0, cur_ctu_x} << 5) + {1'b0, rd_x[4:0]}];
-                    2'd2: db_nbr_rd_q <= line_buf_cr[rd_y[0]][({6'd0, cur_ctu_x} << 5) + {1'b0, rd_x[4:0]}];
+                case (db_pix_rd_comp)
+                    2'd0: db_nbr_rd_q <= line_buf_luma[db_rd_ry_y][({7'd0, cur_ctu_x} << 6) + {1'b0, db_pix_rd_x[5:0]}];
+                    2'd1: db_nbr_rd_q <= line_buf_cb  [db_rd_ry_c][({6'd0, cur_ctu_x} << 5) + {1'b0, db_pix_rd_x[4:0]}];
+                    2'd2: db_nbr_rd_q <= line_buf_cr  [db_rd_ry_c][({6'd0, cur_ctu_x} << 5) + {1'b0, db_pix_rd_x[4:0]}];
                     default: db_nbr_rd_q <= 10'd0;
                 endcase
             end
         end
 
-        if (!dump_stall) begin
+        if (!dump_stall && !neo_stall) begin
             luma_rd_0_q         <= luma_ram_0[syn_luma_rd_addr];
             luma_rd_1_q         <= luma_ram_1[syn_luma_rd_addr];
             cb_rd_0_q           <= cb_ram_0[syn_cb_rd_addr];
@@ -887,28 +1235,28 @@ module decoder_inloop_filters #(
     wire [11:0] nbr_top_idx_y = ({6'd0, cur_ctu_x} << 6) + {6'd0, em_x};
     wire [10:0] nbr_top_idx_c = ({6'd0, cur_ctu_x} << 5) + {6'd0, em_x[4:0]};
     wire [9:0] nbr_left_y_m1 = (em_y == 6'd0) ? 10'd0 :
-                               ((p1_comp == 2'd0) ? col_buf_luma[em_y - 6'd1][3] :
-                                (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] - 5'd1][3] :
-                                                    col_buf_cr[em_y[4:0] - 5'd1][3]);
-    wire [9:0] nbr_left_y_0  = (p1_comp == 2'd0) ? col_buf_luma[em_y][3] :
-                               (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0]][3] :
-                                                   col_buf_cr[em_y[4:0]][3];
+                               ((p1_comp == 2'd0) ? col_buf_luma[em_y - 6'd1][5] :
+                                (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] - 5'd1][5] :
+                                                    col_buf_cr[em_y[4:0] - 5'd1][5]);
+    wire [9:0] nbr_left_y_0  = (p1_comp == 2'd0) ? col_buf_luma[em_y][5] :
+                               (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0]][5] :
+                                                   col_buf_cr[em_y[4:0]][5];
     wire [9:0] nbr_left_y_p1 = (em_y >= em_max_dim) ? 10'd0 :
-                               ((p1_comp == 2'd0) ? col_buf_luma[em_y + 6'd1][3] :
-                                (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] + 5'd1][3] :
-                                                    col_buf_cr[em_y[4:0] + 5'd1][3]);
-    wire [9:0] nbr_top_x_m1  = (p1_comp == 2'd0) ? ((nbr_top_idx_y > 12'd0) ? line_buf_luma[3][nbr_top_idx_y - 12'd1] : 10'd0) :
-                               (p1_comp == 2'd1) ? ((nbr_top_idx_c > 11'd0) ? line_buf_cb[1][nbr_top_idx_c - 11'd1]   : 10'd0) :
-                                                   ((nbr_top_idx_c > 11'd0) ? line_buf_cr[1][nbr_top_idx_c - 11'd1]   : 10'd0);
-    wire [9:0] nbr_top_x_0   = (p1_comp == 2'd0) ? line_buf_luma[3][nbr_top_idx_y] :
-                               (p1_comp == 2'd1) ? line_buf_cb[1][nbr_top_idx_c]   :
-                                                   line_buf_cr[1][nbr_top_idx_c];
-    wire [9:0] nbr_top_x_p1  = (p1_comp == 2'd0) ? (((nbr_top_idx_y + 12'd1) < FRAME_WIDTH)     ? line_buf_luma[3][nbr_top_idx_y + 12'd1] : 10'd0) :
-                               (p1_comp == 2'd1) ? (((nbr_top_idx_c + 11'd1) < (FRAME_WIDTH/2)) ? line_buf_cb[1][nbr_top_idx_c + 11'd1]   : 10'd0) :
-                                                   (((nbr_top_idx_c + 11'd1) < (FRAME_WIDTH/2)) ? line_buf_cr[1][nbr_top_idx_c + 11'd1]   : 10'd0);
-    wire [9:0] nbr_tl_val    = (p1_comp == 2'd0) ? corner_buf_luma[3][3] :
-                               (p1_comp == 2'd1) ? corner_buf_cb[1][3] :
-                                                   corner_buf_cr[1][3];
+                               ((p1_comp == 2'd0) ? col_buf_luma[em_y + 6'd1][5] :
+                                (p1_comp == 2'd1) ? col_buf_cb[em_y[4:0] + 5'd1][5] :
+                                                    col_buf_cr[em_y[4:0] + 5'd1][5]);
+    wire [9:0] nbr_top_x_m1  = (p1_comp == 2'd0) ? ((nbr_top_idx_y > 12'd0) ? line_buf_luma[4][nbr_top_idx_y - 12'd1] : 10'd0) :
+                               (p1_comp == 2'd1) ? ((nbr_top_idx_c > 11'd0) ? line_buf_cb[2][nbr_top_idx_c - 11'd1]   : 10'd0) :
+                                                   ((nbr_top_idx_c > 11'd0) ? line_buf_cr[2][nbr_top_idx_c - 11'd1]   : 10'd0);
+    wire [9:0] nbr_top_x_0   = (p1_comp == 2'd0) ? line_buf_luma[4][nbr_top_idx_y] :
+                               (p1_comp == 2'd1) ? line_buf_cb[2][nbr_top_idx_c]   :
+                                                   line_buf_cr[2][nbr_top_idx_c];
+    wire [9:0] nbr_top_x_p1  = (p1_comp == 2'd0) ? (((nbr_top_idx_y + 12'd1) < eff_pic_w)        ? line_buf_luma[4][nbr_top_idx_y + 12'd1] : 10'd0) :
+                               (p1_comp == 2'd1) ? (((nbr_top_idx_c + 11'd1) < (eff_pic_w >> 1)) ? line_buf_cb[2][nbr_top_idx_c + 11'd1]   : 10'd0) :
+                                                   (((nbr_top_idx_c + 11'd1) < (eff_pic_w >> 1)) ? line_buf_cr[2][nbr_top_idx_c + 11'd1]   : 10'd0);
+    wire [9:0] nbr_tl_val    = (p1_comp == 2'd0) ? corner_buf_luma[4][5] :
+                               (p1_comp == 2'd1) ? corner_buf_cb[2][5] :
+                                                   corner_buf_cr[2][5];
 
     reg [9:0] em_n0_comb, em_n1_comb;
     always @(*) begin
@@ -1107,22 +1455,22 @@ module decoder_inloop_filters #(
     //=========================================================================
     // Unified SRAM Write Ports (2-Bank Ping-Pong: Fill Bank + Proc Bank)
     //=========================================================================
-    // Capture final post-deblock (pre-SAO) boundary pixels during S_DUMP
+    // Capture final post-deblock (pre-SAO) boundary pixels during S_DUMP (6 cols x=58..63 Y / 26..31 C, 5 Y / 3 C rows)
     wire p1_in_active_dump = (p1_comp == 2'd0) ? (p1_step < 13'd4096) : (p1_step < 13'd1024);
     always @(posedge clk) begin
         if ((filter_state == S_DUMP) && p1_valid && p1_in_active_dump && !dump_stall && !dump_wait_drain) begin
             case (p1_comp)
                 2'd0: begin
-                    if (p1_step[5:0]  >= 6'd60) stage_col_luma [p1_step[11:6]][p1_step[1:0]] <= p1_pix;
-                    if (p1_step[11:6] >= 6'd60) stage_line_luma[p1_step[7:6]] [p1_step[5:0]] <= p1_pix;
+                    if (p1_step[5:0]  >= 6'd58) stage_col_luma [p1_step[11:6]][p1_step[5:0] - 6'd58]  <= p1_pix;
+                    if (p1_step[11:6] >= 6'd59) stage_line_luma[p1_step[11:6] - 6'd59][p1_step[5:0]] <= p1_pix;
                 end
                 2'd1: begin
-                    if (p1_step[4:0] >= 5'd28) stage_col_cb [p1_step[9:5]][p1_step[1:0]] <= p1_pix;
-                    if (p1_step[9:5] >= 5'd30) stage_line_cb[p1_step[5]]  [p1_step[4:0]] <= p1_pix;
+                    if (p1_step[4:0] >= 5'd26) stage_col_cb [p1_step[9:5]][p1_step[4:0] - 5'd26] <= p1_pix;
+                    if (p1_step[9:5] >= 5'd29) stage_line_cb[p1_step[9:5] - 5'd29][p1_step[4:0]] <= p1_pix;
                 end
                 2'd2: begin
-                    if (p1_step[4:0] >= 5'd28) stage_col_cr [p1_step[9:5]][p1_step[1:0]] <= p1_pix;
-                    if (p1_step[9:5] >= 5'd30) stage_line_cr[p1_step[5]]  [p1_step[4:0]] <= p1_pix;
+                    if (p1_step[4:0] >= 5'd26) stage_col_cr [p1_step[9:5]][p1_step[4:0] - 5'd26] <= p1_pix;
+                    if (p1_step[9:5] >= 5'd29) stage_line_cr[p1_step[9:5] - 5'd29][p1_step[4:0]] <= p1_pix;
                 end
                 default: ;
             endcase
@@ -1168,32 +1516,37 @@ module decoder_inloop_filters #(
     end
 
     // Cross-CTU neighbor col/line/corner buffers: atomic stage commit on S_DUMP complete + deblock writes
+    wire [2:0] db_wr_cx_y = db_pix_wr_x[5:0] - 6'd58;
+    wire [2:0] db_wr_cx_c = db_pix_wr_x[4:0] - 5'd26;
+    wire [2:0] db_wr_ry_y = db_pix_wr_y[5:0] - 6'd59;
+    wire [1:0] db_wr_ry_c = db_pix_wr_y[4:0] - 5'd29;
+
     integer st_i, st_j;
     always @(posedge clk) begin
         if (filter_state == S_DUMP && dump_wait_drain && dump_last_drained) begin
             for (st_i = 0; st_i < 64; st_i = st_i + 1)
-                for (st_j = 0; st_j < 4; st_j = st_j + 1)
+                for (st_j = 0; st_j < 6; st_j = st_j + 1)
                     col_buf_luma[st_i][st_j] <= stage_col_luma[st_i][st_j];
             for (st_i = 0; st_i < 32; st_i = st_i + 1)
-                for (st_j = 0; st_j < 4; st_j = st_j + 1) begin
+                for (st_j = 0; st_j < 6; st_j = st_j + 1) begin
                     col_buf_cb[st_i][st_j] <= stage_col_cb[st_i][st_j];
                     col_buf_cr[st_i][st_j] <= stage_col_cr[st_i][st_j];
                 end
 
-            // Snapshot above CTU (cur_ctu_x, cur_ctu_y-1) untouched bottom-right 4x4 before updating line_buf[cur_ctu_x]
-            for (st_i = 0; st_i < 4; st_i = st_i + 1)
-                for (st_j = 0; st_j < 4; st_j = st_j + 1)
-                    corner_buf_luma[st_i][st_j] <= line_buf_luma[st_i][({6'd0, cur_ctu_x} << 6) + 12'd60 + st_j];
-            for (st_i = 0; st_i < 2; st_i = st_i + 1)
-                for (st_j = 0; st_j < 4; st_j = st_j + 1) begin
-                    corner_buf_cb[st_i][st_j] <= line_buf_cb[st_i][({6'd0, cur_ctu_x} << 5) + 12'd28 + st_j];
-                    corner_buf_cr[st_i][st_j] <= line_buf_cr[st_i][({6'd0, cur_ctu_x} << 5) + 12'd28 + st_j];
+            // Snapshot above CTU (cur_ctu_x, cur_ctu_y-1) bottom-right 5x6 (Y) / 3x6 (C) before updating line_buf[cur_ctu_x]
+            for (st_i = 0; st_i < 5; st_i = st_i + 1)
+                for (st_j = 0; st_j < 6; st_j = st_j + 1)
+                    corner_buf_luma[st_i][st_j] <= line_buf_luma[st_i][({6'd0, cur_ctu_x} << 6) + 12'd58 + st_j];
+            for (st_i = 0; st_i < 3; st_i = st_i + 1)
+                for (st_j = 0; st_j < 6; st_j = st_j + 1) begin
+                    corner_buf_cb[st_i][st_j] <= line_buf_cb[st_i][({6'd0, cur_ctu_x} << 5) + 12'd26 + st_j];
+                    corner_buf_cr[st_i][st_j] <= line_buf_cr[st_i][({6'd0, cur_ctu_x} << 5) + 12'd26 + st_j];
                 end
 
-            for (st_i = 0; st_i < 4; st_i = st_i + 1)
+            for (st_i = 0; st_i < 5; st_i = st_i + 1)
                 for (st_j = 0; st_j < 64; st_j = st_j + 1)
                     line_buf_luma[st_i][({6'd0, cur_ctu_x} << 6) + st_j] <= stage_line_luma[st_i][st_j];
-            for (st_i = 0; st_i < 2; st_i = st_i + 1)
+            for (st_i = 0; st_i < 3; st_i = st_i + 1)
                 for (st_j = 0; st_j < 32; st_j = st_j + 1) begin
                     line_buf_cb[st_i][({6'd0, cur_ctu_x} << 5) + st_j] <= stage_line_cb[st_i][st_j];
                     line_buf_cr[st_i][({6'd0, cur_ctu_x} << 5) + st_j] <= stage_line_cr[st_i][st_j];
@@ -1203,51 +1556,51 @@ module decoder_inloop_filters #(
                 case (db_pix_wr_comp)
                     2'd0: begin
                         if (db_pix_wr_y < 6'd60)
-                            col_buf_luma[db_pix_wr_y[5:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                            col_buf_luma[db_pix_wr_y[5:0]][db_wr_cx_y] <= db_pix_wr_data;
                         else
-                            corner_buf_luma[db_pix_wr_y[1:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                            corner_buf_luma[db_wr_ry_y][db_wr_cx_y] <= db_pix_wr_data;
                     end
                     2'd1: begin
                         if (db_pix_wr_y < 6'd30)
-                            col_buf_cb[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                            col_buf_cb[db_pix_wr_y[4:0]][db_wr_cx_c] <= db_pix_wr_data;
                         else
-                            corner_buf_cb[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                            corner_buf_cb[db_wr_ry_c][db_wr_cx_c] <= db_pix_wr_data;
                     end
                     2'd2: begin
                         if (db_pix_wr_y < 6'd30)
-                            col_buf_cr[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                            col_buf_cr[db_pix_wr_y[4:0]][db_wr_cx_c] <= db_pix_wr_data;
                         else
-                            corner_buf_cr[db_pix_wr_y[0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
+                            corner_buf_cr[db_wr_ry_c][db_wr_cx_c] <= db_pix_wr_data;
                     end
                     default: ;
                 endcase
             end else if (db_pix_wr_is_vert) begin
                 case (db_pix_wr_comp)
                     2'd0: begin
-                        col_buf_luma[db_pix_wr_y[5:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        if (db_pix_wr_y >= 6'd60 && cur_ctu_x > 0) begin
-                            line_buf_luma[db_pix_wr_y[1:0]][({6'd0, cur_ctu_x - 6'd1} << 6) + {6'd0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
+                        col_buf_luma[db_pix_wr_y[5:0]][db_wr_cx_y] <= db_pix_wr_data;
+                        if (db_pix_wr_y >= 6'd59 && cur_ctu_x > 0) begin
+                            line_buf_luma[db_wr_ry_y][({6'd0, cur_ctu_x - 6'd1} << 6) + {6'd0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
                         end
                     end
                     2'd1: begin
-                        col_buf_cb[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        if (db_pix_wr_y >= 6'd30 && cur_ctu_x > 0) begin
-                            line_buf_cb[db_pix_wr_y[0]][({6'd0, cur_ctu_x - 6'd1} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
+                        col_buf_cb[db_pix_wr_y[4:0]][db_wr_cx_c] <= db_pix_wr_data;
+                        if (db_pix_wr_y >= 6'd29 && cur_ctu_x > 0) begin
+                            line_buf_cb[db_wr_ry_c][({6'd0, cur_ctu_x - 6'd1} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
                         end
                     end
                     2'd2: begin
-                        col_buf_cr[db_pix_wr_y[4:0]][db_pix_wr_x[1:0]] <= db_pix_wr_data;
-                        if (db_pix_wr_y >= 6'd30 && cur_ctu_x > 0) begin
-                            line_buf_cr[db_pix_wr_y[0]][({6'd0, cur_ctu_x - 6'd1} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
+                        col_buf_cr[db_pix_wr_y[4:0]][db_wr_cx_c] <= db_pix_wr_data;
+                        if (db_pix_wr_y >= 6'd29 && cur_ctu_x > 0) begin
+                            line_buf_cr[db_wr_ry_c][({6'd0, cur_ctu_x - 6'd1} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
                         end
                     end
                     default: ;
                 endcase
             end else begin
                 case (db_pix_wr_comp)
-                    2'd0: line_buf_luma[db_pix_wr_y[1:0]][({6'd0, cur_ctu_x} << 6) + {6'd0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
-                    2'd1: line_buf_cb[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
-                    2'd2: line_buf_cr[db_pix_wr_y[0]][({6'd0, cur_ctu_x} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
+                    2'd0: line_buf_luma[db_wr_ry_y][({6'd0, cur_ctu_x} << 6) + {6'd0, db_pix_wr_x[5:0]}] <= db_pix_wr_data;
+                    2'd1: line_buf_cb  [db_wr_ry_c][({6'd0, cur_ctu_x} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
+                    2'd2: line_buf_cr  [db_wr_ry_c][({6'd0, cur_ctu_x} << 5) + {7'd0, db_pix_wr_x[4:0]}] <= db_pix_wr_data;
                     default: ;
                 endcase
             end
@@ -1255,27 +1608,9 @@ module decoder_inloop_filters #(
     end
 
     //=========================================================================
-    // Cross-CTU Neighbor BO Parameter Latches (for post-DB neighbor writes)
-    //=========================================================================
-    reg [5:0]  left_sao_type;
-    reg [14:0] left_sao_band_pos;
-    reg [59:0] left_sao_bo_offset;
-    reg [5:0]  top_left_sao_type;
-    reg [14:0] top_left_sao_band_pos;
-    reg [59:0] top_left_sao_bo_offset;
-    reg [5:0]  top_sao_type      [0:63];
-    reg [14:0] top_sao_band_pos  [0:63];
-    reg [59:0] top_sao_bo_offset [0:63];
-    integer    sao_lat_i;
-
-    wire [5:0]  dump_eff_sao_type = sao_enable ? out_sao_type  : 6'd0;
-    wire [14:0] dump_eff_band_pos = sao_enable ? out_band_pos  : 15'd0;
-    wire [59:0] dump_eff_bo_off   = sao_enable ? out_bo_offset : 60'd0;
-
-    //=========================================================================
     // Main FSM & 2-Slot Output Skid Buffer
     //=========================================================================
-    assign dump_last_drained = (!out_valid_r && !skid_valid_r) || (out_valid_r && out_ready && !skid_valid_r);
+    assign dump_last_drained = (!out_valid_r && !skid_valid_r);
     wire pre_out_push      = pre_out_valid && pre_out_ready;
     wire out_pop           = out_valid_r && out_ready;
 
@@ -1306,16 +1641,38 @@ module decoder_inloop_filters #(
             fill_ctu_x             <= 0;
             fill_ctu_y             <= 0;
             left_sao_type          <= 6'd0;
+            left_sao_eo_class      <= 6'd0;
+            left_sao_eo_offset     <= 75'd0;
             left_sao_band_pos      <= 15'd0;
             left_sao_bo_offset     <= 60'd0;
             top_left_sao_type      <= 6'd0;
+            top_left_sao_eo_class  <= 6'd0;
+            top_left_sao_eo_offset <= 75'd0;
             top_left_sao_band_pos  <= 15'd0;
             top_left_sao_bo_offset <= 60'd0;
-            for (sao_lat_i = 0; sao_lat_i < 64; sao_lat_i = sao_lat_i + 1) begin
+            for (sao_lat_i = 0; sao_lat_i < CTU_COLS; sao_lat_i = sao_lat_i + 1) begin
                 top_sao_type[sao_lat_i]      <= 6'd0;
+                top_sao_eo_class[sao_lat_i]  <= 6'd0;
+                top_sao_eo_offset[sao_lat_i] <= 75'd0;
                 top_sao_band_pos[sao_lat_i]  <= 15'd0;
                 top_sao_bo_offset[sao_lat_i] <= 60'd0;
             end
+            neo_issue_active <= 1'b0;
+            neo_tid          <= 4'd0;
+            neo_x            <= 6'd0;
+            neo_y            <= 6'd0;
+            n1_valid         <= 1'b0;
+            n1_last          <= 1'b0;
+            n1_comp          <= 2'd0;
+            n1_abs_x         <= 12'd0;
+            n1_abs_y         <= 12'd0;
+            n1_c_pix         <= 10'd0;
+            n1_n0_buf        <= 10'd0;
+            n1_n1_buf        <= 10'd0;
+            n1_a_from_ram    <= 1'b0;
+            n1_b_from_ram    <= 1'b0;
+            n1_pic_bnd       <= 1'b1;
+            n1_eo_off        <= 25'd0;
         end else begin
             // 2-slot output skid buffer (breaks combinational forward & backpressure paths)
             if (!out_valid_r) begin
@@ -1385,7 +1742,17 @@ module decoder_inloop_filters #(
                     end
                 end
                 S_DB: if (db_ctu_done) begin
-                    if (sao_enable) begin
+                    if (any_nbr_eo) begin : enter_nbr_eo
+                        reg [3:0] first_tid;
+                        first_tid        = neo_find_next(neo_task_mask, 4'd0);
+                        neo_tid          <= first_tid;
+                        neo_x            <= neo_task_xmin(first_tid);
+                        neo_y            <= neo_task_ymin(first_tid);
+                        neo_issue_active <= 1'b1;
+                        n1_valid         <= 1'b0;
+                        n1_last          <= 1'b0;
+                        filter_state     <= S_NBR_EO;
+                    end else if (sao_enable) begin
                         // synthesis translate_off
 `ifndef QUIET_SIM
                         $display("Time=%0t: [INLOOP_FILTERS] Deblock complete. Starting SAO stats (sao_enable=1)...", $time);
@@ -1399,6 +1766,50 @@ module decoder_inloop_filters #(
 `endif
                         // synthesis translate_on
                         filter_state <= S_DUMP;
+                    end
+                end
+                S_NBR_EO: begin
+                    if (!neo_stall) begin
+                        n1_valid <= neo_issue_active;
+                        if (neo_issue_active) begin
+                            n1_last       <= neo_is_last;
+                            n1_comp       <= neo_comp;
+                            n1_abs_x      <= neo_abs_x;
+                            n1_abs_y      <= neo_abs_y;
+                            n1_c_pix      <= neo_c_buf_pix;
+                            n1_n0_buf     <= neo_n0_buf_pix;
+                            n1_n1_buf     <= neo_n1_buf_pix;
+                            n1_a_from_ram <= neo_tap0_ram;
+                            n1_b_from_ram <= neo_tap1_ram;
+                            n1_pic_bnd    <= neo_tap0_oob || neo_tap1_oob;
+                            n1_eo_off     <= neo_eo_off;
+
+                            if (!neo_px_end) begin
+                                if (neo_x < neo_xmax) begin
+                                    neo_x <= neo_x + 6'd1;
+                                end else begin
+                                    neo_x <= neo_xmin;
+                                    neo_y <= neo_y + 6'd1;
+                                end
+                            end else if (neo_next_tid < 4'd9) begin
+                                neo_tid <= neo_next_tid;
+                                neo_x   <= neo_task_xmin(neo_next_tid);
+                                neo_y   <= neo_task_ymin(neo_next_tid);
+                            end else begin
+                                neo_issue_active <= 1'b0;
+                            end
+                        end
+
+                        if (n1_valid && n1_last) begin
+                            n1_valid <= 1'b0;
+                            n1_last  <= 1'b0;
+                            // synthesis translate_off
+`ifndef QUIET_SIM
+                            $display("Time=%0t: [INLOOP_FILTERS] Neighbor EO complete. Starting SAO stats (sao_enable=1)...", $time);
+`endif
+                            // synthesis translate_on
+                            filter_state <= S_STATS;
+                        end
                     end
                 end
                 S_STATS: if (stats_ctu_done) begin
@@ -1420,14 +1831,20 @@ module decoder_inloop_filters #(
                         bank_full[proc_bank]         <= 1'b0;
                         proc_bank                    <= ~proc_bank;
                         top_sao_type[cur_ctu_x]      <= dump_eff_sao_type;
+                        top_sao_eo_class[cur_ctu_x]  <= dump_eff_eo_class;
+                        top_sao_eo_offset[cur_ctu_x] <= dump_eff_eo_off;
                         top_sao_band_pos[cur_ctu_x]  <= dump_eff_band_pos;
                         top_sao_bo_offset[cur_ctu_x] <= dump_eff_bo_off;
                         if (cur_ctu_x == pic_width_in_ctu - 6'd1) begin
                             cur_ctu_x              <= 0;
                             left_sao_type          <= 6'd0;
+                            left_sao_eo_class      <= 6'd0;
+                            left_sao_eo_offset     <= 75'd0;
                             left_sao_band_pos      <= 15'd0;
                             left_sao_bo_offset     <= 60'd0;
                             top_left_sao_type      <= 6'd0;
+                            top_left_sao_eo_class  <= 6'd0;
+                            top_left_sao_eo_offset <= 75'd0;
                             top_left_sao_band_pos  <= 15'd0;
                             top_left_sao_bo_offset <= 60'd0;
                             if (cur_ctu_y == pic_height_in_ctu - 6'd1)
@@ -1437,9 +1854,13 @@ module decoder_inloop_filters #(
                         end else begin
                             cur_ctu_x              <= cur_ctu_x + 1;
                             left_sao_type          <= dump_eff_sao_type;
+                            left_sao_eo_class      <= dump_eff_eo_class;
+                            left_sao_eo_offset     <= dump_eff_eo_off;
                             left_sao_band_pos      <= dump_eff_band_pos;
                             left_sao_bo_offset     <= dump_eff_bo_off;
                             top_left_sao_type      <= top_sao_type[cur_ctu_x];
+                            top_left_sao_eo_class  <= top_sao_eo_class[cur_ctu_x];
+                            top_left_sao_eo_offset <= top_sao_eo_offset[cur_ctu_x];
                             top_left_sao_band_pos  <= top_sao_band_pos[cur_ctu_x];
                             top_left_sao_bo_offset <= top_sao_bo_offset[cur_ctu_x];
                         end
@@ -1523,6 +1944,9 @@ module decoder_inloop_filters #(
         ? ((db_nbr_abs_x < eff_pic_w) && (db_nbr_abs_y < eff_pic_h))
         : ((db_nbr_abs_x < (eff_pic_w >> 1)) && (db_nbr_abs_y < (eff_pic_h >> 1)));
 
+    // G-25: Defer neighbor EO pixel emission during S_DB to row-major S_NBR_EO
+    assign db_nbr_emit = db_nbr_in_bounds && !(sao_enable && (db_nbr_comp_type == 2'd1));
+
     always @(*) begin
         pre_out_valid = 1'b0;
         pre_out_comp  = 2'd0;
@@ -1531,11 +1955,17 @@ module decoder_inloop_filters #(
         pre_out_abs_y = 12'd0;
 
         if (filter_state == S_DB && db_pix_wr_valid && db_pix_wr_neighbor) begin
-            pre_out_valid = db_nbr_in_bounds;
+            pre_out_valid = db_nbr_emit;
             pre_out_comp  = db_pix_wr_comp;
             pre_out_pixel = db_nbr_sao_pixel;
             pre_out_abs_x = db_nbr_abs_x;
             pre_out_abs_y = db_nbr_abs_y;
+        end else if (filter_state == S_NBR_EO && n1_valid) begin
+            pre_out_valid = 1'b1;
+            pre_out_comp  = n1_comp;
+            pre_out_pixel = n1_sao_pix;
+            pre_out_abs_x = n1_abs_x;
+            pre_out_abs_y = n1_abs_y;
         end else if (s3_valid) begin
             pre_out_valid = s3_in_bounds;
             pre_out_comp  = s3_comp;

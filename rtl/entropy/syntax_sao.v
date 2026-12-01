@@ -23,6 +23,8 @@ module syntax_sao #(
     input  wire [74:0] eo_offset,   // 3 comps * 5 cats * 5 bits (signed)
     input  wire [14:0] band_pos,    // 3 comps * 5 bits
     input  wire [59:0] bo_offset,   // 3 comps * 4 cats * 5 bits (signed)
+    input  wire        sao_merge_left,
+    input  wire        sao_merge_up,
 
     output reg                  bin_valid,
     output reg                  bin_value,
@@ -45,9 +47,11 @@ module syntax_sao #(
     reg [1:0] cur_comp; // 0=Luma, 1=Cb, 2=Cr
     reg [2:0] cur_cat;  // 0..3 (4 categories)
 
-    // X/Z safe neighbor availability detection (handles unconnected ports in unit testbenches)
-    wire has_left = (|ctu_x === 1'b1);
-    wire has_up   = (|ctu_y === 1'b1);
+    // X/Z safe neighbor availability & merge flags (handles unconnected ports in unit testbenches)
+    wire has_left       = (|ctu_x === 1'b1);
+    wire has_up         = (|ctu_y === 1'b1);
+    wire eff_merge_left = (sao_merge_left === 1'b1);
+    wire eff_merge_up   = (sao_merge_up   === 1'b1);
 
     wire [1:0] cur_type = (cur_comp == 0) ? sao_type[1:0] :
                           (cur_comp == 1) ? sao_type[3:2] : sao_type[5:4];
@@ -141,19 +145,21 @@ module syntax_sao #(
 
                     S_MERGE_LEFT: begin
                         bin_valid  <= 1'b1;
-                        bin_value  <= 1'b0;
+                        bin_value  <= eff_merge_left;
                         bin_ctx_id <= 8'd181;
-                        bin_is_ep  <= 1'b0; // Hardcoded merge_left = 0
-                        if (has_up) state <= S_MERGE_UP;
-                        else        state <= S_TYPE;
+                        bin_is_ep  <= 1'b0;
+                        if (eff_merge_left) state <= S_DONE;
+                        else if (has_up)    state <= S_MERGE_UP;
+                        else                state <= S_TYPE;
                     end
 
                     S_MERGE_UP: begin
                         bin_valid  <= 1'b1;
-                        bin_value  <= 1'b0;
+                        bin_value  <= eff_merge_up;
                         bin_ctx_id <= 8'd181;
-                        bin_is_ep  <= 1'b0; // Hardcoded merge_up = 0
-                        state      <= S_TYPE;
+                        bin_is_ep  <= 1'b0;
+                        if (eff_merge_up) state <= S_DONE;
+                        else              state <= S_TYPE;
                     end
 
                     S_TYPE: begin

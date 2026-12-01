@@ -608,23 +608,23 @@ module tb_inloop_filters;
                 if (p2_chk_buf_pending) begin
                     logic [9:0] observed_buf;
                     p2_chk_buf_pending <= 1'b0;
-                    if (p2_chk_buf_corner && (p2_chk_buf_y >= (p2_chk_buf_comp == 2'd0 ? 6'd60 : 6'd30))) begin
+                    if (p2_chk_buf_corner && ((p2_chk_buf_comp == 2'd0) ? (p2_chk_buf_y >= 6'd59) : (p2_chk_buf_y[4:0] >= 5'd29))) begin
                         case (p2_chk_buf_comp)
-                            2'd0: observed_buf = u_dut_inloop.corner_buf_luma[p2_chk_buf_y[1:0]][p2_chk_buf_x[1:0]];
-                            2'd1: observed_buf = u_dut_inloop.corner_buf_cb[p2_chk_buf_y[0]][p2_chk_buf_x[1:0]];
-                            default: observed_buf = u_dut_inloop.corner_buf_cr[p2_chk_buf_y[0]][p2_chk_buf_x[1:0]];
+                            2'd0: observed_buf = u_dut_inloop.corner_buf_luma[p2_chk_buf_y - 6'd59][p2_chk_buf_x - 6'd58];
+                            2'd1: observed_buf = u_dut_inloop.corner_buf_cb[p2_chk_buf_y[4:0] - 5'd29][p2_chk_buf_x[4:0] - 5'd26];
+                            default: observed_buf = u_dut_inloop.corner_buf_cr[p2_chk_buf_y[4:0] - 5'd29][p2_chk_buf_x[4:0] - 5'd26];
                         endcase
                     end else if (p2_chk_buf_is_vert || p2_chk_buf_corner) begin
                         case (p2_chk_buf_comp)
-                            2'd0: observed_buf = u_dut_inloop.col_buf_luma[p2_chk_buf_y[5:0]][p2_chk_buf_x[1:0]];
-                            2'd1: observed_buf = u_dut_inloop.col_buf_cb[p2_chk_buf_y[4:0]][p2_chk_buf_x[1:0]];
-                            default: observed_buf = u_dut_inloop.col_buf_cr[p2_chk_buf_y[4:0]][p2_chk_buf_x[1:0]];
+                            2'd0: observed_buf = u_dut_inloop.col_buf_luma[p2_chk_buf_y[5:0]][p2_chk_buf_x - 6'd58];
+                            2'd1: observed_buf = u_dut_inloop.col_buf_cb[p2_chk_buf_y[4:0]][p2_chk_buf_x[4:0] - 5'd26];
+                            default: observed_buf = u_dut_inloop.col_buf_cr[p2_chk_buf_y[4:0]][p2_chk_buf_x[4:0] - 5'd26];
                         endcase
                     end else begin
                         case (p2_chk_buf_comp)
-                            2'd0: observed_buf = u_dut_inloop.line_buf_luma[p2_chk_buf_y[1:0]][({7'd0, p2_chk_buf_nbr_cx} << 6) + {1'b0, p2_chk_buf_x[5:0]}];
-                            2'd1: observed_buf = u_dut_inloop.line_buf_cb[p2_chk_buf_y[0]][({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]}];
-                            default: observed_buf = u_dut_inloop.line_buf_cr[p2_chk_buf_y[0]][({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]}];
+                            2'd0: observed_buf = u_dut_inloop.line_buf_luma[p2_chk_buf_y - 6'd59][({7'd0, p2_chk_buf_nbr_cx} << 6) + {1'b0, p2_chk_buf_x[5:0]}];
+                            2'd1: observed_buf = u_dut_inloop.line_buf_cb[p2_chk_buf_y[4:0] - 5'd29][({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]}];
+                            default: observed_buf = u_dut_inloop.line_buf_cr[p2_chk_buf_y[4:0] - 5'd29][({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]}];
                         endcase
                     end
                     if (observed_buf !== p2_chk_buf_val) begin
@@ -635,8 +635,8 @@ module tb_inloop_filters;
                     end
                 end
 
-                // 2) Capture post-DB pre-SAO SRAMs and neighbor buffers at S_DB -> S_STATS transition
-                if (p2_prev_state == 3'd1 && u_dut_inloop.filter_state == 3'd2) begin
+                // 2) Capture post-DB pre-SAO SRAMs and neighbor buffers at entry to S_STATS
+                if (p2_prev_state != 3'd2 && u_dut_inloop.filter_state == 3'd2) begin
                     integer r_i, c_i;
                     for (r_i = 0; r_i < 64; r_i++)
                         for (c_i = 0; c_i < 64; c_i++)
@@ -653,18 +653,18 @@ module tb_inloop_filters;
                                 u_dut_inloop.cr_ram_0[{r_i[4:0], c_i[4:0]}];
                         end
                     for (r_i = 0; r_i < 64; r_i++) begin
-                        p2_nbr_left_y[r_i] = u_dut_inloop.col_buf_luma[r_i][3];
-                        p2_nbr_top_y[r_i]  = u_dut_inloop.line_buf_luma[3][(p2_cur_cx << 6) + r_i];
+                        p2_nbr_left_y[r_i] = u_dut_inloop.col_buf_luma[r_i][5];
+                        p2_nbr_top_y[r_i]  = u_dut_inloop.line_buf_luma[4][(p2_cur_cx << 6) + r_i];
                     end
                     for (r_i = 0; r_i < 32; r_i++) begin
-                        p2_nbr_left_cb[r_i] = u_dut_inloop.col_buf_cb[r_i][3];
-                        p2_nbr_left_cr[r_i] = u_dut_inloop.col_buf_cr[r_i][3];
-                        p2_nbr_top_cb[r_i]  = u_dut_inloop.line_buf_cb[1][(p2_cur_cx << 5) + r_i];
-                        p2_nbr_top_cr[r_i]  = u_dut_inloop.line_buf_cr[1][(p2_cur_cx << 5) + r_i];
+                        p2_nbr_left_cb[r_i] = u_dut_inloop.col_buf_cb[r_i][5];
+                        p2_nbr_left_cr[r_i] = u_dut_inloop.col_buf_cr[r_i][5];
+                        p2_nbr_top_cb[r_i]  = u_dut_inloop.line_buf_cb[2][(p2_cur_cx << 5) + r_i];
+                        p2_nbr_top_cr[r_i]  = u_dut_inloop.line_buf_cr[2][(p2_cur_cx << 5) + r_i];
                     end
-                    p2_nbr_tl_y  = u_dut_inloop.corner_buf_luma[3][3];
-                    p2_nbr_tl_cb = u_dut_inloop.corner_buf_cb[1][3];
-                    p2_nbr_tl_cr = u_dut_inloop.corner_buf_cr[1][3];
+                    p2_nbr_tl_y  = u_dut_inloop.corner_buf_luma[4][5];
+                    p2_nbr_tl_cb = u_dut_inloop.corner_buf_cb[2][5];
+                    p2_nbr_tl_cr = u_dut_inloop.corner_buf_cr[2][5];
                     p2_ctu_gld_ready <= 1'b0;
                 end
 

@@ -5,7 +5,18 @@ import re
 
 bitstream_path = 'str_b_frame.bin'
 dec_output_path = 'dec_output_3frames.txt'
-decoder_exe = r'HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe'
+def _resolve_decoder_exe():
+    candidates = [
+        r'HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe',
+        r'D:\UIT_Doc\hevc_hw_encoder\HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe',
+        r'demo\TAppDecoder.exe',
+    ]
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return candidates[0]
+
+decoder_exe = _resolve_decoder_exe()
 
 # Auto-invoke decoder if dec_output_3frames.txt is missing or older than bitstream
 if not os.path.exists(dec_output_path) or (

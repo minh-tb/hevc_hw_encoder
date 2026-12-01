@@ -7,7 +7,8 @@
 
 module sao_stats #(
     parameter SINGLE_PASS_CAUSAL_SYNC = 0,
-    parameter PARALLEL_YCBCR_MODE     = 0
+    parameter PARALLEL_YCBCR_MODE     = 0,
+    parameter FULL_FRAME_EO_EN        = 1
 )(
     input  wire         clk,
     input  wire         rst_n,
@@ -41,28 +42,46 @@ module sao_stats #(
     input  wire [9:0]   org_u_resp_data,
     input  wire [9:0]   org_v_resp_data,
 
+    // Neighbor CTU SAO Parameters for G-24 Merge Left/Up RDO (X/Z-safe)
+    input  wire         left_sao_valid,
+    input  wire [5:0]   left_sao_type,
+    input  wire [5:0]   left_eo_class,
+    input  wire [74:0]  left_eo_offset,
+    input  wire [14:0]  left_band_pos,
+    input  wire [59:0]  left_bo_offset,
+    input  wire         top_sao_valid,
+    input  wire [5:0]   top_sao_type,
+    input  wire [5:0]   top_eo_class,
+    input  wire [74:0]  top_eo_offset,
+    input  wire [14:0]  top_band_pos,
+    input  wire [59:0]  top_bo_offset,
+
     // Outputs
     output reg [5:0]    sao_type,
     output reg [5:0]    eo_class,
     output reg [74:0]   eo_offset,
     output reg [14:0]   band_pos,
-    output reg [59:0]   bo_offset
+    output reg [59:0]   bo_offset,
+    output reg          sao_merge_left,
+    output reg          sao_merge_up
 );
 
     localparam [3:0]
-        S_IDLE        = 4'd0,
-        S_COMP_INIT   = 4'd1,
-        S_SCAN        = 4'd2,
-        S_FLUSH       = 4'd3,
-        S_OPT_LOAD    = 4'd4,
-        S_OPT_DIV     = 4'd5,
-        S_OPT_ITER_A  = 4'd6,
-        S_OPT_ITER_B  = 4'd7,
-        S_OPT_NEXT    = 4'd8,
-        S_BO_SWEEP_A  = 4'd9,
-        S_BO_SWEEP_B  = 4'd10,
-        S_COMP_DECIDE = 4'd11,
-        S_DONE        = 4'd12;
+        S_IDLE         = 4'd0,
+        S_COMP_INIT    = 4'd1,
+        S_SCAN         = 4'd2,
+        S_FLUSH        = 4'd3,
+        S_OPT_LOAD     = 4'd4,
+        S_OPT_DIV      = 4'd5,
+        S_OPT_ITER_A   = 4'd6,
+        S_OPT_ITER_B   = 4'd7,
+        S_OPT_NEXT     = 4'd8,
+        S_BO_SWEEP_A   = 4'd9,
+        S_BO_SWEEP_B   = 4'd10,
+        S_COMP_DECIDE  = 4'd11,
+        S_MERGE_EVAL   = 4'd12,
+        S_MERGE_DECIDE = 4'd13,
+        S_DONE         = 4'd14;
 
     reg [3:0] state;
     reg [1:0] comp;
@@ -85,7 +104,14 @@ module sao_stats #(
     wire [5:0] pic_h_ctu = eff_pic_h[11:6] + (|eff_pic_h[5:0] ? 6'd1 : 6'd0);
     wire       is_last_col = ({1'b0, eff_ctu_x} + 7'd1 >= {1'b0, pic_w_ctu});
     wire       is_last_row = ({1'b0, eff_ctu_y} + 7'd1 >= {1'b0, pic_h_ctu});
-    wire       allow_eo    = (SINGLE_PASS_CAUSAL_SYNC == 0) && is_last_col && is_last_row;
+    wire       allow_eo    = (SINGLE_PASS_CAUSAL_SYNC == 0) && ((FULL_FRAME_EO_EN != 0) || (is_last_col && is_last_row));
+
+    wire       eff_left_cand = (left_sao_valid === 1'b1) && (eff_ctu_x > 6'd0);
+    wire       eff_top_cand  = (top_sao_valid  === 1'b1) && (eff_ctu_y > 6'd0);
+    wire       left_uses_eo  = (left_sao_type[1:0] == 2'd1) || (left_sao_type[3:2] == 2'd1) || (left_sao_type[5:4] == 2'd1);
+    wire       top_uses_eo   = (top_sao_type[1:0]  == 2'd1) || (top_sao_type[3:2]  == 2'd1) || (top_sao_type[5:4]  == 2'd1);
+    wire       eff_left_en   = eff_left_cand && (allow_eo || !left_uses_eo);
+    wire       eff_top_en    = eff_top_cand  && (allow_eo || !top_uses_eo);
 
     wire [11:0] ctu_x_px = {eff_ctu_x, 6'd0};
     wire [11:0] ctu_y_px = {eff_ctu_y, 6'd0};
@@ -225,9 +251,30 @@ module sao_stats #(
         end
     endfunction
 
-    wire [24:0] lambda_y_q8 = get_lambda_q8(eff_qp);
-    wire [24:0] lambda_c_q8 = get_lambda_q8(get_qpc(eff_qp));
+    wire [5:0]  eff_qpc       = get_qpc(eff_qp);
+    wire [24:0] lambda_y_q8   = get_lambda_q8(eff_qp);
+    wire [24:0] lambda_c_q8   = get_lambda_q8(eff_qpc);
     wire [24:0] lambda_cur_q8 = (comp == 2'd0) ? lambda_y_q8 : lambda_c_q8;
+
+    function automatic [7:0] get_chroma_weight_q4;
+        input [5:0] qp_luma;
+        input [5:0] qp_chroma;
+        reg [5:0] diff_qp;
+        begin
+            diff_qp = (qp_luma > qp_chroma) ? (qp_luma - qp_chroma) : 6'd0;
+            case (diff_qp)
+                6'd0: get_chroma_weight_q4 = 8'd16;
+                6'd1: get_chroma_weight_q4 = 8'd20;
+                6'd2: get_chroma_weight_q4 = 8'd25;
+                6'd3: get_chroma_weight_q4 = 8'd32;
+                6'd4: get_chroma_weight_q4 = 8'd40;
+                6'd5: get_chroma_weight_q4 = 8'd51;
+                default: get_chroma_weight_q4 = 8'd64;
+            endcase
+        end
+    endfunction
+
+    wire [7:0] w_c_q4 = get_chroma_weight_q4(eff_qp, eff_qpc);
 
     // 2-stage BRAM read alignment pipeline (rec_rd_valid -> external reg -> resp_data)
     reg [5:0] scan_x;
@@ -445,6 +492,74 @@ module sao_stats #(
     wire signed [43:0] c_cost_eo2 = cb_eo_cost[2] + eo_cls_cost[2] + $signed({17'd0, lambda_c_q8, 2'd0});
     wire signed [43:0] c_cost_eo3 = cb_eo_cost[3] + eo_cls_cost[3] + $signed({17'd0, lambda_c_q8, 2'd0});
 
+    // G-24 Merge RDO registers & combinational candidate muxes
+    reg               mrg_dir;       // 0=LEFT, 1=TOP
+    reg [1:0]         mrg_cat;       // 0..3
+    reg [1:0]         mrg_sub;       // 0..2
+    reg               mrg_dec_step;  // 0..1 in S_MERGE_DECIDE
+    reg signed [4:0]  mrg_off_q;
+    reg signed [21:0] mrg_t1_q;
+    reg signed [29:0] mrg_t2_q;
+    reg signed [34:0] mrg_delta_d_y [0:1];
+    reg signed [34:0] mrg_delta_d_c [0:1];
+    reg signed [43:0] y_best_new_cost;
+    reg signed [43:0] c_best_new_cost;
+    reg signed [47:0] mrg_c_new_scaled;
+    reg signed [47:0] mrg_c_left_scaled;
+    reg signed [47:0] mrg_c_up_scaled;
+
+    wire [5:0]  mrg_cand_type_vec = mrg_dir ? top_sao_type   : left_sao_type;
+    wire [5:0]  mrg_cand_ec_vec   = mrg_dir ? top_eo_class   : left_eo_class;
+    wire [74:0] mrg_cand_eo_vec   = mrg_dir ? top_eo_offset  : left_eo_offset;
+    wire [14:0] mrg_cand_bp_vec   = mrg_dir ? top_band_pos   : left_band_pos;
+    wire [59:0] mrg_cand_bo_vec   = mrg_dir ? top_bo_offset  : left_bo_offset;
+
+    wire [1:0]  mrg_cand_type   = (comp == 2'd0) ? mrg_cand_type_vec[1:0] :
+                                  (comp == 2'd1) ? mrg_cand_type_vec[3:2] : mrg_cand_type_vec[5:4];
+    wire [1:0]  mrg_cand_ec     = (comp == 2'd0) ? mrg_cand_ec_vec[1:0] :
+                                  (comp == 2'd1) ? mrg_cand_ec_vec[3:2] : mrg_cand_ec_vec[5:4];
+    wire [4:0]  mrg_cand_bp     = (comp == 2'd0) ? mrg_cand_bp_vec[4:0] :
+                                  (comp == 2'd1) ? mrg_cand_bp_vec[9:5] : mrg_cand_bp_vec[14:10];
+    wire [24:0] mrg_cand_eo_c   = (comp == 2'd0) ? mrg_cand_eo_vec[24:0] :
+                                  (comp == 2'd1) ? mrg_cand_eo_vec[49:25] : mrg_cand_eo_vec[74:50];
+    wire [19:0] mrg_cand_bo_c   = (comp == 2'd0) ? mrg_cand_bo_vec[19:0] :
+                                  (comp == 2'd1) ? mrg_cand_bo_vec[39:20] : mrg_cand_bo_vec[59:40];
+
+    reg signed [4:0] mrg_cand_off;
+    always @(*) begin
+        if (mrg_cand_type == 2'd1) begin
+            case (mrg_cat)
+                2'd0: mrg_cand_off = $signed(mrg_cand_eo_c[4:0]);
+                2'd1: mrg_cand_off = $signed(mrg_cand_eo_c[9:5]);
+                2'd2: mrg_cand_off = $signed(mrg_cand_eo_c[19:15]);
+                2'd3: mrg_cand_off = $signed(mrg_cand_eo_c[24:20]);
+            endcase
+        end else if (mrg_cand_type == 2'd2) begin
+            case (mrg_cat)
+                2'd0: mrg_cand_off = $signed(mrg_cand_bo_c[4:0]);
+                2'd1: mrg_cand_off = $signed(mrg_cand_bo_c[9:5]);
+                2'd2: mrg_cand_off = $signed(mrg_cand_bo_c[14:10]);
+                2'd3: mrg_cand_off = $signed(mrg_cand_bo_c[19:15]);
+            endcase
+        end else begin
+            mrg_cand_off = 5'sd0;
+        end
+    end
+
+    wire [4:0] mrg_off_abs5 = mrg_off_q[4] ? -mrg_off_q : mrg_off_q;
+    wire [3:0] mrg_off_abs  = (mrg_off_abs5 > 5'd15) ? 4'd15 : mrg_off_abs5[3:0];
+
+    wire signed [47:0] mrg_cost_new_tot =
+        $signed({{4{y_best_new_cost[43]}}, y_best_new_cost}) + mrg_c_new_scaled +
+        (eff_left_cand ? $signed({23'd0, lambda_y_q8}) : 48'sd0) +
+        (eff_top_cand  ? $signed({23'd0, lambda_y_q8}) : 48'sd0);
+    wire signed [47:0] mrg_cost_left_tot =
+        $signed({{5{mrg_delta_d_y[0][34]}}, mrg_delta_d_y[0], 8'd0}) + mrg_c_left_scaled +
+        $signed({23'd0, lambda_y_q8});
+    wire signed [47:0] mrg_cost_up_tot =
+        $signed({{5{mrg_delta_d_y[1][34]}}, mrg_delta_d_y[1], 8'd0}) + mrg_c_up_scaled +
+        (eff_left_cand ? $signed({22'd0, lambda_y_q8, 1'b0}) : $signed({23'd0, lambda_y_q8}));
+
     integer idx;
     integer eo_k;
 
@@ -530,6 +645,22 @@ module sao_stats #(
             eo_offset      <= 75'd0;
             band_pos       <= 15'd0;
             bo_offset      <= 60'd0;
+            sao_merge_left <= 1'b0;
+            sao_merge_up   <= 1'b0;
+            mrg_dir        <= 1'b0;
+            mrg_cat        <= 2'd0;
+            mrg_sub        <= 2'd0;
+            mrg_dec_step   <= 1'b0;
+            mrg_off_q      <= 5'sd0;
+            mrg_t1_q       <= 22'sd0;
+            mrg_t2_q       <= 30'sd0;
+            mrg_delta_d_y[0] <= 35'sd0; mrg_delta_d_y[1] <= 35'sd0;
+            mrg_delta_d_c[0] <= 35'sd0; mrg_delta_d_c[1] <= 35'sd0;
+            y_best_new_cost   <= 44'sd0;
+            c_best_new_cost   <= 44'sd0;
+            mrg_c_new_scaled  <= 48'sd0;
+            mrg_c_left_scaled <= 48'sd0;
+            mrg_c_up_scaled   <= 48'sd0;
             for (idx = 0; idx < 32; idx = idx + 1) begin
                 bo_cnt[idx]       <= 13'd0;
                 bo_diff[idx]      <= 24'sd0;
@@ -772,8 +903,14 @@ module sao_stats #(
                     org_rd_valid <= 1'b0;
                     rd_req_d1    <= 1'b0;
                     if (start && !done) begin
-                        comp  <= 2'd0;
-                        state <= S_COMP_INIT;
+                        comp             <= 2'd0;
+                        sao_merge_left   <= 1'b0;
+                        sao_merge_up     <= 1'b0;
+                        mrg_delta_d_y[0] <= 35'sd0;
+                        mrg_delta_d_y[1] <= 35'sd0;
+                        mrg_delta_d_c[0] <= 35'sd0;
+                        mrg_delta_d_c[1] <= 35'sd0;
+                        state            <= S_COMP_INIT;
                     end
                 end
 
@@ -1011,6 +1148,7 @@ module sao_stats #(
                             eo_offset[24:0] <= {eo_cls_off[0][3], eo_cls_off[0][2], 5'sd0, eo_cls_off[0][1], eo_cls_off[0][0]};
                             band_pos[4:0]   <= 5'd0;
                             bo_offset[19:0] <= 20'd0;
+                            y_best_new_cost <= y_cost_eo0;
                         end else if (allow_eo && (y_cost_eo1 < y_cost_off) && (y_cost_eo1 <= y_cost_bo) &&
                                      (y_cost_eo1 < y_cost_eo0) && (y_cost_eo1 <= y_cost_eo2) && (y_cost_eo1 <= y_cost_eo3)) begin
                             sao_type[1:0]   <= 2'd1;
@@ -1018,6 +1156,7 @@ module sao_stats #(
                             eo_offset[24:0] <= {eo_cls_off[1][3], eo_cls_off[1][2], 5'sd0, eo_cls_off[1][1], eo_cls_off[1][0]};
                             band_pos[4:0]   <= 5'd0;
                             bo_offset[19:0] <= 20'd0;
+                            y_best_new_cost <= y_cost_eo1;
                         end else if (allow_eo && (y_cost_eo2 < y_cost_off) && (y_cost_eo2 <= y_cost_bo) &&
                                      (y_cost_eo2 < y_cost_eo0) && (y_cost_eo2 < y_cost_eo1) && (y_cost_eo2 <= y_cost_eo3)) begin
                             sao_type[1:0]   <= 2'd1;
@@ -1025,6 +1164,7 @@ module sao_stats #(
                             eo_offset[24:0] <= {eo_cls_off[2][3], eo_cls_off[2][2], 5'sd0, eo_cls_off[2][1], eo_cls_off[2][0]};
                             band_pos[4:0]   <= 5'd0;
                             bo_offset[19:0] <= 20'd0;
+                            y_best_new_cost <= y_cost_eo2;
                         end else if (allow_eo && (y_cost_eo3 < y_cost_off) && (y_cost_eo3 <= y_cost_bo) &&
                                      (y_cost_eo3 < y_cost_eo0) && (y_cost_eo3 < y_cost_eo1) && (y_cost_eo3 < y_cost_eo2)) begin
                             sao_type[1:0]   <= 2'd1;
@@ -1032,28 +1172,39 @@ module sao_stats #(
                             eo_offset[24:0] <= {eo_cls_off[3][3], eo_cls_off[3][2], 5'sd0, eo_cls_off[3][1], eo_cls_off[3][0]};
                             band_pos[4:0]   <= 5'd0;
                             bo_offset[19:0] <= 20'd0;
+                            y_best_new_cost <= y_cost_eo3;
                         end else if (y_cost_bo < y_cost_off) begin
                             sao_type[1:0]   <= 2'd2;
                             eo_class[1:0]   <= 2'd0;
                             eo_offset[24:0] <= 25'd0;
                             band_pos[4:0]   <= best_bo_bp;
                             bo_offset[19:0] <= {best_bo_off3, best_bo_off2, best_bo_off1, best_bo_off0};
+                            y_best_new_cost <= y_cost_bo;
                         end else begin
                             sao_type[1:0]   <= 2'd0;
                             eo_class[1:0]   <= 2'd0;
                             eo_offset[24:0] <= 25'd0;
                             band_pos[4:0]   <= 5'd0;
                             bo_offset[19:0] <= 20'd0;
+                            y_best_new_cost <= y_cost_off;
                         end
-                        comp  <= 2'd1;
-                        if (PARALLEL_YCBCR_MODE != 0) begin
-                            for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)
-                                eo_cls_cost[eo_k] <= 44'sd0;
-                            opt_is_eo <= 1'b0;
-                            opt_idx   <= 5'd0;
-                            state     <= S_OPT_LOAD;
+
+                        if (eff_left_en || eff_top_en) begin
+                            mrg_dir <= eff_left_en ? 1'b0 : 1'b1;
+                            mrg_cat <= 2'd0;
+                            mrg_sub <= 2'd0;
+                            state   <= S_MERGE_EVAL;
                         end else begin
-                            state <= S_COMP_INIT;
+                            comp <= 2'd1;
+                            if (PARALLEL_YCBCR_MODE != 0) begin
+                                for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)
+                                    eo_cls_cost[eo_k] <= 44'sd0;
+                                opt_is_eo <= 1'b0;
+                                opt_idx   <= 5'd0;
+                                state     <= S_OPT_LOAD;
+                            end else begin
+                                state <= S_COMP_INIT;
+                            end
                         end
                     end else if (comp == 2'd1) begin
                         // Save Cb candidates for joint Cb+Cr RDO
@@ -1068,15 +1219,23 @@ module sao_stats #(
                             for (idx = 0; idx < 4; idx = idx + 1)
                                 cb_eo_off[eo_k][idx] <= eo_cls_off[eo_k][idx];
                         end
-                        comp  <= 2'd2;
-                        if (PARALLEL_YCBCR_MODE != 0) begin
-                            for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)
-                                eo_cls_cost[eo_k] <= 44'sd0;
-                            opt_is_eo <= 1'b0;
-                            opt_idx   <= 5'd0;
-                            state     <= S_OPT_LOAD;
+
+                        if (eff_left_en || eff_top_en) begin
+                            mrg_dir <= eff_left_en ? 1'b0 : 1'b1;
+                            mrg_cat <= 2'd0;
+                            mrg_sub <= 2'd0;
+                            state   <= S_MERGE_EVAL;
                         end else begin
-                            state <= S_COMP_INIT;
+                            comp <= 2'd2;
+                            if (PARALLEL_YCBCR_MODE != 0) begin
+                                for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)
+                                    eo_cls_cost[eo_k] <= 44'sd0;
+                                opt_is_eo <= 1'b0;
+                                opt_idx   <= 5'd0;
+                                state     <= S_OPT_LOAD;
+                            end else begin
+                                state <= S_COMP_INIT;
+                            end
                         end
                     end else begin
                         // Joint Cb+Cr mode decision matching syntax_sao.v
@@ -1088,6 +1247,7 @@ module sao_stats #(
                             eo_offset[74:50]<= {eo_cls_off[0][3], eo_cls_off[0][2], 5'sd0, eo_cls_off[0][1], eo_cls_off[0][0]};
                             band_pos[14:5]  <= 10'd0;
                             bo_offset[59:20]<= 40'd0;
+                            c_best_new_cost <= c_cost_eo0;
                         end else if (allow_eo && (c_cost_eo1 < c_cost_off) && (c_cost_eo1 <= c_cost_bo) &&
                                      (c_cost_eo1 < c_cost_eo0) && (c_cost_eo1 <= c_cost_eo2) && (c_cost_eo1 <= c_cost_eo3)) begin
                             sao_type[5:2]   <= {2'd1, 2'd1};
@@ -1096,6 +1256,7 @@ module sao_stats #(
                             eo_offset[74:50]<= {eo_cls_off[1][3], eo_cls_off[1][2], 5'sd0, eo_cls_off[1][1], eo_cls_off[1][0]};
                             band_pos[14:5]  <= 10'd0;
                             bo_offset[59:20]<= 40'd0;
+                            c_best_new_cost <= c_cost_eo1;
                         end else if (allow_eo && (c_cost_eo2 < c_cost_off) && (c_cost_eo2 <= c_cost_bo) &&
                                      (c_cost_eo2 < c_cost_eo0) && (c_cost_eo2 < c_cost_eo1) && (c_cost_eo2 <= c_cost_eo3)) begin
                             sao_type[5:2]   <= {2'd1, 2'd1};
@@ -1104,6 +1265,7 @@ module sao_stats #(
                             eo_offset[74:50]<= {eo_cls_off[2][3], eo_cls_off[2][2], 5'sd0, eo_cls_off[2][1], eo_cls_off[2][0]};
                             band_pos[14:5]  <= 10'd0;
                             bo_offset[59:20]<= 40'd0;
+                            c_best_new_cost <= c_cost_eo2;
                         end else if (allow_eo && (c_cost_eo3 < c_cost_off) && (c_cost_eo3 <= c_cost_bo) &&
                                      (c_cost_eo3 < c_cost_eo0) && (c_cost_eo3 < c_cost_eo1) && (c_cost_eo3 < c_cost_eo2)) begin
                             sao_type[5:2]   <= {2'd1, 2'd1};
@@ -1112,6 +1274,7 @@ module sao_stats #(
                             eo_offset[74:50]<= {eo_cls_off[3][3], eo_cls_off[3][2], 5'sd0, eo_cls_off[3][1], eo_cls_off[3][0]};
                             band_pos[14:5]  <= 10'd0;
                             bo_offset[59:20]<= 40'd0;
+                            c_best_new_cost <= c_cost_eo3;
                         end else if (c_cost_bo < c_cost_off) begin
                             sao_type[5:2]   <= {2'd2, 2'd2};
                             eo_class[5:2]   <= 4'd0;
@@ -1120,12 +1283,125 @@ module sao_stats #(
                             band_pos[14:10] <= best_bo_bp;
                             bo_offset[39:20]<= {cb_bo_off3, cb_bo_off2, cb_bo_off1, cb_bo_off0};
                             bo_offset[59:40]<= {best_bo_off3, best_bo_off2, best_bo_off1, best_bo_off0};
+                            c_best_new_cost <= c_cost_bo;
                         end else begin
                             sao_type[5:2]   <= 4'd0;
                             eo_class[5:2]   <= 4'd0;
                             eo_offset[74:25]<= 50'd0;
                             band_pos[14:5]  <= 10'd0;
                             bo_offset[59:20]<= 40'd0;
+                            c_best_new_cost <= c_cost_off;
+                        end
+
+                        if (eff_left_en || eff_top_en) begin
+                            mrg_dir <= eff_left_en ? 1'b0 : 1'b1;
+                            mrg_cat <= 2'd0;
+                            mrg_sub <= 2'd0;
+                            state   <= S_MERGE_EVAL;
+                        end else begin
+                            state <= S_DONE;
+                        end
+                    end
+                end
+
+                S_MERGE_EVAL: begin
+                    case (mrg_sub)
+                        2'd0: begin
+                            if (mrg_cand_type == 2'd0 || mrg_cand_type == 2'd3) begin
+                                // OFF component contributes 0 delta-D; advance to next neighbor dir or next comp
+                                if (!mrg_dir && eff_top_en) begin
+                                    mrg_dir <= 1'b1;
+                                    mrg_cat <= 2'd0;
+                                end else if (comp < 2'd2) begin
+                                    comp <= comp + 2'd1;
+                                    if (PARALLEL_YCBCR_MODE != 0) begin
+                                        for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)
+                                            eo_cls_cost[eo_k] <= 44'sd0;
+                                        opt_is_eo <= 1'b0;
+                                        opt_idx   <= 5'd0;
+                                        state     <= S_OPT_LOAD;
+                                    end else begin
+                                        state <= S_COMP_INIT;
+                                    end
+                                end else begin
+                                    mrg_dec_step <= 1'b0;
+                                    state        <= S_MERGE_DECIDE;
+                                end
+                            end else begin
+                                opt_is_eo <= (mrg_cand_type == 2'd1);
+                                opt_idx   <= (mrg_cand_type == 2'd1) ? {1'b0, mrg_cand_ec, mrg_cat}
+                                                                     : (mrg_cand_bp + {3'd0, mrg_cat});
+                                mrg_off_q <= mrg_cand_off;
+                                mrg_sub   <= 2'd1;
+                            end
+                        end
+
+                        2'd1: begin
+                            mrg_t1_q <= $signed({1'b0, load_cnt_w * sq_4b(mrg_off_abs)});
+                            mrg_t2_q <= $signed({load_diff_w, 1'b0}) * $signed(mrg_off_q);
+                            mrg_sub  <= 2'd2;
+                        end
+
+                        default: begin
+                            if (comp == 2'd0)
+                                mrg_delta_d_y[mrg_dir] <= mrg_delta_d_y[mrg_dir] +
+                                    $signed({{13{mrg_t1_q[21]}}, mrg_t1_q}) - $signed({{5{mrg_t2_q[29]}}, mrg_t2_q});
+                            else
+                                mrg_delta_d_c[mrg_dir] <= mrg_delta_d_c[mrg_dir] +
+                                    $signed({{13{mrg_t1_q[21]}}, mrg_t1_q}) - $signed({{5{mrg_t2_q[29]}}, mrg_t2_q});
+
+                            mrg_sub <= 2'd0;
+                            if (mrg_cat < 2'd3) begin
+                                mrg_cat <= mrg_cat + 2'd1;
+                            end else if (!mrg_dir && eff_top_en) begin
+                                mrg_dir <= 1'b1;
+                                mrg_cat <= 2'd0;
+                            end else if (comp < 2'd2) begin
+                                comp <= comp + 2'd1;
+                                if (PARALLEL_YCBCR_MODE != 0) begin
+                                    for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)
+                                        eo_cls_cost[eo_k] <= 44'sd0;
+                                    opt_is_eo <= 1'b0;
+                                    opt_idx   <= 5'd0;
+                                    state     <= S_OPT_LOAD;
+                                end else begin
+                                    state <= S_COMP_INIT;
+                                end
+                            end else begin
+                                mrg_dec_step <= 1'b0;
+                                state        <= S_MERGE_DECIDE;
+                            end
+                        end
+                    endcase
+                end
+
+                S_MERGE_DECIDE: begin
+                    if (!mrg_dec_step) begin
+                        mrg_c_new_scaled  <= ($signed({{4{c_best_new_cost[43]}}, c_best_new_cost}) * $signed({1'b0, w_c_q4})) >>> 4;
+                        mrg_c_left_scaled <= ($signed({{5{mrg_delta_d_c[0][34]}}, mrg_delta_d_c[0], 8'd0}) * $signed({1'b0, w_c_q4})) >>> 4;
+                        mrg_c_up_scaled   <= ($signed({{5{mrg_delta_d_c[1][34]}}, mrg_delta_d_c[1], 8'd0}) * $signed({1'b0, w_c_q4})) >>> 4;
+                        mrg_dec_step      <= 1'b1;
+                    end else begin
+                        if (eff_left_en && (mrg_cost_left_tot < mrg_cost_new_tot) &&
+                            (!eff_top_en || (mrg_cost_left_tot <= mrg_cost_up_tot))) begin
+                            sao_merge_left <= 1'b1;
+                            sao_merge_up   <= 1'b0;
+                            sao_type       <= left_sao_type;
+                            eo_class       <= left_eo_class;
+                            eo_offset      <= left_eo_offset;
+                            band_pos       <= left_band_pos;
+                            bo_offset      <= left_bo_offset;
+                        end else if (eff_top_en && (mrg_cost_up_tot < mrg_cost_new_tot)) begin
+                            sao_merge_left <= 1'b0;
+                            sao_merge_up   <= 1'b1;
+                            sao_type       <= top_sao_type;
+                            eo_class       <= top_eo_class;
+                            eo_offset      <= top_eo_offset;
+                            band_pos       <= top_band_pos;
+                            bo_offset      <= top_bo_offset;
+                        end else begin
+                            sao_merge_left <= 1'b0;
+                            sao_merge_up   <= 1'b0;
                         end
                         state <= S_DONE;
                     end

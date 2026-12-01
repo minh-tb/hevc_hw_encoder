@@ -67,7 +67,7 @@ RTL_HDRS = \
 	$(RTL_DIR)/common/parameter_pkg.vh \
 	$(RTL_DIR)/common/hevc_interfaces.vh
 
-# Exact 60 synthesizable RTL modules matching synth/synth_vivado.tcl
+# Exact 61 synthesizable RTL modules matching synth/synth_vivado.tcl
 RTL_SRCS = \
 	$(RTL_DIR)/common/axi_read_arbiter.v \
 	$(RTL_DIR)/common/hadamard_satd_4x4.v \
@@ -77,6 +77,7 @@ RTL_SRCS = \
 	$(RTL_DIR)/entropy/ctx_model_store.v \
 	$(RTL_DIR)/entropy/param_set_writer.v \
 	$(RTL_DIR)/entropy/range_coder.v \
+	$(RTL_DIR)/entropy/rbsp_bit_packer.v \
 	$(RTL_DIR)/entropy/syntax_coeff.v \
 	$(RTL_DIR)/entropy/syntax_cu.v \
 	$(RTL_DIR)/entropy/syntax_pred.v \
@@ -90,6 +91,7 @@ RTL_SRCS = \
 	$(RTL_DIR)/inloop_filters/sao_stats.v \
 	$(RTL_DIR)/inloop_filters/sao_top.v \
 	$(RTL_DIR)/input_output/nal_writer.v \
+	$(RTL_DIR)/input_output/pic_hash_calc.v \
 	$(RTL_DIR)/inter/fme_search.v \
 	$(RTL_DIR)/inter/hpel_filter_chroma.v \
 	$(RTL_DIR)/inter/hpel_filter_luma.v \

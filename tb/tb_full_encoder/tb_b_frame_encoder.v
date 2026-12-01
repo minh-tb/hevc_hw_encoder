@@ -166,6 +166,14 @@ module tb_b_frame_encoder;
     localparam HEX_FILE_Y = "foreman720p_10f_y.hex";
     localparam HEX_FILE_U = "foreman720p_10f_u.hex";
     localparam HEX_FILE_V = "foreman720p_10f_v.hex";
+`elsif CFG_QCIF_176X144
+    localparam HEX_FILE_Y = "qcif176x144_y.hex";
+    localparam HEX_FILE_U = "qcif176x144_u.hex";
+    localparam HEX_FILE_V = "qcif176x144_v.hex";
+`elsif CFG_CROP_80X72
+    localparam HEX_FILE_Y = "crop80x72_y.hex";
+    localparam HEX_FILE_U = "crop80x72_u.hex";
+    localparam HEX_FILE_V = "crop80x72_v.hex";
 `elsif CFG_15_FRAMES
     localparam HEX_FILE_Y = "foreman15_y.hex";
     localparam HEX_FILE_U = "foreman15_u.hex";
@@ -187,6 +195,32 @@ module tb_b_frame_encoder;
     localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
     localparam DRAM_ADDR_BITS  = (TB_WIDTH * TB_HEIGHT > 65536) ? 24 : 20;
     localparam DRAM_WORDS      = (1 << (DRAM_ADDR_BITS - 5));
+
+`ifdef CFG_CROP_RIGHT
+    localparam [11:0] TB_CROP_RIGHT  = `CFG_CROP_RIGHT;
+`else
+    localparam [11:0] TB_CROP_RIGHT  = 12'd0;
+`endif
+`ifdef CFG_CROP_BOTTOM
+    localparam [11:0] TB_CROP_BOTTOM = `CFG_CROP_BOTTOM;
+`else
+    localparam [11:0] TB_CROP_BOTTOM = 12'd0;
+`endif
+`ifdef CFG_AUD_ENABLE
+    localparam TB_AUD_EN = 1'b1;
+`else
+    localparam TB_AUD_EN = 1'b0;
+`endif
+`ifdef CFG_VUI_ENABLE
+    localparam TB_VUI_EN = 1'b1;
+`else
+    localparam TB_VUI_EN = 1'b0;
+`endif
+`ifdef CFG_SEI_HASH_ENABLE
+    localparam TB_SEI_HASH_EN = 1'b1;
+`else
+    localparam TB_SEI_HASH_EN = 1'b0;
+`endif
 
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
     hevc_encoder_top #(
@@ -243,6 +277,11 @@ module tb_b_frame_encoder;
 `else
         .cfg_sao_enable(1'b0),
 `endif
+        .cfg_aud_enable(TB_AUD_EN),
+        .cfg_vui_enable(TB_VUI_EN),
+        .cfg_sei_hash_enable(TB_SEI_HASH_EN),
+        .cfg_crop_right_px(TB_CROP_RIGHT),
+        .cfg_crop_bottom_px(TB_CROP_BOTTOM),
         .status_vbv_fullness_pct()
     );
 

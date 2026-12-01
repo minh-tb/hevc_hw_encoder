@@ -271,7 +271,7 @@ module frame_store #(
                                  ({21'b0, wr_cy} * {21'b0, wr_stride} + {21'b0, wr_cx}) * 33'd2; // *2: word addr to byte (/2 pixels, *4 bytes)
 
     wire [32:0] beat_addr = wr_pixel_addr & ~33'h1F; // 32-byte aligned beat address
-    wire [3:0]  pixel_idx = wr_cx[3:0];              // which pixel inside the beat
+    wire [3:0]  pixel_idx = wr_pixel_addr[4:1];      // which pixel inside the beat (valid for non-32-aligned widths)
 
     wire [AXI_DW-1:0] next_beat_data = beat_dirty ? beat_data : {AXI_DW{1'b0}};
     wire [31:0]       next_beat_strb = beat_dirty ? beat_strb : 32'd0;

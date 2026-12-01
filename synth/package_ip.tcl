@@ -36,7 +36,6 @@ create_project -force ip_pack_tmp $temp_proj_dir -part $target_part
 set header_files [list \
     "rtl/common/parameter_pkg.vh" \
     "rtl/common/hevc_interfaces.vh" \
-    "rtl/common/slice_cases.vh" \
     "rtl/common/init_tables.vh" \
 ]
 add_files -norecurse $header_files
@@ -53,6 +52,7 @@ set rtl_files [list \
     "rtl/entropy/ctx_model_store.v" \
     "rtl/entropy/param_set_writer.v" \
     "rtl/entropy/range_coder.v" \
+    "rtl/entropy/rbsp_bit_packer.v" \
     "rtl/entropy/syntax_coeff.v" \
     "rtl/entropy/syntax_cu.v" \
     "rtl/entropy/syntax_pred.v" \
@@ -66,6 +66,7 @@ set rtl_files [list \
     "rtl/inloop_filters/sao_stats.v" \
     "rtl/inloop_filters/sao_top.v" \
     "rtl/input_output/nal_writer.v" \
+    "rtl/input_output/pic_hash_calc.v" \
     "rtl/inter/fme_search.v" \
     "rtl/inter/hpel_filter_chroma.v" \
     "rtl/inter/hpel_filter_luma.v" \

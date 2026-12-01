@@ -1,8 +1,8 @@
 //=============================================================================
 // param_set_writer.v
-// Standard HEVC NAL Header & Parameter Set Writer (VPS / SPS / PPS)
-// Main 10 Profile, 10-bit Depth, 64x64 CTU, SAO=1, MinCB=8, MaxCB=64
-// Supports 64x64 (1 CTU), 128x128 (4 CTUs), 256x256 (16 CTUs), 720p, 1080p, 4K
+// Dynamic HEVC NAL Parameter Set, AUD & Suffix SEI RBSP Writer
+// Main 10 Profile, 10-bit 4:2:0, 64x64 CTU, MinCB=8, MaxCB=64
+// Supports arbitrary multiple-of-8 resolutions (16..4096) + conformance crop
 //=============================================================================
 
 `timescale 1ns / 1ps
@@ -15,198 +15,421 @@ module param_set_writer #(
 )(
     input  wire        clk,
     input  wire        rst_n,
-    
+
     input  wire        vps_req,
     input  wire        sps_req,
     input  wire        pps_req,
     output reg         vps_done,
     output reg         sps_done,
     output reg         pps_done,
-    
-    output reg         rbsp_valid,
+
+    // G-02: Access Unit Delimiter (AUD) & Decoded Picture Hash Suffix SEI
+    input  wire        aud_req,
+    output reg         aud_done,
+    input  wire [1:0]  aud_slice_type,     // 0=B, 1=P, 2=I
+
+    input  wire        sei_req,
+    output reg         sei_done,
+    input  wire [31:0] sei_hash_y,
+    input  wire [31:0] sei_hash_cb,
+    input  wire [31:0] sei_hash_cr,
+
+    // G-01: Dynamic coded resolution & conformance window cropping (even luma px)
+    input  wire [11:0] cfg_frame_width,
+    input  wire [11:0] cfg_frame_height,
+    input  wire [11:0] cfg_crop_right_px,
+    input  wire [11:0] cfg_crop_bottom_px,
+
+    // G-02 & Future-Phase SPS Hooks (X/Z-safe, default to v4.0 values)
+    input  wire        cfg_vui_en,
+    input  wire [7:0]  cfg_fps,
+    input  wire [2:0]  cfg_max_th_inter,
+    input  wire [2:0]  cfg_max_th_intra,
+    input  wire        cfg_scaling_list_en,
+    input  wire        cfg_amp_en,
+    input  wire        cfg_sao_en,
+    input  wire        cfg_pcm_en,
+    input  wire        cfg_ltrp_en,
+    input  wire        cfg_tmvp_en,
+
+    // Future-Phase PPS Hooks (X/Z-safe, default to v4.0 values)
+    input  wire        cfg_dep_slice_en,
+    input  wire        cfg_sdh_en,
+    input  wire [3:0]  cfg_num_ref_l0_m1,
+    input  wire [3:0]  cfg_num_ref_l1_m1,
+    input  wire signed [6:0] cfg_init_qp_m26,
+    input  wire        cfg_ts_en,
+    input  wire        cfg_cu_qp_delta_en,
+    input  wire [1:0]  cfg_diff_cu_qp_depth,
+    input  wire signed [4:0] cfg_cb_qp_off,
+    input  wire signed [4:0] cfg_cr_qp_off,
+    input  wire        cfg_wp_en,
+    input  wire        cfg_wbp_en,
+    input  wire        cfg_tq_bypass_en,
+    input  wire        cfg_tiles_en,
+    input  wire        cfg_wpp_en,
+    input  wire        cfg_db_ctrl_en,
+
+    output wire        rbsp_valid,
     input  wire        rbsp_ready,
-    output reg  [7:0]  rbsp_byte,
-    output reg         rbsp_last
+    output wire [7:0]  rbsp_byte,
+    output wire        rbsp_last
 );
 
-    // Defensive Elaboration Check
+    // Normative Main10 Resolution Check (arbitrary multiple of 8, up to 4K)
     initial begin
-        if (FRAME_WIDTH != 64 && FRAME_WIDTH != 128 && FRAME_WIDTH != 256 && FRAME_WIDTH != 1280 && FRAME_WIDTH != 1920 && FRAME_WIDTH != 3840) begin
-            $fatal(1, "[ROM MISSING] param_set_writer requires generating an SPS ROM for FRAME_WIDTH=%0d!", FRAME_WIDTH);
+        if (FRAME_WIDTH < 16 || FRAME_WIDTH > 4096 || (FRAME_WIDTH % 8 != 0)) begin
+            $fatal(1, "[CONFIG ERROR] FRAME_WIDTH=%0d must be a multiple of 8 in [16..4096]!", FRAME_WIDTH);
         end
-        if (FRAME_HEIGHT != 64 && FRAME_HEIGHT != 128 && FRAME_HEIGHT != 256 && FRAME_HEIGHT != 720 && FRAME_HEIGHT != 1080 && FRAME_HEIGHT != 1088 && FRAME_HEIGHT != 2160) begin
-            $fatal(1, "[ROM MISSING] param_set_writer requires generating an SPS ROM for FRAME_HEIGHT=%0d!", FRAME_HEIGHT);
+        if (FRAME_HEIGHT < 16 || FRAME_HEIGHT > 4096 || (FRAME_HEIGHT % 8 != 0)) begin
+            $fatal(1, "[CONFIG ERROR] FRAME_HEIGHT=%0d must be a multiple of 8 in [16..4096]!", FRAME_HEIGHT);
         end
     end
 
-    localparam VPS_LEN = 18;
-    localparam MAX_SPS_LEN = 27;
-    localparam SPS_LEN = (FRAME_WIDTH == 64 && FRAME_HEIGHT == 64) ? 24 :
-                         (FRAME_WIDTH == 3840 && FRAME_HEIGHT == 2160) ? 27 :
-                         ((FRAME_WIDTH == 1280 && FRAME_HEIGHT == 720) || (FRAME_WIDTH == 1920 && FRAME_HEIGHT == 1080) || (FRAME_WIDTH == 1920 && FRAME_HEIGHT == 1088)) ? 26 : 25;
-    localparam PPS_LEN = 4;
-    
-    reg [7:0] vps_rom [0:VPS_LEN-1];
-    reg [7:0] sps_rom [0:MAX_SPS_LEN-1];
-    reg [7:0] pps_rom [0:PPS_LEN-1];
-    
-    integer rom_i;
-    initial begin
-        // Initialize SPS ROM buffer to zero
-        for (rom_i = 0; rom_i < MAX_SPS_LEN; rom_i = rom_i + 1) begin
-            sps_rom[rom_i] = 8'd0;
-        end
+    // X/Z-safe dynamic configuration conditioning (allows partial/legacy instantiation)
+    wire w_known     = (^cfg_frame_width    === 1'b0) || (^cfg_frame_width    === 1'b1);
+    wire h_known     = (^cfg_frame_height   === 1'b0) || (^cfg_frame_height   === 1'b1);
+    wire cr_known    = (^cfg_crop_right_px  === 1'b0) || (^cfg_crop_right_px  === 1'b1);
+    wire cb_known    = (^cfg_crop_bottom_px === 1'b0) || (^cfg_crop_bottom_px === 1'b1);
+    wire fps_known   = (^cfg_fps            === 1'b0) || (^cfg_fps            === 1'b1);
+    wire thi_known   = (^cfg_max_th_inter   === 1'b0) || (^cfg_max_th_inter   === 1'b1);
+    wire tha_known   = (^cfg_max_th_intra   === 1'b0) || (^cfg_max_th_intra   === 1'b1);
+    wire r0_known    = (^cfg_num_ref_l0_m1  === 1'b0) || (^cfg_num_ref_l0_m1  === 1'b1);
+    wire r1_known    = (^cfg_num_ref_l1_m1  === 1'b0) || (^cfg_num_ref_l1_m1  === 1'b1);
+    wire iq_known    = (^cfg_init_qp_m26    === 1'b0) || (^cfg_init_qp_m26    === 1'b1);
+    wire dqd_known   = (^cfg_diff_cu_qp_depth === 1'b0) || (^cfg_diff_cu_qp_depth === 1'b1);
+    wire cbo_known   = (^cfg_cb_qp_off      === 1'b0) || (^cfg_cb_qp_off      === 1'b1);
+    wire cro_known   = (^cfg_cr_qp_off      === 1'b0) || (^cfg_cr_qp_off      === 1'b1);
+    wire ast_known   = (^aud_slice_type     === 1'b0) || (^aud_slice_type     === 1'b1);
+    wire shy_known   = (^sei_hash_y         === 1'b0) || (^sei_hash_y         === 1'b1);
+    wire shcb_known  = (^sei_hash_cb        === 1'b0) || (^sei_hash_cb        === 1'b1);
+    wire shcr_known  = (^sei_hash_cr        === 1'b0) || (^sei_hash_cr        === 1'b1);
 
-        // VPS: NAL Type 32 (Raw RBSP) — Main10 profile, 10-bit
-        vps_rom[0]  = 8'h0C; vps_rom[1]  = 8'h01; vps_rom[2]  = 8'hFF; vps_rom[3]  = 8'hFF; vps_rom[4]  = 8'h02; vps_rom[5]  = 8'h20;
-        vps_rom[6]  = 8'h00; vps_rom[7]  = 8'h00; vps_rom[8]  = 8'h00; vps_rom[9]  = 8'h90; vps_rom[10] = 8'h00; vps_rom[11] = 8'h00;
-        vps_rom[12] = 8'h00; vps_rom[13] = 8'h00; vps_rom[14] = 8'h00; vps_rom[15] = 8'h00; vps_rom[16] = 8'hAC; vps_rom[17] = 8'h09;
+    wire [11:0] eff_w        = (w_known && (cfg_frame_width != 12'd0))  ? cfg_frame_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_h        = (h_known && (cfg_frame_height != 12'd0)) ? cfg_frame_height : FRAME_HEIGHT[11:0];
+    wire [11:0] eff_crop_r   = cr_known ? cfg_crop_right_px  : 12'd0;
+    wire [11:0] eff_crop_b   = cb_known ? cfg_crop_bottom_px : 12'd0;
+    wire        eff_conf_win = (eff_crop_r != 12'd0) || (eff_crop_b != 12'd0);
 
-        // PPS: NAL Type 34 (Raw RBSP) — init_qp=26, no SDH, no TS
-        pps_rom[0] = 8'hC0; pps_rom[1] = 8'h71; pps_rom[2] = 8'h81; pps_rom[3] = 8'h12;
+    wire        eff_vui_en   = (cfg_vui_en === 1'b1);
+    wire [7:0]  eff_fps      = (fps_known && (cfg_fps != 8'd0)) ? cfg_fps : 8'd30;
+    wire [2:0]  eff_th_inter = thi_known ? cfg_max_th_inter : 3'd2;
+    wire [2:0]  eff_th_intra = tha_known ? cfg_max_th_intra : 3'd2;
+    wire        eff_scl_en   = (cfg_scaling_list_en === 1'b1);
+    wire        eff_amp_en   = (cfg_amp_en === 1'b1);
+    wire        eff_sao_en   = (cfg_sao_en !== 1'b0); // default 1 when unconnected
+    wire        eff_pcm_en   = (cfg_pcm_en === 1'b1);
+    wire        eff_ltrp_en  = (cfg_ltrp_en === 1'b1);
+    wire        eff_tmvp_en  = (cfg_tmvp_en === 1'b1);
 
-        if (FRAME_WIDTH == 128 && FRAME_HEIGHT == 128) begin
-            // SPS 128x128 (25 bytes) — strong_intra_smoothing_enable_flag = 1 (byte 23: 8'hE4)
-            sps_rom[0]  = 8'h01; sps_rom[1]  = 8'h02; sps_rom[2]  = 8'h20; sps_rom[3]  = 8'h00; sps_rom[4]  = 8'h00; sps_rom[5]  = 8'h00;
-            sps_rom[6]  = 8'h90; sps_rom[7]  = 8'h00; sps_rom[8]  = 8'h00; sps_rom[9]  = 8'h00; sps_rom[10] = 8'h00; sps_rom[11] = 8'h00;
-            sps_rom[12] = 8'h00; sps_rom[13] = 8'hA0; sps_rom[14] = 8'h10; sps_rom[15] = 8'h20; sps_rom[16] = 8'h20; sps_rom[17] = 8'h4D;
-            sps_rom[18] = 8'h96; sps_rom[19] = 8'hB9; sps_rom[20] = 8'h24; sps_rom[21] = 8'h6C; sps_rom[22] = 8'h92; sps_rom[23] = 8'hE4;
-            sps_rom[24] = 8'h80;
-        end else if (FRAME_WIDTH == 256 && FRAME_HEIGHT == 256) begin
-            // SPS 256x256 (25 bytes)
-            sps_rom[0]  = 8'h01; sps_rom[1]  = 8'h02; sps_rom[2]  = 8'h20; sps_rom[3]  = 8'h00; sps_rom[4]  = 8'h00; sps_rom[5]  = 8'h00;
-            sps_rom[6]  = 8'h90; sps_rom[7]  = 8'h00; sps_rom[8]  = 8'h00; sps_rom[9]  = 8'h00; sps_rom[10] = 8'h00; sps_rom[11] = 8'h00;
-            sps_rom[12] = 8'h00; sps_rom[13] = 8'hA0; sps_rom[14] = 8'h08; sps_rom[15] = 8'h08; sps_rom[16] = 8'h04; sps_rom[17] = 8'h04;
-            sps_rom[18] = 8'hD9; sps_rom[19] = 8'h6B; sps_rom[20] = 8'h92; sps_rom[21] = 8'h46; sps_rom[22] = 8'hC9; sps_rom[23] = 8'h2E;
-            sps_rom[24] = 8'h48;
-        end else if (FRAME_WIDTH == 1280 && FRAME_HEIGHT == 720) begin
-            // SPS 1280x720 HD (26 bytes) — strong_intra_smoothing_enable_flag = 1
-            sps_rom[0]  = 8'h01; sps_rom[1]  = 8'h02; sps_rom[2]  = 8'h20; sps_rom[3]  = 8'h00; sps_rom[4]  = 8'h00; sps_rom[5]  = 8'h00;
-            sps_rom[6]  = 8'h90; sps_rom[7]  = 8'h00; sps_rom[8]  = 8'h00; sps_rom[9]  = 8'h00; sps_rom[10] = 8'h00; sps_rom[11] = 8'h00;
-            sps_rom[12] = 8'h00; sps_rom[13] = 8'hA0; sps_rom[14] = 8'h02; sps_rom[15] = 8'h80; sps_rom[16] = 8'h80; sps_rom[17] = 8'h2D;
-            sps_rom[18] = 8'h13; sps_rom[19] = 8'h65; sps_rom[20] = 8'hAE; sps_rom[21] = 8'h49; sps_rom[22] = 8'h1B; sps_rom[23] = 8'h24;
-            sps_rom[24] = 8'hB9; sps_rom[25] = 8'h20;
-        end else if (FRAME_WIDTH == 1920 && FRAME_HEIGHT == 1080) begin
-            // SPS 1920x1080 Full HD (26 bytes) — strong_intra_smoothing_enable_flag = 1
-            sps_rom[0]  = 8'h01; sps_rom[1]  = 8'h02; sps_rom[2]  = 8'h20; sps_rom[3]  = 8'h00; sps_rom[4]  = 8'h00; sps_rom[5]  = 8'h00;
-            sps_rom[6]  = 8'h90; sps_rom[7]  = 8'h00; sps_rom[8]  = 8'h00; sps_rom[9]  = 8'h00; sps_rom[10] = 8'h00; sps_rom[11] = 8'h00;
-            sps_rom[12] = 8'h00; sps_rom[13] = 8'hA0; sps_rom[14] = 8'h03; sps_rom[15] = 8'hC0; sps_rom[16] = 8'h80; sps_rom[17] = 8'h10;
-            sps_rom[18] = 8'hE4; sps_rom[19] = 8'hD9; sps_rom[20] = 8'h6B; sps_rom[21] = 8'h92; sps_rom[22] = 8'h46; sps_rom[23] = 8'hC9;
-            sps_rom[24] = 8'h2E; sps_rom[25] = 8'h48;
-        end else if (FRAME_WIDTH == 1920 && FRAME_HEIGHT == 1088) begin
-            // SPS 1920x1088 CTU-Aligned Full HD (26 bytes) — strong_intra_smoothing_enable_flag = 1
-            sps_rom[0]  = 8'h01; sps_rom[1]  = 8'h02; sps_rom[2]  = 8'h20; sps_rom[3]  = 8'h00; sps_rom[4]  = 8'h00; sps_rom[5]  = 8'h00;
-            sps_rom[6]  = 8'h90; sps_rom[7]  = 8'h00; sps_rom[8]  = 8'h00; sps_rom[9]  = 8'h00; sps_rom[10] = 8'h00; sps_rom[11] = 8'h00;
-            sps_rom[12] = 8'h00; sps_rom[13] = 8'hA0; sps_rom[14] = 8'h03; sps_rom[15] = 8'hC0; sps_rom[16] = 8'h80; sps_rom[17] = 8'h11;
-            sps_rom[18] = 8'h04; sps_rom[19] = 8'hD9; sps_rom[20] = 8'h6B; sps_rom[21] = 8'h92; sps_rom[22] = 8'h46; sps_rom[23] = 8'hC9;
-            sps_rom[24] = 8'h2E; sps_rom[25] = 8'h48;
-        end else if (FRAME_WIDTH == 3840 && FRAME_HEIGHT == 2160) begin
-            // SPS 3840x2160 4K UHD (27 bytes) — strong_intra_smoothing_enable_flag = 1
-            sps_rom[0]  = 8'h01; sps_rom[1]  = 8'h02; sps_rom[2]  = 8'h20; sps_rom[3]  = 8'h00; sps_rom[4]  = 8'h00; sps_rom[5]  = 8'h00;
-            sps_rom[6]  = 8'h90; sps_rom[7]  = 8'h00; sps_rom[8]  = 8'h00; sps_rom[9]  = 8'h00; sps_rom[10] = 8'h00; sps_rom[11] = 8'h00;
-            sps_rom[12] = 8'h00; sps_rom[13] = 8'hA0; sps_rom[14] = 8'h01; sps_rom[15] = 8'hE0; sps_rom[16] = 8'h20; sps_rom[17] = 8'h02;
-            sps_rom[18] = 8'h1C; sps_rom[19] = 8'h4D; sps_rom[20] = 8'h96; sps_rom[21] = 8'hB9; sps_rom[22] = 8'h24; sps_rom[23] = 8'h6C;
-            sps_rom[24] = 8'h92; sps_rom[25] = 8'hE4; sps_rom[26] = 8'h80;
-        end else begin
-            // SPS 64x64 (24 bytes)
-            sps_rom[0]  = 8'h01; sps_rom[1]  = 8'h02; sps_rom[2]  = 8'h20; sps_rom[3]  = 8'h00; sps_rom[4]  = 8'h00; sps_rom[5]  = 8'h00;
-            sps_rom[6]  = 8'h90; sps_rom[7]  = 8'h00; sps_rom[8]  = 8'h00; sps_rom[9]  = 8'h00; sps_rom[10] = 8'h00; sps_rom[11] = 8'h00;
-            sps_rom[12] = 8'h00; sps_rom[13] = 8'hA0; sps_rom[14] = 8'h20; sps_rom[15] = 8'h81; sps_rom[16] = 8'h04; sps_rom[17] = 8'hD9;
-            sps_rom[18] = 8'h6B; sps_rom[19] = 8'h92; sps_rom[20] = 8'h46; sps_rom[21] = 8'hC9; sps_rom[22] = 8'h2E; sps_rom[23] = 8'h48;
-        end
-    end
-    
+    wire        eff_dep_slc  = (cfg_dep_slice_en === 1'b1);
+    wire        eff_sdh_en   = (cfg_sdh_en === 1'b1);
+    wire [3:0]  eff_r0_m1    = r0_known  ? cfg_num_ref_l0_m1    : 4'd0;
+    wire [3:0]  eff_r1_m1    = r1_known  ? cfg_num_ref_l1_m1    : 4'd0;
+    wire signed [6:0] eff_init_qp_m26 = iq_known ? cfg_init_qp_m26 : 7'sd0;
+    wire        eff_ts_en    = (cfg_ts_en === 1'b1);
+    wire        eff_cqd_en   = (cfg_cu_qp_delta_en === 1'b1);
+    wire [1:0]  eff_dq_depth = dqd_known ? cfg_diff_cu_qp_depth : 2'd0;
+    wire signed [4:0] eff_cb_off = cbo_known ? cfg_cb_qp_off    : 5'sd0;
+    wire signed [4:0] eff_cr_off = cro_known ? cfg_cr_qp_off    : 5'sd0;
+    wire        eff_wp_en    = (cfg_wp_en === 1'b1);
+    wire        eff_wbp_en   = (cfg_wbp_en === 1'b1);
+    wire        eff_tqb_en   = (cfg_tq_bypass_en === 1'b1);
+    wire        eff_tiles_en = (cfg_tiles_en === 1'b1);
+    wire        eff_wpp_en   = (cfg_wpp_en === 1'b1);
+    wire        eff_db_ctrl  = (cfg_db_ctrl_en === 1'b1);
+
+    wire [1:0]  eff_aud_st   = ast_known  ? aud_slice_type : 2'd2;
+    wire [31:0] eff_hash_y   = shy_known  ? sei_hash_y     : 32'd0;
+    wire [31:0] eff_hash_cb  = shcb_known ? sei_hash_cb    : 32'd0;
+    wire [31:0] eff_hash_cr  = shcr_known ? sei_hash_cr    : 32'd0;
+
+    // Bit-packer interface
+    localparam [1:0] CMD_BITS  = 2'd0;
+    localparam [1:0] CMD_UE    = 2'd1;
+    localparam [1:0] CMD_SE    = 2'd2;
+    localparam [1:0] CMD_ALIGN = 2'd3;
+
+    reg         bp_init;
+    reg         bp_cmd_valid;
+    wire        bp_cmd_ready;
+    reg  [1:0]  bp_cmd_type;
+    reg  [31:0] bp_cmd_val;
+    reg  [5:0]  bp_cmd_nbits;
+    wire        bp_packer_idle;
+
+    rbsp_bit_packer u_psw_bp (
+        .clk           (clk),
+        .rst_n         (rst_n),
+        .init          (bp_init),
+        .cmd_valid     (bp_cmd_valid),
+        .cmd_ready     (bp_cmd_ready),
+        .cmd_type      (bp_cmd_type),
+        .cmd_val       (bp_cmd_val),
+        .cmd_nbits     (bp_cmd_nbits),
+        .cmd_emit_last (1'b0), // nal_writer relies on nal_end from slice_controller
+        .rbsp_valid    (rbsp_valid),
+        .rbsp_ready    (rbsp_ready),
+        .rbsp_byte     (rbsp_byte),
+        .rbsp_last     (rbsp_last),
+        .packer_idle   (bp_packer_idle)
+    );
+
+    // Sequencer FSM
+    localparam [2:0]
+        S_IDLE       = 3'd0,
+        S_VPS        = 3'd1,
+        S_SPS        = 3'd2,
+        S_PPS        = 3'd3,
+        S_AUD        = 3'd4,
+        S_SEI        = 3'd5,
+        S_WAIT_DRAIN = 3'd6;
+
     reg [2:0] state;
-    localparam S_IDLE = 3'd0;
-    localparam S_VPS  = 3'd1;
-    localparam S_SPS  = 3'd2;
-    localparam S_PPS  = 3'd3;
-    
-    reg [6:0] ptr;
-    
+    reg [2:0] active_req; // 0=VPS, 1=SPS, 2=PPS, 3=AUD, 4=SEI
+    reg [5:0] step;
+
+    // Next-step combinational command generator
+    reg        step_last;
+    reg [1:0]  next_cmd_type;
+    reg [31:0] next_cmd_val;
+    reg [5:0]  next_cmd_nbits;
+    reg [5:0]  next_step;
+
+    always @(*) begin
+        step_last      = 1'b0;
+        next_cmd_type  = CMD_BITS;
+        next_cmd_val   = 32'd0;
+        next_cmd_nbits = 6'd1;
+        next_step      = step + 6'd1;
+
+        case (state)
+            S_VPS: begin
+                case (step)
+                    6'd0:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd16; next_cmd_val = 32'h0C01; end // vps_id(4)=0, base_int/avail=3, max_layers_m1(6)=0, max_sub_m1(3)=0, temp_nest(1)=1
+                    6'd1:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd16; next_cmd_val = 32'hFFFF; end // vps_reserved_0xffff_16bits
+                    6'd2:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = 32'h02200000; end // PTL[95:64]: Main10
+                    6'd3:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = 32'h00900000; end // PTL[63:32]
+                    6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = 32'h00000000; end // PTL[31:0]
+                    6'd5:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd1;  next_cmd_val = 32'd1; end // sub_layer_ordering_info_present_flag
+                    6'd6:  begin next_cmd_type = CMD_UE;    next_cmd_val   = 32'd1; end // vps_max_dec_pic_buffering_minus1[0]
+                    6'd7:  begin next_cmd_type = CMD_UE;    next_cmd_val   = 32'd0; end // vps_max_num_reorder_pics[0]
+                    6'd8:  begin next_cmd_type = CMD_UE;    next_cmd_val   = 32'd0; end // vps_max_latency_increase_plus1[0]
+                    6'd9:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd6;  next_cmd_val = 32'd0; end // vps_max_layer_id
+                    6'd10: begin next_cmd_type = CMD_UE;    next_cmd_val   = 32'd0; end // vps_num_layer_sets_minus1
+                    6'd11: begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; end // timing_info=0, vps_extension=0
+                    default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
+                endcase
+            end
+
+            S_SPS: begin
+                case (step)
+                    6'd0:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = 32'h01; end // vps_id(4)=0, max_sub_m1(3)=0, temp_nest(1)=1
+                    6'd1:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = 32'h02200000; end // PTL[95:64]
+                    6'd2:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = 32'h00900000; end // PTL[63:32]
+                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = 32'h00000000; end // PTL[31:0]
+                    6'd4:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // sps_seq_parameter_set_id
+                    6'd5:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // chroma_format_idc = 1 (4:2:0)
+                    6'd6:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {20'd0, eff_w}; end // pic_width_in_luma_samples
+                    6'd7:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {20'd0, eff_h}; end // pic_height_in_luma_samples
+                    6'd8:  begin
+                        next_cmd_type  = CMD_BITS;
+                        next_cmd_nbits = 6'd1;
+                        next_cmd_val   = {31'd0, eff_conf_win}; // conformance_window_flag
+                        next_step      = eff_conf_win ? 6'd9 : 6'd13;
+                    end
+                    6'd9:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // conf_win_left_offset
+                    6'd10: begin next_cmd_type = CMD_UE;   next_cmd_val   = {21'd0, eff_crop_r[11:1]}; end // conf_win_right_offset
+                    6'd11: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // conf_win_top_offset
+                    6'd12: begin next_cmd_type = CMD_UE;   next_cmd_val   = {21'd0, eff_crop_b[11:1]}; end // conf_win_bottom_offset
+                    6'd13: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd2; end // bit_depth_luma_minus8 = 2 (10-bit)
+                    6'd14: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd2; end // bit_depth_chroma_minus8 = 2 (10-bit)
+                    6'd15: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd4; end // log2_max_pic_order_cnt_lsb_minus4 = 4 (8-bit POC)
+                    6'd16: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd1; end // sps_sub_layer_ordering_info_present_flag
+                    6'd17: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // sps_max_dec_pic_buffering_minus1[0]
+                    6'd18: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // sps_max_num_reorder_pics[0]
+                    6'd19: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // sps_max_latency_increase_plus1[0]
+                    6'd20: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_min_luma_coding_block_size_minus3 = 0 (8)
+                    6'd21: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd3; end // log2_diff_max_min_luma_coding_block_size = 3 (64)
+                    6'd22: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_min_luma_transform_block_size_minus2 = 0 (4)
+                    6'd23: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd3; end // log2_diff_max_min_luma_transform_block_size = 3 (32)
+                    6'd24: begin next_cmd_type = CMD_UE;   next_cmd_val   = {29'd0, eff_th_inter}; end // max_transform_hierarchy_depth_inter
+                    6'd25: begin next_cmd_type = CMD_UE;   next_cmd_val   = {29'd0, eff_th_intra}; end // max_transform_hierarchy_depth_intra
+                    6'd26: begin
+                        next_cmd_type  = CMD_BITS;
+                        next_cmd_nbits = 6'd1;
+                        next_cmd_val   = {31'd0, eff_scl_en}; // scaling_list_enabled_flag
+                        next_step      = eff_scl_en ? 6'd27 : 6'd28;
+                    end
+                    6'd27: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // sps_scaling_list_data_present_flag = 0 (default)
+                    6'd28: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd3;  next_cmd_val = {29'd0, eff_amp_en, eff_sao_en, eff_pcm_en}; end // amp, sao, pcm
+                    6'd29: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // num_short_term_ref_pic_sets = 1
+                    6'd30: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // st_rps[0]: num_negative_pics = 1
+                    6'd31: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // st_rps[0]: num_positive_pics = 0
+                    6'd32: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // st_rps[0]: delta_poc_s0_minus1[0] = 0 (-1)
+                    6'd33: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd1; end // st_rps[0]: used_by_curr_pic_s0_flag[0] = 1
+                    6'd34: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd3;  next_cmd_val = {29'd0, eff_ltrp_en, eff_tmvp_en, 1'b1}; end // ltrp, tmvp, strong_intra_smoothing=1
+                    6'd35: begin
+                        next_cmd_type  = CMD_BITS;
+                        next_cmd_nbits = 6'd1;
+                        next_cmd_val   = {31'd0, eff_vui_en}; // vui_parameters_present_flag
+                        next_step      = eff_vui_en ? 6'd36 : 6'd47;
+                    end
+                    // Annex E.1.1 Basic VUI (1:1 SAR, BT.709 video_signal_type, vui_timing_info)
+                    6'd36: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd9;  next_cmd_val = {1'b1, 8'd1}; end // aspect_ratio_info_present=1, aspect_ratio_idc=1 (1:1)
+                    6'd37: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // overscan_info_present_flag = 0
+                    6'd38: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd30; next_cmd_val = {2'd0, 1'b1, 3'd5, 1'b0, 1'b1, 8'd1, 8'd1, 8'd1}; end // video_signal_type(1), fmt(5), full_range(0), colour_desc(1), BT.709(1,1,1)
+                    6'd39: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd5;  next_cmd_val = 32'd0; end // chroma_loc=0, neutral_chroma=0, field_seq=0, frame_field=0, def_disp_win=0
+                    6'd40: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd1; end // vui_timing_info_present_flag = 1
+                    6'd41: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = 32'd1; end // vui_num_units_in_tick = 1
+                    6'd42: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = {24'd0, eff_fps}; end // vui_time_scale = fps
+                    6'd43: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd1; end // vui_poc_proportional_to_timing_flag = 1
+                    6'd44: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // vui_num_ticks_poc_diff_one_minus1 = 0
+                    6'd45: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // vui_hrd_parameters_present_flag = 0
+                    6'd46: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // bitstream_restriction_flag = 0
+                    6'd47: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // sps_extension_present_flag = 0
+                    default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
+                endcase
+            end
+
+            S_PPS: begin
+                case (step)
+                    6'd0:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // pps_pic_parameter_set_id
+                    6'd1:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // pps_seq_parameter_set_id
+                    6'd2:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd7;  next_cmd_val = {25'd0, eff_dep_slc, 1'b0, 3'd0, eff_sdh_en, 1'b0}; end // dep_slice, out_flag=0, extra=0, sdh, cabac_init=0
+                    6'd3:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {28'd0, eff_r0_m1}; end // num_ref_idx_l0_default_active_minus1
+                    6'd4:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {28'd0, eff_r1_m1}; end // num_ref_idx_l1_default_active_minus1
+                    6'd5:  begin next_cmd_type = CMD_SE;   next_cmd_val   = {{25{eff_init_qp_m26[6]}}, eff_init_qp_m26}; end // init_qp_minus26
+                    6'd6:  begin
+                        next_cmd_type  = CMD_BITS;
+                        next_cmd_nbits = 6'd3;
+                        next_cmd_val   = {29'd0, 1'b0, eff_ts_en, eff_cqd_en}; // constrained_intra=0, ts, cu_qp_delta_enabled
+                        next_step      = eff_cqd_en ? 6'd7 : 6'd8;
+                    end
+                    6'd7:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {30'd0, eff_dq_depth}; end // diff_cu_qp_delta_depth
+                    6'd8:  begin next_cmd_type = CMD_SE;   next_cmd_val   = {{27{eff_cb_off[4]}}, eff_cb_off}; end // pps_cb_qp_offset
+                    6'd9:  begin next_cmd_type = CMD_SE;   next_cmd_val   = {{27{eff_cr_off[4]}}, eff_cr_off}; end // pps_cr_qp_offset
+                    6'd10: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd10; next_cmd_val = {22'd0, 1'b0, eff_wp_en, eff_wbp_en, eff_tqb_en, eff_tiles_en, eff_wpp_en, 1'b1, eff_db_ctrl, 1'b0, 1'b0}; end
+                    6'd11: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_parallel_merge_level_minus2
+                    6'd12: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; end // slice_segment_header_ext=0, pps_ext=0
+                    default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
+                endcase
+            end
+
+            S_AUD: begin
+                case (step)
+                    6'd0:  begin
+                        next_cmd_type  = CMD_BITS;
+                        next_cmd_nbits = 6'd3;
+                        // Clause 7.4.3.5: pic_type 0=I, 1=P/I, 2=B/P/I (slice_type: 2=I, 1=P, 0=B)
+                        next_cmd_val   = (eff_aud_st == 2'd2) ? 32'd0 :
+                                         (eff_aud_st == 2'd1) ? 32'd1 : 32'd2;
+                    end
+                    default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
+                endcase
+            end
+
+            S_SEI: begin
+                case (step)
+                    6'd0:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = 32'd132; end // payloadType = decoded_picture_hash (132)
+                    6'd1:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = 32'd13;  end // payloadSize = 1 + 3*4 = 13 bytes
+                    6'd2:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = 32'd2;   end // hash_type = 2 (Checksum)
+                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = eff_hash_y;  end // Y 32-bit checksum
+                    6'd4:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = eff_hash_cb; end // Cb 32-bit checksum
+                    6'd5:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = eff_hash_cr; end // Cr 32-bit checksum
+                    default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
+                endcase
+            end
+
+            default: ;
+        endcase
+    end
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state      <= S_IDLE;
-            ptr        <= 7'd0;
-            vps_done   <= 1'b0;
-            sps_done   <= 1'b0;
-            pps_done   <= 1'b0;
-            rbsp_valid <= 1'b0;
-            rbsp_last  <= 1'b0;
+            state        <= S_IDLE;
+            active_req   <= 3'd0;
+            step         <= 6'd0;
+            bp_init      <= 1'b0;
+            bp_cmd_valid <= 1'b0;
+            bp_cmd_type  <= CMD_BITS;
+            bp_cmd_val   <= 32'd0;
+            bp_cmd_nbits <= 6'd1;
+            vps_done     <= 1'b0;
+            sps_done     <= 1'b0;
+            pps_done     <= 1'b0;
+            aud_done     <= 1'b0;
+            sei_done     <= 1'b0;
         end else begin
-            vps_done   <= 1'b0;
-            sps_done   <= 1'b0;
-            pps_done   <= 1'b0;
-            rbsp_valid <= 1'b0;
-            rbsp_last  <= 1'b0;
-            
+            bp_init      <= 1'b0;
+            vps_done     <= 1'b0;
+            sps_done     <= 1'b0;
+            pps_done     <= 1'b0;
+            aud_done     <= 1'b0;
+            sei_done     <= 1'b0;
+
             case (state)
                 S_IDLE: begin
+                    bp_cmd_valid <= 1'b0;
+                    step         <= 6'd0;
                     if (vps_req) begin
-                        state <= S_VPS;
-                        ptr   <= 7'd0;
+                        active_req <= 3'd0;
+                        bp_init    <= 1'b1;
+                        state      <= S_VPS;
                     end else if (sps_req) begin
-                        state <= S_SPS;
-                        ptr   <= 7'd0;
+                        active_req <= 3'd1;
+                        bp_init    <= 1'b1;
+                        state      <= S_SPS;
                     end else if (pps_req) begin
-                        state <= S_PPS;
-                        ptr   <= 7'd0;
+                        active_req <= 3'd2;
+                        bp_init    <= 1'b1;
+                        state      <= S_PPS;
+                    end else if (aud_req) begin
+                        active_req <= 3'd3;
+                        bp_init    <= 1'b1;
+                        state      <= S_AUD;
+                    end else if (sei_req) begin
+                        active_req <= 3'd4;
+                        bp_init    <= 1'b1;
+                        state      <= S_SEI;
                     end
                 end
-                
-                S_VPS: begin
-                    if (rbsp_valid && rbsp_ready) begin
-                        if (ptr == VPS_LEN - 1) begin
-                            state      <= S_IDLE;
-                            vps_done   <= 1'b1;
-                            rbsp_valid <= 1'b0;
-                        end else begin
-                            ptr        <= ptr + 7'd1;
-                            rbsp_valid <= 1'b1;
+
+                S_VPS, S_SPS, S_PPS, S_AUD, S_SEI: begin
+                    if (!bp_cmd_valid) begin
+                        if (!bp_init && bp_cmd_ready) begin
+                            bp_cmd_valid <= 1'b1;
+                            bp_cmd_type  <= next_cmd_type;
+                            bp_cmd_val   <= next_cmd_val;
+                            bp_cmd_nbits <= next_cmd_nbits;
                         end
-                    end else begin
-                        rbsp_valid <= 1'b1;
-                    end
-                end
-                
-                S_SPS: begin
-                    if (rbsp_valid && rbsp_ready) begin
-                        if (ptr == SPS_LEN - 1) begin
-                            state      <= S_IDLE;
-                            sps_done   <= 1'b1;
-                            rbsp_valid <= 1'b0;
+                    end else if (bp_cmd_ready) begin
+                        bp_cmd_valid <= 1'b0;
+                        if (step_last) begin
+                            state <= S_WAIT_DRAIN;
                         end else begin
-                            ptr        <= ptr + 7'd1;
-                            rbsp_valid <= 1'b1;
+                            step <= next_step;
                         end
-                    end else begin
-                        rbsp_valid <= 1'b1;
                     end
                 end
-                
-                S_PPS: begin
-                    if (rbsp_valid && rbsp_ready) begin
-                        if (ptr == PPS_LEN - 1) begin
-                            state      <= S_IDLE;
-                            pps_done   <= 1'b1;
-                            rbsp_valid <= 1'b0;
-                        end else begin
-                            ptr        <= ptr + 7'd1;
-                            rbsp_valid <= 1'b1;
-                        end
-                    end else begin
-                        rbsp_valid <= 1'b1;
+
+                S_WAIT_DRAIN: begin
+                    bp_cmd_valid <= 1'b0;
+                    if (bp_packer_idle) begin
+                        case (active_req)
+                            3'd0: vps_done <= 1'b1;
+                            3'd1: sps_done <= 1'b1;
+                            3'd2: pps_done <= 1'b1;
+                            3'd3: aud_done <= 1'b1;
+                            default: sei_done <= 1'b1;
+                        endcase
+                        state <= S_IDLE;
                     end
                 end
+
+                default: state <= S_IDLE;
             endcase
         end
-    end
-    
-    always @(*) begin
-        rbsp_byte = 8'd0;
-        if (state == S_VPS) rbsp_byte = vps_rom[ptr];
-        if (state == S_SPS) rbsp_byte = sps_rom[ptr];
-        if (state == S_PPS) rbsp_byte = pps_rom[ptr];
     end
 
 endmodule

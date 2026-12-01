@@ -18,9 +18,16 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import plot_rd_curves
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HM_ENC = os.path.join(WORKSPACE, r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppEncoder.exe")
-HM_DEC = os.path.join(WORKSPACE, r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe")
-HM_CFG = os.path.join(WORKSPACE, r"HM\cfg\encoder_lowdelay_main10.cfg")
+def _resolve_hm_path(rel_path):
+    for root in (WORKSPACE, r"D:\UIT_Doc\hevc_hw_encoder"):
+        cand = os.path.join(root, rel_path)
+        if os.path.exists(cand):
+            return cand
+    return os.path.join(WORKSPACE, rel_path)
+
+HM_ENC = _resolve_hm_path(r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppEncoder.exe")
+HM_DEC = _resolve_hm_path(r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe")
+HM_CFG = _resolve_hm_path(r"HM\cfg\encoder_lowdelay_main10.cfg")
 ORIG_YUV = os.path.join(WORKSPACE, "orig_foreman_128x128_10b.yuv")
 TB_PATH = "tb/tb_full_encoder/tb_b_frame_encoder.v"
 MODELSIM_DIR = r"C:\altera\13.0sp1\modelsim_ase\win32aloem"
@@ -44,6 +51,7 @@ RTL_SOURCES = [
     "rtl/entropy/coeff_buffer.v",
     "rtl/entropy/ctx_model_store.v",
     "rtl/entropy/param_set_writer.v",
+    "rtl/entropy/rbsp_bit_packer.v",
     "rtl/entropy/range_coder.v",
     "rtl/entropy/syntax_coeff.v",
     "rtl/entropy/syntax_cu.v",
@@ -58,6 +66,7 @@ RTL_SOURCES = [
     "rtl/inloop_filters/sao_stats.v",
     "rtl/inloop_filters/sao_top.v",
     "rtl/input_output/nal_writer.v",
+    "rtl/input_output/pic_hash_calc.v",
     "rtl/inter/fme_search.v",
     "rtl/inter/hpel_filter_chroma.v",
     "rtl/inter/hpel_filter_luma.v",
