@@ -81,6 +81,7 @@ module syntax_pred #(
     input  wire signed [MVD_W-1:0] mvd_l0_y,  // motion vector difference Y
 
     // L1 prediction (B-slice only)
+    input  wire                  mvd_l1_zero_flag,
     input  wire [2:0]            ref_idx_l1,
     input  wire                  mvp_flag_l1,
     input  wire signed [MVD_W-1:0] mvd_l1_x,
@@ -185,7 +186,7 @@ module syntax_pred #(
     reg [1:0]  inter_dir_r;
     reg [2:0]  ref_l0_r, ref_l1_r;
     reg        mvp_l0_r, mvp_l1_r;
-    reg        is_b_r;
+    reg        is_b_r, mvd_l1_zero_r;
     reg [1:0]  depth_r;
     reg        pred_intra_r;
     reg        prev_intra_r;
@@ -468,10 +469,11 @@ module syntax_pred #(
                         inter_dir_r <= inter_dir;
                         ref_l0_r    <= ref_idx_l0;
                         ref_l1_r    <= ref_idx_l1;
-                        mvp_l0_r    <= mvp_flag_l0;
-                        mvp_l1_r    <= mvp_flag_l1;
-                        is_b_r      <= slice_is_b;
-                        depth_r     <= cu_depth;
+                        mvp_l0_r      <= mvp_flag_l0;
+                        mvp_l1_r      <= mvp_flag_l1;
+                        is_b_r        <= slice_is_b;
+                        mvd_l1_zero_r <= (mvd_l1_zero_flag === 1'b1);
+                        depth_r       <= cu_depth;
                         // Compute absolute values and signs (pure 2-state arithmetic)
                         abs_mvd_l0_x  <= mvd_l0_x[MVD_W-1] ? -$signed(mvd_l0_x) : mvd_l0_x;
                         abs_mvd_l0_y  <= mvd_l0_y[MVD_W-1] ? -$signed(mvd_l0_y) : mvd_l0_y;
@@ -624,15 +626,17 @@ module syntax_pred #(
             end
 
             S_MVP0: begin
-                if (bin_rdy) state <= (is_b_r && inter_dir_r == 2'd2) ? (MAX_REF > 1 ? S_REF1_BIN0 : S_MVD1_X_GT0) : S_DONE;
+                if (bin_rdy) state <= (is_b_r && inter_dir_r == 2'd2)
+                                      ? (MAX_REF > 1 ? S_REF1_BIN0 : (mvd_l1_zero_r ? S_MVP1 : S_MVD1_X_GT0))
+                                      : S_DONE;
             end
             S_REF1_BIN0: begin
-                if (bin_rdy) state <= (ref_l1_r == 3'd0) ? S_MVD1_X_GT0 : S_REF1_BIN1;
+                if (bin_rdy) state <= (ref_l1_r == 3'd0) ? ((mvd_l1_zero_r && inter_dir_r == 2'd2) ? S_MVP1 : S_MVD1_X_GT0) : S_REF1_BIN1;
             end
 
             S_REF1_BIN1: begin
                 if (bin_rdy) begin
-                    if (ref_l1_r <= 3'd1) state <= S_MVD1_X_GT0;
+                    if (ref_l1_r <= 3'd1) state <= (mvd_l1_zero_r && inter_dir_r == 2'd2) ? S_MVP1 : S_MVD1_X_GT0;
                     else begin
                         ref_ep_cnt    <= 3'd2;
                         ref_ep_refidx <= ref_l1_r;
@@ -643,7 +647,7 @@ module syntax_pred #(
 
             S_REF1_EP: begin
                 if (bin_rdy) begin
-                    if (ref_ep_cnt >= ref_ep_refidx) state <= S_MVD1_X_GT0;
+                    if (ref_ep_cnt >= ref_ep_refidx) state <= (mvd_l1_zero_r && inter_dir_r == 2'd2) ? S_MVP1 : S_MVD1_X_GT0;
                     else ref_ep_cnt <= ref_ep_cnt + 3'd1;
                 end
             end

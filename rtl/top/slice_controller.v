@@ -30,6 +30,9 @@ module slice_controller #(
     input  wire [11:0]  cfg_crop_right_px,
     input  wire [11:0]  cfg_crop_bottom_px,
     input  wire         cfg_mvd_l1_zero,
+    input  wire         cfg_db_ctrl_en,
+    input  wire signed [3:0] cfg_db_beta_offset_div2,
+    input  wire signed [3:0] cfg_db_tc_offset_div2,
     input  wire         pic_hash_valid,
     input  wire [31:0]  pic_hash_y,
     input  wire [31:0]  pic_hash_cb,
@@ -87,6 +90,11 @@ module slice_controller #(
     wire eff_vui_en      = (cfg_vui_enable === 1'b1);
     wire eff_sei_hash_en = (cfg_sei_hash_enable === 1'b1);
     wire eff_mvd_l1_zero = (cfg_mvd_l1_zero === 1'b1);
+    wire eff_db_ctrl_en  = (cfg_db_ctrl_en === 1'b1);
+    wire dbb_known       = (^cfg_db_beta_offset_div2 === 1'b0) || (^cfg_db_beta_offset_div2 === 1'b1);
+    wire dbt_known       = (^cfg_db_tc_offset_div2   === 1'b0) || (^cfg_db_tc_offset_div2   === 1'b1);
+    wire signed [3:0] eff_db_beta = dbb_known ? cfg_db_beta_offset_div2 : 4'sd0;
+    wire signed [3:0] eff_db_tc   = dbt_known ? cfg_db_tc_offset_div2   : 4'sd0;
     wire eff_hash_valid  = (pic_hash_valid === 1'b1);
 
     // Latched frame parameters (captured at frame_start)
@@ -99,6 +107,9 @@ module slice_controller #(
     reg         latched_aud_en;
     reg         latched_sei_hash_en;
     reg         latched_mvd_l1_zero;
+    reg         latched_db_ctrl_en;
+    reg signed [3:0] latched_db_beta;
+    reg signed [3:0] latched_db_tc;
 
     wire is_irap = (latched_nal_type >= 6'd16) && (latched_nal_type <= 6'd23);
     wire is_idr  = (latched_nal_type == 6'd19) || (latched_nal_type == 6'd20);
@@ -173,7 +184,9 @@ module slice_controller #(
         .cfg_tq_bypass_en  (1'b0),
         .cfg_tiles_en      (1'b0),
         .cfg_wpp_en        (1'b0),
-        .cfg_db_ctrl_en    (1'b0),
+        .cfg_db_ctrl_en    (latched_db_ctrl_en),
+        .cfg_db_beta_offset_div2(latched_db_beta),
+        .cfg_db_tc_offset_div2  (latched_db_tc),
         .rbsp_valid        (psw_rbsp_valid),
         .rbsp_ready        (psw_rbsp_ready),
         .rbsp_byte         (psw_rbsp_byte),
@@ -275,8 +288,22 @@ module slice_controller #(
             4'd8: begin // slice_qp_delta (full QP 0..51)
                 hdr_next_type = CMD_SE;
                 hdr_next_val  = {{25{slice_qp_delta[6]}}, slice_qp_delta};
+                hdr_next_step = latched_db_ctrl_en ? 4'd9 : 4'd12;
             end
-            4'd9: begin // slice_loop_filter_across_slices_enabled_flag = 0
+            4'd9: begin // deblocking_filter_override_flag=1, slice_deblocking_filter_disabled_flag=0
+                hdr_next_type  = CMD_BITS;
+                hdr_next_nbits = 6'd2;
+                hdr_next_val   = 32'b10;
+            end
+            4'd10: begin // slice_beta_offset_div2
+                hdr_next_type = CMD_SE;
+                hdr_next_val  = {{28{latched_db_beta[3]}}, latched_db_beta};
+            end
+            4'd11: begin // slice_tc_offset_div2
+                hdr_next_type = CMD_SE;
+                hdr_next_val  = {{28{latched_db_tc[3]}}, latched_db_tc};
+            end
+            4'd12: begin // slice_loop_filter_across_slices_enabled_flag = 0
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = 6'd1;
                 hdr_next_val   = 32'd0;
@@ -368,6 +395,9 @@ module slice_controller #(
             latched_aud_en      <= 1'b0;
             latched_sei_hash_en <= 1'b0;
             latched_mvd_l1_zero <= 1'b0;
+            latched_db_ctrl_en  <= 1'b0;
+            latched_db_beta     <= 4'sd0;
+            latched_db_tc       <= 4'sd0;
             hdr_bp_init         <= 1'b0;
             hdr_bp_cmd_valid    <= 1'b0;
             hdr_bp_cmd_type     <= CMD_BITS;
@@ -403,6 +433,9 @@ module slice_controller #(
                         latched_aud_en      <= eff_aud_en;
                         latched_sei_hash_en <= eff_sei_hash_en;
                         latched_mvd_l1_zero <= eff_mvd_l1_zero;
+                        latched_db_ctrl_en  <= eff_db_ctrl_en;
+                        latched_db_beta     <= eff_db_beta;
+                        latched_db_tc       <= eff_db_tc;
                     end
                 end
 

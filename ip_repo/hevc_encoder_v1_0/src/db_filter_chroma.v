@@ -50,6 +50,7 @@ module db_filter_chroma (
     input  wire [1:0]   bs,             // from boundary_strength
     input  wire [5:0]   edge_qp,        // luma QP from boundary_strength
     input  wire [1:0]   comp,           // 1=Cb, 2=Cr (for QP offset selection)
+    input  wire signed [3:0] tc_offset_div2, // X/Z-safe slice/PPS tc_offset_div2
 
     // 4 chroma samples (10-bit)
     input  wire [`PIXEL_WIDTH-1:0] p0, p1,
@@ -173,9 +174,12 @@ module db_filter_chroma (
 
     // Chroma QP: apply chroma QP table to luma edge_qp
     wire [5:0] qpc    = chroma_qp_table(edge_qp);
-    // Tc index: QpC + 2*(BS-1). Chroma only filters at BS=2 → +2
-    wire [6:0] raw_tc_idx = {1'b0, qpc} + 7'd2;
-    wire [6:0] tc_idx     = (raw_tc_idx > 7'd53) ? 7'd53 : raw_tc_idx;
+    // Tc index: Clip3(0, 53, QpC + 2*(BS-1) + 2*tc_offset_div2). Chroma only filters at BS=2
+    wire              tc_off_known = (^tc_offset_div2 === 1'b0) || (^tc_offset_div2 === 1'b1);
+    wire signed [3:0] eff_tc_off   = tc_off_known ? tc_offset_div2 : 4'sd0;
+    wire signed [7:0] raw_tc_idx   = $signed({2'b00, qpc}) + 8'sd2 + ($signed({{4{eff_tc_off[3]}}, eff_tc_off}) <<< 1);
+    wire [6:0]        tc_idx       = (raw_tc_idx < 8'sd0)  ? 7'd0 :
+                                     (raw_tc_idx > 8'sd53) ? 7'd53 : raw_tc_idx[6:0];
     wire [9:0] tc_val = {3'b0, tc_table(tc_idx)} << (`BIT_DEPTH - 8);
 
     always @(posedge clk) begin

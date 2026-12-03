@@ -40,7 +40,23 @@ module tb_mvp_predictor;
         .RIF_W(RIF_W),
         .N_MERGE(N_MERGE),
         .N_NBR(N_NBR)
-    ) dut (.*);
+    ) dut (
+        .clk             (clk),
+        .rst_n           (rst_n),
+        .valid_in        (valid_in),
+        .target_ref_idx  (target_ref_idx),
+        .nbr_inter       (nbr_inter),
+        .nbr_mv_x_flat   (nbr_mv_x_flat),
+        .nbr_mv_y_flat   (nbr_mv_y_flat),
+        .nbr_ref_flat    (nbr_ref_flat),
+        .valid_out       (valid_out),
+        .amvp_mv_x_flat  (amvp_mv_x_flat),
+        .amvp_mv_y_flat  (amvp_mv_y_flat),
+        .merge_valid     (merge_valid),
+        .merge_mv_x_flat (merge_mv_x_flat),
+        .merge_mv_y_flat (merge_mv_y_flat),
+        .merge_ref_flat  (merge_ref_flat)
+    );
 
     // Clock Generation
     initial begin

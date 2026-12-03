@@ -51,9 +51,13 @@ module decoder_inloop_filters #(
     input  wire [5:0]   map_update_qp,
     input  wire [15:0]  map_update_mvx,
     input  wire [15:0]  map_update_mvy,
+    input  wire [15:0]  map_update_mvx_l1,
+    input  wire [15:0]  map_update_mvy_l1,
     input  wire [2:0]   map_update_ref_l0,
     input  wire [2:0]   map_update_ref_l1,
     input  wire         map_update_bi_pred,
+    input  wire signed [3:0] beta_offset_div2,
+    input  wire signed [3:0] tc_offset_div2,
 
     // Output to DPB (Frame Store)
     output wire         out_valid,
@@ -450,8 +454,8 @@ module decoder_inloop_filters #(
                                     cu_map_ref_l0_0[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l0;
                                     cu_map_ref_l1_0[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l1;
                                     cu_map_bi_pred_0[(map_i*16)+map_j] <= map_update_bi_pred;
-                                    cu_map_mvx_l1_0[((map_i*16)+map_j)*16 +: 16] <= 16'd0;
-                                    cu_map_mvy_l1_0[((map_i*16)+map_j)*16 +: 16] <= 16'd0;
+                                    cu_map_mvx_l1_0[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvx_l1 === 1'bx) ? 16'd0 : map_update_mvx_l1);
+                                    cu_map_mvy_l1_0[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvy_l1 === 1'bx) ? 16'd0 : map_update_mvy_l1);
 
                                     if (map_j[3:0] == map_cx || (map_blk_mask == 4'b0000 && map_j[3:0] == 4'd8))
                                         cu_map_edge_ver_0[(map_i*16)+map_j] <= 1'b1;
@@ -475,8 +479,8 @@ module decoder_inloop_filters #(
                                     cu_map_ref_l0_1[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l0;
                                     cu_map_ref_l1_1[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l1;
                                     cu_map_bi_pred_1[(map_i*16)+map_j] <= map_update_bi_pred;
-                                    cu_map_mvx_l1_1[((map_i*16)+map_j)*16 +: 16] <= 16'd0;
-                                    cu_map_mvy_l1_1[((map_i*16)+map_j)*16 +: 16] <= 16'd0;
+                                    cu_map_mvx_l1_1[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvx_l1 === 1'bx) ? 16'd0 : map_update_mvx_l1);
+                                    cu_map_mvy_l1_1[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvy_l1 === 1'bx) ? 16'd0 : map_update_mvy_l1);
 
                                     if (map_j[3:0] == map_cx || (map_blk_mask == 4'b0000 && map_j[3:0] == 4'd8))
                                         cu_map_edge_ver_1[(map_i*16)+map_j] <= 1'b1;
@@ -619,6 +623,8 @@ module decoder_inloop_filters #(
         .nbr_row_mvx_l1     (db_pix_rd_corner ? {corner_mvx_l1, 240'd0}    : top_map_mvx_l1[cur_ctu_x]),
         .nbr_row_mvy_l1     (db_pix_rd_corner ? {corner_mvy_l1, 240'd0}    : top_map_mvy_l1[cur_ctu_x]),
         .nbr_row_qp         (db_pix_rd_corner ? {corner_qp, 90'd0}         : top_map_qp[cur_ctu_x]),
+        .beta_offset_div2   (beta_offset_div2),
+        .tc_offset_div2     (tc_offset_div2),
         .pix_rd_neighbor    (db_pix_rd_neighbor),
         .pix_rd_is_vert     (db_pix_rd_is_vert),
         .pix_rd_corner      (db_pix_rd_corner),

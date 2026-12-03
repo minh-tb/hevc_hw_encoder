@@ -78,6 +78,7 @@ module cabac_enc_top #(
     input  wire        pred_req,
     output wire        pred_done,
     input  wire        slice_is_b,
+    input  wire        mvd_l1_zero_flag,
     input  wire [1:0]  inter_dir,
     input  wire [2:0]  ref_idx_l0,
     input  wire        mvp_flag_l0,
@@ -265,13 +266,14 @@ module cabac_enc_top #(
     wire [CTX_ID_W-1:0] sp_ctx_id;
 
     // Standard HEVC MPM Derivation (Clause 8.4.2 / HM getIntraDirPredictor)
+    wire [4:0] mpm_ang_off = cu_left_intra_mode[4:0] - 5'd2;
     reg [5:0] cand0, cand1, cand2;
     always @(*) begin
         if (cu_left_intra_mode == cu_above_intra_mode) begin
             if (cu_left_intra_mode > 6'd1) begin
                 cand0 = cu_left_intra_mode;
-                cand1 = 6'd2 + ((cu_left_intra_mode - 6'd2 + 6'd31) % 6'd32);
-                cand2 = 6'd2 + ((cu_left_intra_mode - 6'd2 + 6'd1) % 6'd32);
+                cand1 = 6'd2 + {1'b0, (mpm_ang_off + 5'd31)};
+                cand2 = 6'd2 + {1'b0, (mpm_ang_off + 5'd1)};
             end else begin
                 cand0 = 6'd0;  // Planar
                 cand1 = 6'd1;  // DC
@@ -306,10 +308,11 @@ module cabac_enc_top #(
         if (s1 > s2) begin swap_tmp = s1; s1 = s2; s2 = swap_tmp; end
     end
 
-    wire [4:0] intra_rem_mode = (cu_intra_mode > s2) ? (cu_intra_mode[4:0] - 5'd3) :
-                                (cu_intra_mode > s1) ? (cu_intra_mode[4:0] - 5'd2) :
-                                (cu_intra_mode > s0) ? (cu_intra_mode[4:0] - 5'd1) :
-                                                       cu_intra_mode[4:0];
+    wire [5:0] intra_rem_mode_raw = (cu_intra_mode > s2) ? (cu_intra_mode - 6'd3) :
+                                    (cu_intra_mode > s1) ? (cu_intra_mode - 6'd2) :
+                                    (cu_intra_mode > s0) ? (cu_intra_mode - 6'd1) :
+                                                           cu_intra_mode;
+    wire [4:0] intra_rem_mode     = intra_rem_mode_raw[4:0];
 
     // synthesis translate_off
 `ifndef QUIET_SIM
@@ -328,6 +331,7 @@ module cabac_enc_top #(
         .pred_valid       (pred_req),
         .pred_done        (pred_done),
         .slice_is_b       (slice_is_b),
+        .mvd_l1_zero_flag (mvd_l1_zero_flag),
         .cu_depth         (cu_depth),
         .inter_dir        (inter_dir),
         

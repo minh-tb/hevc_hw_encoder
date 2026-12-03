@@ -104,6 +104,8 @@ module deblock_top (
     input  wire [255:0]   nbr_row_mvx_l1,
     input  wire [255:0]   nbr_row_mvy_l1,
     input  wire [95:0]    nbr_row_qp,
+    input  wire signed [3:0] beta_offset_div2,
+    input  wire signed [3:0] tc_offset_div2,
 
     // Neighbor access indicators
     output wire           pix_rd_neighbor,   // 1=read from neighbor buffer (col_buf or line_buf)
@@ -142,7 +144,8 @@ module deblock_top (
         S_PIX_WRITE   = 4'd5,   // write filtered samples back
         S_NEXT_EDGE   = 4'd6,   // advance to next edge
         S_NEXT_PASS   = 4'd7,   // advance to next pass
-        S_DONE        = 4'd8;
+        S_DONE        = 4'd8,
+        S_BS_EVAL     = 4'd10;  // registered BS evaluation after 256:1 cu_map_* mux
 
     reg [3:0]    state;
     reg [2:0]    pass;            // current processing pass (0..5)
@@ -326,12 +329,24 @@ module deblock_top (
     wire signed [15:0] q_mvy_l1_sel = is_corner_stage ? nbr_col_mvy_l1[q_row*16 +: 16] : cu_map_mvy_l1[((q_row*16)+q_col)*16 +: 16];
 
     //-------------------------------------------------------------------------
-    // boundary_strength instance
+    // boundary_strength instance (1-cycle pipelined inputs for 180 MHz timing)
     //-------------------------------------------------------------------------
     reg          bs_in_valid, bs_out_ready;
     wire         bs_in_ready, bs_out_valid;
     wire [1:0]   bs_result, bs_comb;
     wire [5:0]   bs_edge_qp, qp_avg_comb;
+
+    reg               p_is_intra_r, p_cbf_l_r, p_cbf_c_r, p_bi_pred_r;
+    reg [5:0]         p_qp_r;
+    reg [2:0]         p_ref_l0_r, p_ref_l1_r;
+    reg signed [15:0] p_mvx_l0_r, p_mvy_l0_r, p_mvx_l1_r, p_mvy_l1_r;
+
+    reg               q_is_intra_r, q_cbf_l_r, q_cbf_c_r, q_bi_pred_r;
+    reg [5:0]         q_qp_r;
+    reg [2:0]         q_ref_l0_r, q_ref_l1_r;
+    reg signed [15:0] q_mvx_l0_r, q_mvy_l0_r, q_mvx_l1_r, q_mvy_l1_r;
+
+    reg               is_boundary_edge_r, is_ctu_boundary_r;
 
     boundary_strength u_bs (
         .clk             (clk),
@@ -339,31 +354,31 @@ module deblock_top (
         .in_valid        (bs_in_valid),
         .in_ready        (bs_in_ready),
         .is_vertical     (is_vert),
-        .is_ctu_boundary (is_ctu_boundary),
+        .is_ctu_boundary (is_ctu_boundary_r),
         
-        .p_is_intra      (p_is_intra_sel),
-        .p_qp            (p_qp_sel),
-        .p_cbf_luma      (p_cbf_l_sel),
-        .p_cbf_chroma    (p_cbf_c_sel),
-        .p_ref_idx_l0    (p_ref_l0_sel),
-        .p_ref_idx_l1    (p_ref_l1_sel),
-        .p_bi_pred       (p_bi_pred_sel),
-        .p_mvx_l0        (p_mvx_l0_sel),
-        .p_mvy_l0        (p_mvy_l0_sel),
-        .p_mvx_l1        (p_mvx_l1_sel),
-        .p_mvy_l1        (p_mvy_l1_sel),
+        .p_is_intra      (p_is_intra_r),
+        .p_qp            (p_qp_r),
+        .p_cbf_luma      (p_cbf_l_r),
+        .p_cbf_chroma    (p_cbf_c_r),
+        .p_ref_idx_l0    (p_ref_l0_r),
+        .p_ref_idx_l1    (p_ref_l1_r),
+        .p_bi_pred       (p_bi_pred_r),
+        .p_mvx_l0        (p_mvx_l0_r),
+        .p_mvy_l0        (p_mvy_l0_r),
+        .p_mvx_l1        (p_mvx_l1_r),
+        .p_mvy_l1        (p_mvy_l1_r),
         
-        .q_is_intra      (q_is_intra_sel),
-        .q_qp            (q_qp_sel),
-        .q_cbf_luma      (q_cbf_l_sel),
-        .q_cbf_chroma    (q_cbf_c_sel),
-        .q_ref_idx_l0    (q_ref_l0_sel),
-        .q_ref_idx_l1    (q_ref_l1_sel),
-        .q_bi_pred       (q_bi_pred_sel),
-        .q_mvx_l0        (q_mvx_l0_sel),
-        .q_mvy_l0        (q_mvy_l0_sel),
-        .q_mvx_l1        (q_mvx_l1_sel),
-        .q_mvy_l1        (q_mvy_l1_sel),
+        .q_is_intra      (q_is_intra_r),
+        .q_qp            (q_qp_r),
+        .q_cbf_luma      (q_cbf_l_r),
+        .q_cbf_chroma    (q_cbf_c_r),
+        .q_ref_idx_l0    (q_ref_l0_r),
+        .q_ref_idx_l1    (q_ref_l1_r),
+        .q_bi_pred       (q_bi_pred_r),
+        .q_mvx_l0        (q_mvx_l0_r),
+        .q_mvy_l0        (q_mvy_l0_r),
+        .q_mvx_l1        (q_mvx_l1_r),
+        .q_mvy_l1        (q_mvy_l1_r),
         
         .edge_qp         (bs_edge_qp),
         .out_valid       (bs_out_valid),
@@ -395,6 +410,7 @@ module deblock_top (
         .clk(clk), .rst_n(rst_n),
         .in_valid(luma_in_valid), .in_ready(luma_in_ready),
         .bs(latched_bs), .edge_qp(latched_edge_qp),
+        .beta_offset_div2(beta_offset_div2), .tc_offset_div2(tc_offset_div2),
         .p0(px_p[0]), .p1(px_p[1]), .p2(px_p[2]), .p3(px_p[3]),
         .q0(px_q[0]), .q1(px_q[1]), .q2(px_q[2]), .q3(px_q[3]),
         .out_valid(luma_out_valid), .out_ready(luma_out_ready),
@@ -412,6 +428,7 @@ module deblock_top (
         .in_valid(chr_in_valid), .in_ready(chr_in_ready),
         .bs(latched_bs), .edge_qp(latched_edge_qp),
         .comp(cur_comp),
+        .tc_offset_div2(tc_offset_div2),
         .p0(px_p[0]), .p1(px_p[1]), .q0(px_q[0]), .q1(px_q[1]),
         .out_valid(chr_out_valid), .out_ready(chr_out_ready),
         .p0_f(chr_p0f), .q0_f(chr_q0f), .p1_pass(chr_p1p), .q1_pass(chr_q1p),
@@ -446,6 +463,13 @@ module deblock_top (
             chr_in_valid <= 1'b0;
             chr_out_ready<= 1'b0;
             pix_rd_valid <= 1'b0;
+            p_is_intra_r <= 1'b0; p_cbf_l_r <= 1'b0; p_cbf_c_r <= 1'b0; p_bi_pred_r <= 1'b0;
+            p_qp_r <= 6'd0; p_ref_l0_r <= 3'd0; p_ref_l1_r <= 3'd0;
+            p_mvx_l0_r <= 16'sd0; p_mvy_l0_r <= 16'sd0; p_mvx_l1_r <= 16'sd0; p_mvy_l1_r <= 16'sd0;
+            q_is_intra_r <= 1'b0; q_cbf_l_r <= 1'b0; q_cbf_c_r <= 1'b0; q_bi_pred_r <= 1'b0;
+            q_qp_r <= 6'd0; q_ref_l0_r <= 3'd0; q_ref_l1_r <= 3'd0;
+            q_mvx_l0_r <= 16'sd0; q_mvy_l0_r <= 16'sd0; q_mvx_l1_r <= 16'sd0; q_mvy_l1_r <= 16'sd0;
+            is_boundary_edge_r <= 1'b0; is_ctu_boundary_r <= 1'b0;
         end else begin
             ctu_done       <= 1'b0;
             bs_in_valid    <= 1'b0;
@@ -472,10 +496,39 @@ module deblock_top (
                     end
                 end
                 S_BS_REQ: begin
+                    bs_in_valid        <= 1'b0;
+                    bs_out_ready       <= 1'b1;
+                    p_is_intra_r       <= p_is_intra_sel;
+                    p_cbf_l_r          <= p_cbf_l_sel;
+                    p_cbf_c_r          <= p_cbf_c_sel;
+                    p_bi_pred_r        <= p_bi_pred_sel;
+                    p_qp_r             <= p_qp_sel;
+                    p_ref_l0_r         <= p_ref_l0_sel;
+                    p_ref_l1_r         <= p_ref_l1_sel;
+                    p_mvx_l0_r         <= p_mvx_l0_sel;
+                    p_mvy_l0_r         <= p_mvy_l0_sel;
+                    p_mvx_l1_r         <= p_mvx_l1_sel;
+                    p_mvy_l1_r         <= p_mvy_l1_sel;
+                    q_is_intra_r       <= q_is_intra_sel;
+                    q_cbf_l_r          <= q_cbf_l_sel;
+                    q_cbf_c_r          <= q_cbf_c_sel;
+                    q_bi_pred_r        <= q_bi_pred_sel;
+                    q_qp_r             <= q_qp_sel;
+                    q_ref_l0_r         <= q_ref_l0_sel;
+                    q_ref_l1_r         <= q_ref_l1_sel;
+                    q_mvx_l0_r         <= q_mvx_l0_sel;
+                    q_mvy_l0_r         <= q_mvy_l0_sel;
+                    q_mvx_l1_r         <= q_mvx_l1_sel;
+                    q_mvy_l1_r         <= q_mvy_l1_sel;
+                    is_boundary_edge_r <= is_boundary_edge;
+                    is_ctu_boundary_r  <= is_ctu_boundary;
+                    state              <= S_BS_EVAL;
+                end
+                S_BS_EVAL: begin
                     bs_in_valid  <= 1'b0;
                     bs_out_ready <= 1'b1;
-                    if (!is_boundary_edge || bs_comb == 2'd0 || (is_chroma && bs_comb != 2'd2)) begin
-                        // Pillar 4: 1-cycle Bs==0 (and Chroma Bs!=2) fast-skip; keep state==S_BS_REQ per edge
+                    if (!is_boundary_edge_r || bs_comb == 2'd0 || (is_chroma && bs_comb != 2'd2)) begin
+                        // Pillar 4: 1-cycle Bs==0 (and Chroma Bs!=2) fast-skip; transition via S_BS_REQ->S_BS_EVAL
                         sample_grp <= 3'd0;
                         if (!is_vert && is_corner_stage) begin
                             is_corner_stage <= 1'b0;

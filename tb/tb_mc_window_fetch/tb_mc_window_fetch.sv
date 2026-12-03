@@ -32,14 +32,12 @@ module tb_mc_window_fetch;
 
     wire [13:0]           rd_addr_a;
     wire [13:0]           rd_addr_b;
-    reg  [PW-1:0]         rd_data_l0_a;
-    reg  [PW-1:0]         rd_data_l0_b;
-    reg  [PW-1:0]         rd_data_l1_a;
-    reg  [PW-1:0]         rd_data_l1_b;
+    reg  [PW-1:0]         rd_data_a;
+    reg  [PW-1:0]         rd_data_b;
+    reg                   sel_l1;
 
     wire                  win_valid;
-    wire [PW*64-1:0]      win_l0_flat;
-    wire [PW*64-1:0]      win_l1_flat;
+    wire [PW*64-1:0]      win_flat;
     wire [5:0]            win_x;
     wire [5:0]            win_y;
     wire                  win_last;
@@ -65,13 +63,10 @@ module tb_mc_window_fetch;
         .rd_hold      (rd_hold),
         .rd_addr_a    (rd_addr_a),
         .rd_addr_b    (rd_addr_b),
-        .rd_data_l0_a (rd_data_l0_a),
-        .rd_data_l0_b (rd_data_l0_b),
-        .rd_data_l1_a (rd_data_l1_a),
-        .rd_data_l1_b (rd_data_l1_b),
+        .rd_data_a    (rd_data_a),
+        .rd_data_b    (rd_data_b),
         .win_valid    (win_valid),
-        .win_l0_flat  (win_l0_flat),
-        .win_l1_flat  (win_l1_flat),
+        .win_flat     (win_flat),
         .win_x        (win_x),
         .win_y        (win_y),
         .win_last     (win_last),
@@ -84,15 +79,11 @@ module tb_mc_window_fetch;
     // 1-cycle synchronous True Dual-Port BRAM read model (Port A corrupts to X when rd_hold=1)
     always @(posedge clk) begin
         if (rd_hold === 1'b1) begin
-            rd_data_l0_a <= {PW{1'bx}};
-            rd_data_l1_a <= {PW{1'bx}};
-            rd_data_l0_b <= dpb_l0[rd_addr_b];
-            rd_data_l1_b <= dpb_l1[rd_addr_b];
+            rd_data_a <= {PW{1'bx}};
+            rd_data_b <= sel_l1 ? dpb_l1[rd_addr_b] : dpb_l0[rd_addr_b];
         end else begin
-            rd_data_l0_a <= dpb_l0[rd_addr_a];
-            rd_data_l0_b <= dpb_l0[rd_addr_b];
-            rd_data_l1_a <= dpb_l1[rd_addr_a];
-            rd_data_l1_b <= dpb_l1[rd_addr_b];
+            rd_data_a <= sel_l1 ? dpb_l1[rd_addr_a] : dpb_l0[rd_addr_a];
+            rd_data_b <= sel_l1 ? dpb_l1[rd_addr_b] : dpb_l0[rd_addr_b];
         end
     end
 
@@ -210,27 +201,21 @@ module tb_mc_window_fetch;
                         end
                     end
 
-                    // Verify golden window
-                    exp_win_l0 = get_golden_win(1'b1, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
-                    exp_win_l1 = get_golden_win(1'b0, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
+                    // Verify golden window (selected L0 or L1 bank)
+                    exp_win_l0 = get_golden_win(!sel_l1, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
 
-                    if (win_l0_flat !== exp_win_l0) begin
-                        $display("[ERROR] L0 Window mismatch at (%0d,%0d) comp=%0d base=(%0d,%0d)",
-                                 exp_x, exp_y, test_comp, test_base_x, test_base_y);
+                    if (win_flat !== exp_win_l0) begin
+                        $display("[ERROR] Window mismatch at (%0d,%0d) sel_l1=%0b comp=%0d base=(%0d,%0d)",
+                                 exp_x, exp_y, sel_l1, test_comp, test_base_x, test_base_y);
                         if (error_count < 2) begin
                             for (integer dy = 0; dy < (test_comp == 0 ? 8 : 4); dy = dy + 1) begin
                                 for (integer dx = 0; dx < (test_comp == 0 ? 8 : 4); dx = dx + 1) begin
                                     $display("  [%0d][%0d] got=%0d exp=%0d", dy, dx,
-                                             win_l0_flat[PW*(dy*(test_comp == 0 ? 8 : 4) + dx) +: PW],
+                                             win_flat[PW*(dy*(test_comp == 0 ? 8 : 4) + dx) +: PW],
                                              exp_win_l0[PW*(dy*(test_comp == 0 ? 8 : 4) + dx) +: PW]);
                                 end
                             end
                         end
-                        error_count = error_count + 1;
-                    end
-                    if (win_l1_flat !== exp_win_l1) begin
-                        $display("[ERROR] L1 Window mismatch at (%0d,%0d) comp=%0d base=(%0d,%0d)",
-                                 exp_x, exp_y, test_comp, test_base_x, test_base_y);
                         error_count = error_count + 1;
                     end
 
@@ -294,8 +279,7 @@ module tb_mc_window_fetch;
                         error_count = error_count + 1;
                     end
 
-                    exp_win_l0 = get_golden_win(1'b1, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
-                    exp_win_l1 = get_golden_win(1'b0, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
+                    exp_win_l0 = get_golden_win(!sel_l1, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
 
                     if (test_comp == 2'd0) begin
                         for (dy = 0; dy < 8; dy = dy + 1) begin
@@ -305,16 +289,10 @@ module tb_mc_window_fetch;
                                     (fx_z && !fy_z && (dx != 3))) begin
                                     // Unused taps in 0D/1D mode
                                 end else begin
-                                    if (win_l0_flat[PW*(dy*8+dx) +: PW] !== exp_win_l0[PW*(dy*8+dx) +: PW]) begin
-                                        $display("[ERROR] L0 Luma tap mismatch at (%0d,%0d)[%0d][%0d] fx=%0d fy=%0d got=%0d exp=%0d",
+                                    if (win_flat[PW*(dy*8+dx) +: PW] !== exp_win_l0[PW*(dy*8+dx) +: PW]) begin
+                                        $display("[ERROR] Luma tap mismatch at (%0d,%0d)[%0d][%0d] fx=%0d fy=%0d got=%0d exp=%0d",
                                                  exp_x, exp_y, dy, dx, test_fx, test_fy,
-                                                 win_l0_flat[PW*(dy*8+dx) +: PW], exp_win_l0[PW*(dy*8+dx) +: PW]);
-                                        error_count = error_count + 1;
-                                    end
-                                    if (win_l1_flat[PW*(dy*8+dx) +: PW] !== exp_win_l1[PW*(dy*8+dx) +: PW]) begin
-                                        $display("[ERROR] L1 Luma tap mismatch at (%0d,%0d)[%0d][%0d] fx=%0d fy=%0d got=%0d exp=%0d",
-                                                 exp_x, exp_y, dy, dx, test_fx, test_fy,
-                                                 win_l1_flat[PW*(dy*8+dx) +: PW], exp_win_l1[PW*(dy*8+dx) +: PW]);
+                                                 win_flat[PW*(dy*8+dx) +: PW], exp_win_l0[PW*(dy*8+dx) +: PW]);
                                         error_count = error_count + 1;
                                     end
                                 end
@@ -328,16 +306,10 @@ module tb_mc_window_fetch;
                                     (fx_z && !fy_z && (dx != 1))) begin
                                     // Unused taps in 0D/1D mode
                                 end else begin
-                                    if (win_l0_flat[PW*(dy*4+dx) +: PW] !== exp_win_l0[PW*(dy*4+dx) +: PW]) begin
-                                        $display("[ERROR] L0 Chroma tap mismatch at (%0d,%0d)[%0d][%0d] fx=%0d fy=%0d got=%0d exp=%0d",
+                                    if (win_flat[PW*(dy*4+dx) +: PW] !== exp_win_l0[PW*(dy*4+dx) +: PW]) begin
+                                        $display("[ERROR] Chroma tap mismatch at (%0d,%0d)[%0d][%0d] fx=%0d fy=%0d got=%0d exp=%0d",
                                                  exp_x, exp_y, dy, dx, test_fx, test_fy,
-                                                 win_l0_flat[PW*(dy*4+dx) +: PW], exp_win_l0[PW*(dy*4+dx) +: PW]);
-                                        error_count = error_count + 1;
-                                    end
-                                    if (win_l1_flat[PW*(dy*4+dx) +: PW] !== exp_win_l1[PW*(dy*4+dx) +: PW]) begin
-                                        $display("[ERROR] L1 Chroma tap mismatch at (%0d,%0d)[%0d][%0d] fx=%0d fy=%0d got=%0d exp=%0d",
-                                                 exp_x, exp_y, dy, dx, test_fx, test_fy,
-                                                 win_l1_flat[PW*(dy*4+dx) +: PW], exp_win_l1[PW*(dy*4+dx) +: PW]);
+                                                 win_flat[PW*(dy*4+dx) +: PW], exp_win_l0[PW*(dy*4+dx) +: PW]);
                                         error_count = error_count + 1;
                                     end
                                 end
@@ -427,8 +399,7 @@ module tb_mc_window_fetch;
                         error_count = error_count + 1;
                     end
 
-                    exp_win_l0 = get_golden_win(1'b1, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
-                    exp_win_l1 = get_golden_win(1'b0, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
+                    exp_win_l0 = get_golden_win(!sel_l1, test_comp, test_base_x, test_base_y, exp_x[5:0], exp_y[5:0]);
 
                     if (test_comp == 2'd0) begin
                         for (dy = 0; dy < 8; dy = dy + 1) begin
@@ -437,16 +408,10 @@ module tb_mc_window_fetch;
                                     (!fx_z && fy_z && (dy != 3)) ||
                                     (fx_z && !fy_z && (dx != 3))) begin
                                 end else begin
-                                    if (win_l0_flat[PW*(dy*8+dx) +: PW] !== exp_win_l0[PW*(dy*8+dx) +: PW]) begin
-                                        $display("[ERROR] [STALL] L0 Luma mismatch at (%0d,%0d)[%0d][%0d] got=%0d exp=%0d",
+                                    if (win_flat[PW*(dy*8+dx) +: PW] !== exp_win_l0[PW*(dy*8+dx) +: PW]) begin
+                                        $display("[ERROR] [STALL] Luma mismatch at (%0d,%0d)[%0d][%0d] got=%0d exp=%0d",
                                                  exp_x, exp_y, dy, dx,
-                                                 win_l0_flat[PW*(dy*8+dx) +: PW], exp_win_l0[PW*(dy*8+dx) +: PW]);
-                                        error_count = error_count + 1;
-                                    end
-                                    if (win_l1_flat[PW*(dy*8+dx) +: PW] !== exp_win_l1[PW*(dy*8+dx) +: PW]) begin
-                                        $display("[ERROR] [STALL] L1 Luma mismatch at (%0d,%0d)[%0d][%0d] got=%0d exp=%0d",
-                                                 exp_x, exp_y, dy, dx,
-                                                 win_l1_flat[PW*(dy*8+dx) +: PW], exp_win_l1[PW*(dy*8+dx) +: PW]);
+                                                 win_flat[PW*(dy*8+dx) +: PW], exp_win_l0[PW*(dy*8+dx) +: PW]);
                                         error_count = error_count + 1;
                                     end
                                 end
@@ -459,16 +424,10 @@ module tb_mc_window_fetch;
                                     (!fx_z && fy_z && (dy != 1)) ||
                                     (fx_z && !fy_z && (dx != 1))) begin
                                 end else begin
-                                    if (win_l0_flat[PW*(dy*4+dx) +: PW] !== exp_win_l0[PW*(dy*4+dx) +: PW]) begin
-                                        $display("[ERROR] [STALL] L0 Chroma mismatch at (%0d,%0d)[%0d][%0d] got=%0d exp=%0d",
+                                    if (win_flat[PW*(dy*4+dx) +: PW] !== exp_win_l0[PW*(dy*4+dx) +: PW]) begin
+                                        $display("[ERROR] [STALL] Chroma mismatch at (%0d,%0d)[%0d][%0d] got=%0d exp=%0d",
                                                  exp_x, exp_y, dy, dx,
-                                                 win_l0_flat[PW*(dy*4+dx) +: PW], exp_win_l0[PW*(dy*4+dx) +: PW]);
-                                        error_count = error_count + 1;
-                                    end
-                                    if (win_l1_flat[PW*(dy*4+dx) +: PW] !== exp_win_l1[PW*(dy*4+dx) +: PW]) begin
-                                        $display("[ERROR] [STALL] L1 Chroma mismatch at (%0d,%0d)[%0d][%0d] got=%0d exp=%0d",
-                                                 exp_x, exp_y, dy, dx,
-                                                 win_l1_flat[PW*(dy*4+dx) +: PW], exp_win_l1[PW*(dy*4+dx) +: PW]);
+                                                 win_flat[PW*(dy*4+dx) +: PW], exp_win_l0[PW*(dy*4+dx) +: PW]);
                                         error_count = error_count + 1;
                                     end
                                 end
@@ -506,6 +465,7 @@ module tb_mc_window_fetch;
         frac_x = 3'bzzz;
         frac_y = 3'bzzz;
         rd_hold = 1'b0;
+        sel_l1  = 1'b0;
 
         // Fill DPBs with pseudo-random test pattern
         lfsr = 16'hACE1;
@@ -572,6 +532,9 @@ module tb_mc_window_fetch;
         rd_hold = 1'bx;
         run_tu_phase_test(2'd0, 3'd2, 13'sd4, 13'sd4, 3'd1, 3'd1);
         rd_hold = 1'b0;
+        sel_l1  = 1'b1;
+        run_tu_phase_test(2'd0, 3'd3, 13'sd20, 13'sd18, 3'd1, 3'd3); // L1 bank fetch test
+        sel_l1  = 1'b0;
 
         #100;
         if (error_count == 0) begin

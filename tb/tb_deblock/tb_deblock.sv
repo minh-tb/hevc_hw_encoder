@@ -88,6 +88,8 @@ module tb_deblock;
     logic [255:0] nbr_row_mvx_l1;
     logic [255:0] nbr_row_mvy_l1;
     logic [95:0]  nbr_row_qp;
+    logic signed [3:0] beta_offset_div2 = 4'sd0;
+    logic signed [3:0] tc_offset_div2   = 4'sd0;
 
     logic         pix_rd_neighbor;
     logic         pix_rd_is_vert;

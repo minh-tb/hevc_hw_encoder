@@ -143,39 +143,34 @@ module boundary_strength (
 
     // -----------------------------------------------------------------------
     // Step 3: Reference picture difference → BS=1
-    // HM: number of references differs OR ref_idx differs
-    // p_bi_pred: P uses both L0 and L1 (2 refs)
-    // q_bi_pred: Q uses both L0 and L1
-    // If one is uni and other is bi → different ref count → BS=1
+    // Supports sentinel 3'd7 on unused list for uni-L0 vs uni-L1 edges
     // -----------------------------------------------------------------------
+    wire p_has_l1 = p_bi_pred || ((p_ref_idx_l0 == 3'd7) && (p_ref_idx_l1 != 3'd7));
+    wire q_has_l1 = q_bi_pred || ((q_ref_idx_l0 == 3'd7) && (q_ref_idx_l1 != 3'd7));
+    wire [2:0]         p_uni_ref = p_has_l1 ? p_ref_idx_l1 : p_ref_idx_l0;
+    wire [2:0]         q_uni_ref = q_has_l1 ? q_ref_idx_l1 : q_ref_idx_l0;
+    wire signed [15:0] p_uni_mvx = p_has_l1 ? p_mvx_l1     : p_mvx_l0;
+    wire signed [15:0] p_uni_mvy = p_has_l1 ? p_mvy_l1     : p_mvy_l0;
+    wire signed [15:0] q_uni_mvx = q_has_l1 ? q_mvx_l1     : q_mvx_l0;
+    wire signed [15:0] q_uni_mvy = q_has_l1 ? q_mvy_l1     : q_mvy_l0;
+
     wire ref_count_diff = (p_bi_pred != q_bi_pred);
 
-    // Same-count case: compare ref indices
-    // Uni-pred: both use L0 (or one uses L1) — compare as same list
-    // HM compares (p_l0_ref == q_l0_ref) AND (p_l1_ref == q_l1_ref) for bi
-    // For uni: (p_l0_ref == q_l0_ref)
-
-    // Consider both normal and swapped L0/L1 (HM allows ref list swap)
-    // Case A: P_L0↔Q_L0 and P_L1↔Q_L1 (straight match)
-    // Case B: P_L0↔Q_L1 and P_L1↔Q_L0 (swapped lists)
+    // Consider both normal and swapped L0/L1 for bi-pred; active single ref for uni-pred
     wire ref_straight_match = (p_ref_idx_l0 == q_ref_idx_l0) &&
-                               (p_ref_idx_l1 == q_ref_idx_l1);
+                              (p_ref_idx_l1 == q_ref_idx_l1);
     wire ref_swap_match     = (p_ref_idx_l0 == q_ref_idx_l1) &&
-                               (p_ref_idx_l1 == q_ref_idx_l0);
+                              (p_ref_idx_l1 == q_ref_idx_l0);
 
     wire ref_match = !ref_count_diff &&
-                     (ref_straight_match || ref_swap_match);
+                     ((p_bi_pred && q_bi_pred) ? (ref_straight_match || ref_swap_match) :
+                                                 (p_uni_ref == q_uni_ref));
 
     wire ref_diff = !ref_match;
 
     // -----------------------------------------------------------------------
     // Step 4: MV difference → BS=1
     // Threshold: |delta_MV| >= 4 (qpel units = 1 integer pel)
-    //
-    // HM: checks both components (x and y)
-    // For bi-pred: check straight-matched MVs first, then swapped
-    //
-    // MV difference absolute value helper
     // -----------------------------------------------------------------------
     function automatic mv_diff_ge;
         input signed [15:0] a, b;
@@ -186,34 +181,34 @@ module boundary_strength (
         end
     endfunction
 
-    // Straight case: P_L0 vs Q_L0
+    // Uni-pred case: active list L0/L1 MVs
+    wire mv_uni_diff = mv_diff_ge(p_uni_mvx, q_uni_mvx) || mv_diff_ge(p_uni_mvy, q_uni_mvy);
+
+    // Straight case: P_L0 vs Q_L0 and P_L1 vs Q_L1
     wire mv_l0_x_diff = mv_diff_ge(p_mvx_l0, q_mvx_l0);
     wire mv_l0_y_diff = mv_diff_ge(p_mvy_l0, q_mvy_l0);
     wire mv_l1_x_diff = mv_diff_ge(p_mvx_l1, q_mvx_l1);
     wire mv_l1_y_diff = mv_diff_ge(p_mvy_l1, q_mvy_l1);
 
-    // Swapped case: P_L0 vs Q_L1
+    // Swapped case: P_L0 vs Q_L1 and P_L1 vs Q_L0
     wire mv_sw_l0l1_x = mv_diff_ge(p_mvx_l0, q_mvx_l1);
     wire mv_sw_l0l1_y = mv_diff_ge(p_mvy_l0, q_mvy_l1);
     wire mv_sw_l1l0_x = mv_diff_ge(p_mvx_l1, q_mvx_l0);
     wire mv_sw_l1l0_y = mv_diff_ge(p_mvy_l1, q_mvy_l0);
 
-    // MV differs in straight orientation
     wire mv_straight_diff = mv_l0_x_diff || mv_l0_y_diff ||
                              (p_bi_pred && q_bi_pred &&
                               (mv_l1_x_diff || mv_l1_y_diff));
 
-    // MV differs in swapped orientation
     wire mv_swap_diff = mv_sw_l0l1_x || mv_sw_l0l1_y ||
                         mv_sw_l1l0_x || mv_sw_l1l0_y;
 
-    // For bi-pred with same refs: no MV diff if either straight or swapped matches
     wire mv_diff = (p_bi_pred && q_bi_pred) ?
                    ( (ref_straight_match && ref_swap_match) ? (mv_straight_diff && mv_swap_diff) :
                      ref_straight_match                     ? mv_straight_diff :
                      ref_swap_match                         ? mv_swap_diff :
                      1'b1 ) :
-                   mv_straight_diff;
+                   mv_uni_diff;
 
     // -----------------------------------------------------------------------
     // BS combinational result

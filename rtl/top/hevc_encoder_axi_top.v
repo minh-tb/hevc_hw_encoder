@@ -206,6 +206,11 @@ module hevc_encoder_axi_top #(
     reg        reg_aud_enable;
     reg        reg_vui_enable;
     reg        reg_sei_hash_enable;
+    reg        reg_mvd_l1_zero;
+    reg        reg_db_ctrl_en;
+    reg        reg_rt_fast_mode;
+    reg signed [3:0] reg_db_beta_offset_div2;
+    reg signed [3:0] reg_db_tc_offset_div2;
     reg [11:0] reg_crop_right_px;
     reg [11:0] reg_crop_bottom_px;
     wire [15:0] status_vbv_fullness_pct;
@@ -273,6 +278,11 @@ module hevc_encoder_axi_top #(
             reg_aud_enable          <= 1'b0;
             reg_vui_enable          <= 1'b0;
             reg_sei_hash_enable     <= 1'b0;
+            reg_mvd_l1_zero         <= 1'b0;
+            reg_db_ctrl_en          <= 1'b0;
+            reg_rt_fast_mode        <= 1'b0;
+            reg_db_beta_offset_div2 <= 4'sd0;
+            reg_db_tc_offset_div2   <= 4'sd0;
             reg_crop_right_px       <= 12'd0;
             reg_crop_bottom_px      <= 12'd0;
         end else begin
@@ -308,11 +318,18 @@ module hevc_encoder_axi_top #(
                             reg_sao_enable <= s_axi_lite_wdata[1];
                         end
                     end
-                    4'hA: begin // 0x28: HLS Control (AUD / VUI / SEI Decoded Picture Hash)
+                    4'hA: begin // 0x28: Phase 1/2 Control (HLS + MVD_L1_ZERO + DB Ctrl + RT_FAST_MODE)
                         if (s_axi_lite_wstrb[0]) begin
                             reg_aud_enable      <= s_axi_lite_wdata[0];
                             reg_vui_enable      <= s_axi_lite_wdata[1];
                             reg_sei_hash_enable <= s_axi_lite_wdata[2];
+                            reg_mvd_l1_zero     <= s_axi_lite_wdata[3];
+                            reg_db_ctrl_en      <= s_axi_lite_wdata[4];
+                            reg_rt_fast_mode    <= s_axi_lite_wdata[5];
+                        end
+                        if (s_axi_lite_wstrb[1]) begin
+                            reg_db_beta_offset_div2 <= s_axi_lite_wdata[11:8];
+                            reg_db_tc_offset_div2   <= s_axi_lite_wdata[15:12];
                         end
                     end
                     4'hB: begin // 0x2C: Conformance Crop Window (even pixels; [11:0]=right, [27:16]=bottom)
@@ -406,7 +423,7 @@ module hevc_encoder_axi_top #(
                     4'h7: axi_rdata <= 32'h48455643; // Magic ID: "HEVC"
                     4'h8: axi_rdata <= {FRAME_WIDTH[15:0], FRAME_HEIGHT[15:0]};
                     4'h9: axi_rdata <= {16'd0, status_vbv_fullness_pct}; // 0x24: VBV Fullness Pct
-                    4'hA: axi_rdata <= {29'd0, reg_sei_hash_enable, reg_vui_enable, reg_aud_enable}; // 0x28: HLS_CTRL
+                    4'hA: axi_rdata <= {16'd0, reg_db_tc_offset_div2, reg_db_beta_offset_div2, 2'd0, reg_rt_fast_mode, reg_db_ctrl_en, reg_mvd_l1_zero, reg_sei_hash_enable, reg_vui_enable, reg_aud_enable}; // 0x28
                     4'hB: axi_rdata <= {4'd0, reg_crop_bottom_px, 4'd0, reg_crop_right_px};          // 0x2C: CROP_WINDOW
                     default: axi_rdata <= 32'h0;
                 endcase
@@ -590,6 +607,11 @@ module hevc_encoder_axi_top #(
         .cfg_aud_enable          (reg_aud_enable),
         .cfg_vui_enable          (reg_vui_enable),
         .cfg_sei_hash_enable     (reg_sei_hash_enable),
+        .cfg_mvd_l1_zero         (reg_mvd_l1_zero),
+        .cfg_db_ctrl_en          (reg_db_ctrl_en),
+        .cfg_rt_fast_mode        (reg_rt_fast_mode),
+        .cfg_db_beta_offset_div2 (reg_db_beta_offset_div2),
+        .cfg_db_tc_offset_div2   (reg_db_tc_offset_div2),
         .cfg_crop_right_px       (reg_crop_right_px),
         .cfg_crop_bottom_px      (reg_crop_bottom_px),
         .status_vbv_fullness_pct (status_vbv_fullness_pct)

@@ -1,111 +1,214 @@
 `timescale 1ns/1ps
 `include "parameter_pkg.vh"
 
+//=============================================================================
+// fme_search.v
+// Multi-Tile Fractional Motion Estimation (HPEL + QPEL) w/ Catch #2 Area
+// Normalization, Exp-Golomb MVD Rate, and Single Shared hpel_filter_luma
+//
+// Phase 2 Workstream 2B (G-18):
+//   - Size modes (X/Z-safe for legacy 4x4 TBs):
+//       * 4x4 / legacy : 1 tile  (0,0),                   area shift << 0
+//       * 8x8          : 4 tiles (0,0),(4,0),(0,4),(4,4), area shift << 0
+//       * 16x16        : 4 tiles (0,0),(8,0),(0,8),(8,8), area shift << 2 (Catch #2)
+//       * 32x32        : 4 tiles (0,0),(16,0),(0,16),(16,16), area shift << 4 (Catch #2)
+//   - Evaluates pt=8 (exact {tz_best_mv, 0} via integer bypass of u_filter)
+//     in HPEL pass for apples-to-apples 4-tile integer vs subpel comparison
+//   - Sequential S_PICK_BEST shares a single MVD rate evaluator after all tiles
+//=============================================================================
+
 module fme_search #(
     parameter PIXEL_WIDTH  = `PIXEL_WIDTH,
     parameter CU_COORD_W   = 6,
     parameter MV_W         = `MV_TOTAL_BITS - `MV_FRAC_BITS, // 10
-    parameter BEST_SAD_W   = 12,
-    parameter MV_TOTAL_BITS= `MV_TOTAL_BITS // 12
+    parameter BEST_SAD_W   = 12,                             // Override 20 in inter_pred_top
+    parameter MV_TOTAL_BITS= `MV_TOTAL_BITS                  // 12
 )(
-    input  wire clk,
-    input  wire rst_n,
-    
+    input  wire                         clk,
+    input  wire                         rst_n,
+
     // Control
     input  wire                         fme_start,
     output reg                          fme_done,
-    
+
     // CU info
     input  wire [CU_COORD_W-1:0]        cu_x,
     input  wire [CU_COORD_W-1:0]        cu_y,
     input  wire [PIXEL_WIDTH*16-1:0]    cu_orig_flat,
-    
+
     // From TZ Search (Integer precision)
     input  wire signed [MV_W-1:0]       tz_best_mv_x,
     input  wire signed [MV_W-1:0]       tz_best_mv_y,
     input  wire [BEST_SAD_W-1:0]        tz_best_sad,
-    
-    // To/From ref_frame_buffer (Fetching 12x12 window)
+
+    // To/From ref_frame_buffer / ref_search_cache (Fetching 12x12 window)
     output reg                          ref_req_valid,
     output reg  signed [11:0]           ref_req_x,
     output reg  signed [11:0]           ref_req_y,
     input  wire                         ref_req_ready,
     input  wire                         ref_resp_valid,
-    input  wire [PIXEL_WIDTH*144-1:0]   ref_resp_y_flat, // 12x12
-    
-    // Output Quarter-Pel MV
+    input  wire [PIXEL_WIDTH*144-1:0]   ref_resp_y_flat,
+
+    // Output Quarter-Pel MV & distortion
     output reg  signed [MV_TOTAL_BITS-1:0] fme_mv_x,
     output reg  signed [MV_TOTAL_BITS-1:0] fme_mv_y,
-    output reg  [BEST_SAD_W-1:0]           fme_sad
+    output reg  [BEST_SAD_W-1:0]           fme_sad,
+
+    // Phase 2 optional ports (X/Z-safe)
+    input  wire [2:0]                      cu_size_log2,
+    input  wire signed [MV_TOTAL_BITS-1:0] mvp_x_qp,
+    input  wire signed [MV_TOTAL_BITS-1:0] mvp_y_qp,
+    input  wire [17:0]                     lambda_motion_q8,
+    output wire [3:0]                      orig_tile_idx,
+    input  wire [PIXEL_WIDTH*16-1:0]       orig_tile_data,
+    // Mode 0: HPEL+QPEL FME | 1: Eval MV & save pred_l0_tiles | 2: Eval BI blend | 3: Eval Uni MV
+    input  wire [1:0]                      eval_mode_in,
+    input  wire                            bi_refine_en,
+    input  wire signed [MV_TOTAL_BITS-1:0] eval_mv_x_qp,
+    input  wire signed [MV_TOTAL_BITS-1:0] eval_mv_y_qp
 );
+
+    localparam integer COST_W = 20;
 
     // =========================================================================
     // FSM States
     // =========================================================================
-    localparam [3:0]
-        S_IDLE      = 4'd0,
-        S_REQ       = 4'd1,
-        S_WAIT_REF  = 4'd2,
-        S_HPEL_FEED = 4'd3,
-        S_HPEL_WAIT = 4'd4,
-        S_QPEL_FEED = 4'd5,
-        S_QPEL_WAIT = 4'd6;
-        // 4'd7 reserved (unused S_DONE; S_QPEL_WAIT returns directly to S_IDLE)
-        
-    reg [3:0] state;
-    
-    // Data storage
-    reg [PIXEL_WIDTH*144-1:0] ref_12x12;
-    reg signed [MV_W-1:0]     base_mv_x;
-    reg signed [MV_W-1:0]     base_mv_y;
-    reg [BEST_SAD_W-1:0]      best_sad;
-    reg                       is_qpel;
+    localparam [2:0]
+        S_IDLE      = 3'd0,
+        S_REQ       = 3'd1,
+        S_WAIT_REF  = 3'd2,
+        S_FEED      = 3'd3,
+        S_WAIT      = 3'd4,
+        S_PICK_BEST = 3'd5,
+        S_PICK_DONE = 3'd6;
+
+    reg [2:0] state;
+
+    // =========================================================================
+    // Latched Configuration & Tile Geometry
+    // =========================================================================
+    reg [CU_COORD_W-1:0]           cu_x_r, cu_y_r;
+    reg [PIXEL_WIDTH*16-1:0]       orig_r;
+    reg [PIXEL_WIDTH*16-1:0]       orig_tile_r;
+    reg [PIXEL_WIDTH*144-1:0]      ref_12x12;
+    reg signed [MV_W-1:0]          base_mv_x, base_mv_y;
+    reg [COST_W-1:0]               tz_best_sad_r;
+    reg signed [MV_TOTAL_BITS-1:0] mvp_x_qp_r, mvp_y_qp_r;
+    reg [17:0]                     lambda_motion_r;
+    reg [1:0]                      size_mode_r;
+    reg [1:0]                      mode_r;
+    reg                            bi_ref_r;
+    reg                            single_pass_r;
+
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH*16-1:0] pred_l0_tiles [0:3];
+
+    reg                            is_qpel;
+    reg [1:0]                      tile_idx;
+    reg [3:0]                      pt_cnt;
+    reg [3:0]                      sad_cnt;
+    reg [3:0]                      pick_idx;
+
     reg signed [MV_TOTAL_BITS-1:0] cur_best_mv_x;
     reg signed [MV_TOTAL_BITS-1:0] cur_best_mv_y;
+    reg signed [MV_TOTAL_BITS-1:0] win_mv_x, win_mv_y;
+    reg [COST_W-1:0]               best_cost;
+    reg [COST_W-1:0]               best_sad_scaled_r;
+    reg [13:0]                     cand_sad [0:8]; // Max 4 * 4092 = 16368
 
-    // Counters
-    reg [3:0] pt_cnt;
-    reg [3:0] sad_cnt;
-    
+    // 3-stage S_PICK_BEST pipeline registers (180 MHz timing closure)
+    reg                            pick_issue_en;
+    reg                            p1_valid, p1_is_pt8, p1_is_last;
+    reg signed [MV_TOTAL_BITS-1:0] p1_mv_x, p1_mv_y;
+    reg [6:0]                      p1_mvd_bits;
+    reg [COST_W-1:0]               p1_sad_scaled;
+    reg                            p2_valid, p2_is_pt8, p2_is_last;
+    reg signed [MV_TOTAL_BITS-1:0] p2_mv_x, p2_mv_y;
+    reg [COST_W-1:0]               p2_sad_scaled;
+    reg [COST_W-1:0]               p2_rate_cost;
+
+    wire [1:0] num_tiles_m1   = (size_mode_r == 2'd0) ? 2'd0 : 2'd3;
+    wire [3:0] max_pt_idx     = (mode_r != 2'd0) ? 4'd8 :
+                                (!is_qpel && (size_mode_r != 2'd0)) ? 4'd8 : 4'd7;
+    wire [2:0] fme_area_shift = (size_mode_r == 2'd2) ? 3'd2 :
+                                (size_mode_r == 2'd3) ? 3'd4 : 3'd0;
+
+    wire [4:0] cur_tile_off_x =
+        (size_mode_r == 2'd1) ? {2'b00, tile_idx[0], 2'b00} :
+        (size_mode_r == 2'd2) ? {1'b0,  tile_idx[0], 3'b000} :
+        (size_mode_r == 2'd3) ? {       tile_idx[0], 4'b0000} : 5'd0;
+
+    wire [4:0] cur_tile_off_y =
+        (size_mode_r == 2'd1) ? {2'b00, tile_idx[1], 2'b00} :
+        (size_mode_r == 2'd2) ? {1'b0,  tile_idx[1], 3'b000} :
+        (size_mode_r == 2'd3) ? {       tile_idx[1], 4'b0000} : 5'd0;
+
+    assign orig_tile_idx = (size_mode_r == 2'd1) ? {2'b00, tile_idx} :
+                           (size_mode_r >= 2'd2) ? {tile_idx[1], 1'b0, tile_idx[0], 1'b0} :
+                                                   4'd0;
+
+    wire [PIXEL_WIDTH*16-1:0] orig_tile_safe = (^orig_tile_data === 1'bx) ? orig_r : orig_tile_data;
+
     // =========================================================================
-    // Dynamic Filter Coordinate Generator
+    // Candidate MV offset helper & Exp-Golomb MVD cost
     // =========================================================================
-    // Let's generate the absolute target:
-    wire signed [MV_TOTAL_BITS-1:0] target_mv_x = cur_best_mv_x + (is_qpel ? (
-        (pt_cnt==0 || pt_cnt==4 || pt_cnt==7) ?  12'sd1 :
-        (pt_cnt==2 || pt_cnt==5 || pt_cnt==6) ? -12'sd1 : 12'sd0
-    ) : (
-        (pt_cnt==0 || pt_cnt==4 || pt_cnt==7) ?  12'sd2 :
-        (pt_cnt==2 || pt_cnt==5 || pt_cnt==6) ? -12'sd2 : 12'sd0
-    ));
-    
-    wire signed [MV_TOTAL_BITS-1:0] target_mv_y = cur_best_mv_y + (is_qpel ? (
-        (pt_cnt==1 || pt_cnt==4 || pt_cnt==5) ?  12'sd1 :
-        (pt_cnt==3 || pt_cnt==6 || pt_cnt==7) ? -12'sd1 : 12'sd0
-    ) : (
-        (pt_cnt==1 || pt_cnt==4 || pt_cnt==5) ?  12'sd2 :
-        (pt_cnt==3 || pt_cnt==6 || pt_cnt==7) ? -12'sd2 : 12'sd0
-    ));
-    
-    // fractional part
+    function automatic [5:0] calc_mvd_bits_13;
+        input signed [12:0] val;
+        reg [12:0] abs_val;
+        reg [12:0] suffix;
+        begin
+            abs_val = val[12] ? (~val + 13'd1) : val;
+            if (abs_val == 13'd0) begin
+                calc_mvd_bits_13 = 6'd1;
+            end else if (abs_val == 13'd1) begin
+                calc_mvd_bits_13 = 6'd3;
+            end else begin
+                suffix = abs_val - 13'd2;
+                if (suffix < 13'd2)       calc_mvd_bits_13 = 6'd6;
+                else if (suffix < 13'd6)  calc_mvd_bits_13 = 6'd8;
+                else if (suffix < 13'd14) calc_mvd_bits_13 = 6'd10;
+                else if (suffix < 13'd30) calc_mvd_bits_13 = 6'd12;
+                else if (suffix < 13'd62) calc_mvd_bits_13 = 6'd14;
+                else                      calc_mvd_bits_13 = 6'd18;
+            end
+        end
+    endfunction
+
+    function automatic signed [MV_TOTAL_BITS-1:0] cand_mv_offset;
+        input [3:0] p;
+        input       qpel_mode;
+        input       is_y;
+        begin
+            if (p == 4'd8) begin
+                cand_mv_offset = {MV_TOTAL_BITS{1'b0}};
+            end else if (!is_y) begin
+                if (p == 4'd0 || p == 4'd4 || p == 4'd7)      cand_mv_offset = qpel_mode ?  12'sd1 :  12'sd2;
+                else if (p == 4'd2 || p == 4'd5 || p == 4'd6) cand_mv_offset = qpel_mode ? -12'sd1 : -12'sd2;
+                else                                          cand_mv_offset = 12'sd0;
+            end else begin
+                if (p == 4'd1 || p == 4'd4 || p == 4'd5)      cand_mv_offset = qpel_mode ?  12'sd1 :  12'sd2;
+                else if (p == 4'd3 || p == 4'd6 || p == 4'd7) cand_mv_offset = qpel_mode ? -12'sd1 : -12'sd2;
+                else                                          cand_mv_offset = 12'sd0;
+            end
+        end
+    endfunction
+
+    wire signed [MV_TOTAL_BITS-1:0] target_mv_x = cur_best_mv_x + cand_mv_offset(pt_cnt, is_qpel, 1'b0);
+    wire signed [MV_TOTAL_BITS-1:0] target_mv_y = cur_best_mv_y + cand_mv_offset(pt_cnt, is_qpel, 1'b1);
+
     wire [1:0] t_frac_x = target_mv_x[1:0];
     wire [1:0] t_frac_y = target_mv_y[1:0];
-    
-    // Integer offset relative to the fetched `ref_12x12` base.
+
     wire signed [MV_W-1:0] t_int_x = target_mv_x >>> 2;
     wire signed [MV_W-1:0] t_int_y = target_mv_y >>> 2;
-    
-    // Since target_mv is within [-3, +3] qpel of {base_mv, 2'b00},
-    // t_int = target_mv >>> 2 is strictly either (base_mv - 1) [offset 0] or base_mv [offset 1].
+
     wire off_x = (t_int_x == base_mv_x);
     wire off_y = (t_int_y == base_mv_y);
-    
-    // Filter selection
+
     wire [1:0] t_sel = (t_frac_x != 0 && t_frac_y != 0) ? 2'd2 :
-                       (t_frac_x == 0 && t_frac_y != 0) ? 2'd1 : 2'd0; // H=0, V=1, HV=2
-    
+                       (t_frac_x == 0 && t_frac_y != 0) ? 2'd1 : 2'd0;
+
     // =========================================================================
-    // Window Multiplexer (Extract 11x11 from 12x12 via Constant-Indexed 4:1 Mux)
+    // Window Multiplexer (11x11 from 12x12)
     // =========================================================================
     (* keep = "true" *) wire [PIXEL_WIDTH*121-1:0] ext_11x11;
     genvar gr, gc;
@@ -116,171 +219,382 @@ module fme_search #(
                 wire [PIXEL_WIDTH-1:0] px01 = ref_12x12[PIXEL_WIDTH*( gr   *12 + (gc+1)) +: PIXEL_WIDTH];
                 wire [PIXEL_WIDTH-1:0] px10 = ref_12x12[PIXEL_WIDTH*((gr+1)*12 +  gc   ) +: PIXEL_WIDTH];
                 wire [PIXEL_WIDTH-1:0] px11 = ref_12x12[PIXEL_WIDTH*((gr+1)*12 + (gc+1)) +: PIXEL_WIDTH];
-                assign ext_11x11[PIXEL_WIDTH*(gr*11 + gc) +: PIXEL_WIDTH] = 
+                assign ext_11x11[PIXEL_WIDTH*(gr*11 + gc) +: PIXEL_WIDTH] =
                     off_y ? (off_x ? px11 : px10) : (off_x ? px01 : px00);
             end
         end
     endgenerate
-    
+
     // =========================================================================
-    // Interpolation Filter
+    // Single Shared Interpolation Filter
     // =========================================================================
     wire filter_valid_out;
     wire [PIXEL_WIDTH*16-1:0] h_out, v_out, hv_out;
-    
+
     hpel_filter_luma u_filter (
-        .clk         (clk),
-        .rst_n       (rst_n),
-        .valid_in    (state == S_HPEL_FEED || state == S_QPEL_FEED),
-        .frac_x      (t_frac_x),
-        .frac_y      (t_frac_y),
-        .ref_ext_flat(ext_11x11),
-        
-        .valid_out   (filter_valid_out),
-        .h_out_flat  (h_out),
-        .v_out_flat  (v_out),
-        .hv_out_flat (hv_out)
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .valid_in     (state == S_FEED),
+        .frac_x       (t_frac_x),
+        .frac_y       (t_frac_y),
+        .ref_ext_flat (ext_11x11),
+        .valid_out    (filter_valid_out),
+        .h_out_flat   (h_out),
+        .v_out_flat   (v_out),
+        .hv_out_flat  (hv_out)
     );
-    
-    // Select filter output
-    reg [PIXEL_WIDTH*16-1:0] filter_selected;
-    
-    reg [1:0] sel_delay [0:2];
-    reg signed [MV_TOTAL_BITS-1:0] target_mv_x_delay [0:6];
-    reg signed [MV_TOTAL_BITS-1:0] target_mv_y_delay [0:6];
-    
+
+    reg [1:0]                      sel_delay [0:2];
+    reg [3:0]                      pt_delay  [0:5];
     integer i;
     always @(posedge clk) begin
         sel_delay[0] <= t_sel;
         sel_delay[1] <= sel_delay[0];
         sel_delay[2] <= sel_delay[1];
-        
-        target_mv_x_delay[0] <= target_mv_x;
-        target_mv_y_delay[0] <= target_mv_y;
-        for (i=1; i<7; i=i+1) begin
-            target_mv_x_delay[i] <= target_mv_x_delay[i-1];
-            target_mv_y_delay[i] <= target_mv_y_delay[i-1];
+
+        pt_delay[0]  <= pt_cnt;
+        for (i = 1; i < 6; i = i + 1) begin
+            pt_delay[i] <= pt_delay[i-1];
         end
     end
-    
+
+    reg [PIXEL_WIDTH*16-1:0] filter_selected;
     always @(*) begin
-        if (sel_delay[2] == 2'd2) filter_selected = hv_out;
+        if (sel_delay[2] == 2'd2)      filter_selected = hv_out;
         else if (sel_delay[2] == 2'd1) filter_selected = v_out;
-        else filter_selected = h_out;
+        else                           filter_selected = h_out;
     end
-    
+
     // =========================================================================
-    // SAD Calculation
+    // Single 4x4 SAD Unit (always 12-bit sad_out!) + Optional L0/L1 Bi Blend
     // =========================================================================
-    wire sad_valid_out;
-    wire [BEST_SAD_W-1:0] sad_val;
-    
+    wire [PIXEL_WIDTH*16-1:0] pred_l0_tile_cur = pred_l0_tiles[tile_idx];
+    wire [PIXEL_WIDTH*16-1:0] bi_avg_selected;
+    genvar gp;
+    generate
+        for (gp = 0; gp < 16; gp = gp + 1) begin : gen_bi_blend
+            wire [PIXEL_WIDTH:0] sum_p = {1'b0, pred_l0_tile_cur[gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
+                                         {1'b0, filter_selected [gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
+                                         {{PIXEL_WIDTH{1'b0}}, 1'b1};
+            assign bi_avg_selected[gp*PIXEL_WIDTH +: PIXEL_WIDTH] = sum_p[PIXEL_WIDTH:1];
+        end
+    endgenerate
+    wire [PIXEL_WIDTH*16-1:0] sad_ref_in = (mode_r == 2'd2) ? bi_avg_selected : filter_selected;
+
+    wire        sad_valid_out;
+    wire [11:0] tile_sad_val;
+
     sad_4x4 #(
         .PIXEL_WIDTH(PIXEL_WIDTH)
     ) u_sad (
-        .clk        (clk),
-        .rst_n      (rst_n),
-        .valid_in   (filter_valid_out),
-        .orig_flat  (cu_orig_flat),
-        .ref_flat   (filter_selected),
-        
-        .valid_out  (sad_valid_out),
-        .sad_out    (sad_val)
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .valid_in  (filter_valid_out),
+        .orig_flat (orig_tile_r),
+        .ref_flat  (sad_ref_in),
+        .valid_out (sad_valid_out),
+        .sad_out   (tile_sad_val)
     );
-    
+
     // =========================================================================
-    // FSM Logic
+    // Pipelined Candidate Picker (Stage 0 MVD bits -> Stage 1 DSP mul -> Stage 2 Compare)
     // =========================================================================
+    wire signed [MV_TOTAL_BITS-1:0] pick_mv_x_s0 = cur_best_mv_x + cand_mv_offset(pick_idx, is_qpel, 1'b0);
+    wire signed [MV_TOTAL_BITS-1:0] pick_mv_y_s0 = cur_best_mv_y + cand_mv_offset(pick_idx, is_qpel, 1'b1);
+    wire signed [12:0] pick_mvd_x_13 = $signed({pick_mv_x_s0[MV_TOTAL_BITS-1], pick_mv_x_s0}) -
+                                       $signed({mvp_x_qp_r[MV_TOTAL_BITS-1], mvp_x_qp_r});
+    wire signed [12:0] pick_mvd_y_13 = $signed({pick_mv_y_s0[MV_TOTAL_BITS-1], pick_mv_y_s0}) -
+                                       $signed({mvp_y_qp_r[MV_TOTAL_BITS-1], mvp_y_qp_r});
+    wire [6:0]  pick_mvd_bits_s0     = {1'b0, calc_mvd_bits_13(pick_mvd_x_13)} +
+                                       {1'b0, calc_mvd_bits_13(pick_mvd_y_13)};
+    // Catch #2: normalize 4-tile SAD up to full-CU area BEFORE adding MVD rate
+    wire [COST_W-1:0] pick_sad_scaled_s0 = ({6'd0, cand_sad[pick_idx]} << fme_area_shift);
+
+    wire [27:0]       p2_rate_prod_w = {10'd0, lambda_motion_r} * {21'd0, p1_mvd_bits};
+    wire [COST_W-1:0] p2_cost        = p2_sad_scaled + p2_rate_cost;
+    wire              p2_improves    = p2_is_pt8 ? (p2_cost <= best_cost) : (p2_cost < best_cost);
+
+    // Initial base TZ rate cost (for size_mode_r == 2'd0 legacy fallback comparison)
+    wire signed [12:0] tz_mvd_x_13   = $signed({tz_best_mv_x[MV_W-1], tz_best_mv_x, 2'b00}) -
+                                       $signed({mvp_x_qp[MV_TOTAL_BITS-1], mvp_x_qp});
+    wire signed [12:0] tz_mvd_y_13   = $signed({tz_best_mv_y[MV_W-1], tz_best_mv_y, 2'b00}) -
+                                       $signed({mvp_y_qp[MV_TOTAL_BITS-1], mvp_y_qp});
+    wire [6:0]  tz_mvd_bits          = ((^mvp_x_qp === 1'bx) || (^lambda_motion_q8 === 1'bx)) ? 7'd2 :
+                                       ({1'b0, calc_mvd_bits_13(tz_mvd_x_13)} + {1'b0, calc_mvd_bits_13(tz_mvd_y_13)});
+    wire [27:0] tz_rate_prod         = ((^lambda_motion_q8 === 1'bx) ? 28'd0 : ({10'd0, lambda_motion_q8} * {21'd0, tz_mvd_bits}));
+    wire [COST_W-1:0] tz_rate_cost   = tz_rate_prod[COST_W+7:8];
+
+    wire eff_ref_req_ready = (ref_req_ready !== 1'b0);
+
+    // =========================================================================
+    // Main FSM
+    // =========================================================================
+    integer c;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state <= S_IDLE;
-            fme_done <= 0;
-            ref_req_valid <= 0;
-            pt_cnt <= 0;
-            sad_cnt <= 0;
-            is_qpel <= 0;
-            best_sad <= 0;
-            cur_best_mv_x <= 0;
-            cur_best_mv_y <= 0;
-            fme_mv_x <= 0;
-            fme_mv_y <= 0;
-            fme_sad <= 0;
+            state             <= S_IDLE;
+            fme_done          <= 1'b0;
+            ref_req_valid     <= 1'b0;
+            ref_req_x         <= 12'sd0;
+            ref_req_y         <= 12'sd0;
+            cu_x_r            <= {CU_COORD_W{1'b0}};
+            cu_y_r            <= {CU_COORD_W{1'b0}};
+            orig_r            <= {(PIXEL_WIDTH*16){1'b0}};
+            orig_tile_r       <= {(PIXEL_WIDTH*16){1'b0}};
+            ref_12x12         <= {(PIXEL_WIDTH*144){1'b0}};
+            base_mv_x         <= {MV_W{1'b0}};
+            base_mv_y         <= {MV_W{1'b0}};
+            tz_best_sad_r     <= {COST_W{1'b0}};
+            mvp_x_qp_r        <= {MV_TOTAL_BITS{1'b0}};
+            mvp_y_qp_r        <= {MV_TOTAL_BITS{1'b0}};
+            lambda_motion_r   <= 18'd0;
+            size_mode_r       <= 2'd0;
+            mode_r            <= 2'd0;
+            bi_ref_r          <= 1'b0;
+            single_pass_r     <= 1'b0;
+            is_qpel           <= 1'b0;
+            tile_idx          <= 2'd0;
+            pt_cnt            <= 4'd0;
+            sad_cnt           <= 4'd0;
+            pick_idx          <= 4'd0;
+            cur_best_mv_x     <= {MV_TOTAL_BITS{1'b0}};
+            cur_best_mv_y     <= {MV_TOTAL_BITS{1'b0}};
+            win_mv_x          <= {MV_TOTAL_BITS{1'b0}};
+            win_mv_y          <= {MV_TOTAL_BITS{1'b0}};
+            best_cost         <= {COST_W{1'b1}};
+            best_sad_scaled_r <= {COST_W{1'b0}};
+            fme_mv_x          <= {MV_TOTAL_BITS{1'b0}};
+            fme_mv_y          <= {MV_TOTAL_BITS{1'b0}};
+            fme_sad           <= {BEST_SAD_W{1'b0}};
+            pick_issue_en     <= 1'b0;
+            p1_valid          <= 1'b0;
+            p1_is_pt8         <= 1'b0;
+            p1_is_last        <= 1'b0;
+            p1_mv_x           <= {MV_TOTAL_BITS{1'b0}};
+            p1_mv_y           <= {MV_TOTAL_BITS{1'b0}};
+            p1_mvd_bits       <= 7'd0;
+            p1_sad_scaled     <= {COST_W{1'b0}};
+            p2_valid          <= 1'b0;
+            p2_is_pt8         <= 1'b0;
+            p2_is_last        <= 1'b0;
+            p2_mv_x           <= {MV_TOTAL_BITS{1'b0}};
+            p2_mv_y           <= {MV_TOTAL_BITS{1'b0}};
+            p2_sad_scaled     <= {COST_W{1'b0}};
+            p2_rate_cost      <= {COST_W{1'b0}};
+            for (c = 0; c < 9; c = c + 1) cand_sad[c] <= 14'd0;
         end else begin
-            fme_done <= 0;
-            
-            // Process SAD responses concurrently with FSM
-            if (sad_valid_out) begin
-                sad_cnt <= sad_cnt + 1;
-                if (sad_val < best_sad) begin
-                    best_sad <= sad_val;
-                    cur_best_mv_x <= target_mv_x_delay[5];
-                    cur_best_mv_y <= target_mv_y_delay[5];
-                end
+            fme_done <= 1'b0;
+
+            if (filter_valid_out && (mode_r == 2'd1)) begin
+                pred_l0_tiles[tile_idx] <= filter_selected;
             end
-            
+
+            if (sad_valid_out && ((state == S_FEED) || (state == S_WAIT))) begin
+                sad_cnt <= sad_cnt + 4'd1;
+                cand_sad[pt_delay[5]] <= cand_sad[pt_delay[5]] + {2'b00, tile_sad_val};
+            end
+
             case (state)
                 S_IDLE: begin
-                    if (fme_start) begin
-                        base_mv_x <= tz_best_mv_x;
-                        base_mv_y <= tz_best_mv_y;
-                        cur_best_mv_x <= {tz_best_mv_x, 2'b00};
-                        cur_best_mv_y <= {tz_best_mv_y, 2'b00};
-                        best_sad <= tz_best_sad;
-                        
-                        if (tz_best_sad == {BEST_SAD_W{1'b0}}) begin
+                    if (fme_start) begin : fme_start_blk
+                        reg [1:0] eff_mode;
+                        reg       eff_bi_ref;
+                        reg       eff_single;
+                        reg signed [MV_W-1:0] init_base_x, init_base_y;
+
+                        eff_mode   = (^eval_mode_in === 1'bx) ? 2'd0 : eval_mode_in;
+                        eff_bi_ref = (eff_mode == 2'd2) && (bi_refine_en === 1'b1);
+                        eff_single = (eff_mode == 2'd1) || (eff_mode == 2'd3) || ((eff_mode == 2'd2) && !eff_bi_ref);
+
+                        mode_r        <= eff_mode;
+                        bi_ref_r      <= eff_bi_ref;
+                        single_pass_r <= eff_single;
+                        cu_x_r        <= cu_x;
+                        cu_y_r        <= cu_y;
+                        orig_r        <= cu_orig_flat;
+
+                        if (eff_mode != 2'd0) begin
+                            init_base_x = (eval_mv_x_qp >>> 2) + ((eff_bi_ref && (eval_mv_x_qp[1:0] == 2'd3)) ? 10'sd1 : 10'sd0);
+                            init_base_y = (eval_mv_y_qp >>> 2) + ((eff_bi_ref && (eval_mv_y_qp[1:0] == 2'd3)) ? 10'sd1 : 10'sd0);
+                            base_mv_x         <= init_base_x;
+                            base_mv_y         <= init_base_y;
+                            tz_best_sad_r     <= {COST_W{1'b0}};
+                            cur_best_mv_x     <= eval_mv_x_qp;
+                            cur_best_mv_y     <= eval_mv_y_qp;
+                            win_mv_x          <= eval_mv_x_qp;
+                            win_mv_y          <= eval_mv_y_qp;
+                            mvp_x_qp_r        <= (^mvp_x_qp === 1'bx) ? eval_mv_x_qp : mvp_x_qp;
+                            mvp_y_qp_r        <= (^mvp_y_qp === 1'bx) ? eval_mv_y_qp : mvp_y_qp;
+                        end else begin
+                            init_base_x = tz_best_mv_x;
+                            init_base_y = tz_best_mv_y;
+                            base_mv_x         <= tz_best_mv_x;
+                            base_mv_y         <= tz_best_mv_y;
+                            tz_best_sad_r     <= {{(COST_W-BEST_SAD_W){1'b0}}, tz_best_sad};
+                            cur_best_mv_x     <= {tz_best_mv_x, 2'b00};
+                            cur_best_mv_y     <= {tz_best_mv_y, 2'b00};
+                            win_mv_x          <= {tz_best_mv_x, 2'b00};
+                            win_mv_y          <= {tz_best_mv_y, 2'b00};
+                            mvp_x_qp_r        <= (^mvp_x_qp === 1'bx) ? {tz_best_mv_x, 2'b00} : mvp_x_qp;
+                            mvp_y_qp_r        <= (^mvp_y_qp === 1'bx) ? {tz_best_mv_y, 2'b00} : mvp_y_qp;
+                        end
+                        lambda_motion_r   <= (^lambda_motion_q8 === 1'bx) ? 18'd0 : lambda_motion_q8;
+
+                        if ((^cu_size_log2 === 1'bx) || (cu_size_log2 < 3'd3)) begin
+                            size_mode_r <= 2'd0;
+                        end else if (cu_size_log2 == 3'd3) begin
+                            size_mode_r <= 2'd1;
+                        end else if (cu_size_log2 == 3'd4) begin
+                            size_mode_r <= 2'd2;
+                        end else begin
+                            size_mode_r <= 2'd3;
+                        end
+
+                        for (c = 0; c < 9; c = c + 1) cand_sad[c] <= 14'd0;
+
+                        if ((eff_mode == 2'd0) && (tz_best_sad == {BEST_SAD_W{1'b0}})) begin
                             fme_mv_x <= {tz_best_mv_x, 2'b00};
                             fme_mv_y <= {tz_best_mv_y, 2'b00};
-                            fme_sad  <= 0;
+                            fme_sad  <= {BEST_SAD_W{1'b0}};
                             fme_done <= 1'b1;
                             state    <= S_IDLE;
                         end else begin
-                            ref_req_x <= $signed({1'b0, cu_x}) + tz_best_mv_x - 12'sd4;
-                            ref_req_y <= $signed({1'b0, cu_y}) + tz_best_mv_y - 12'sd4;
-                            ref_req_valid <= 1;
-                            state <= S_REQ;
+                            best_cost         <= (eff_mode != 2'd0) ? {COST_W{1'b1}} : ({{(COST_W-BEST_SAD_W){1'b0}}, tz_best_sad} + tz_rate_cost);
+                            best_sad_scaled_r <= (eff_mode != 2'd0) ? {COST_W{1'b0}} : {{(COST_W-BEST_SAD_W){1'b0}}, tz_best_sad};
+                            is_qpel           <= (eff_mode == 2'd2) && eff_bi_ref;
+                            tile_idx          <= 2'd0;
+                            ref_req_x         <= $signed({1'b0, cu_x}) + $signed({{(12-MV_W){init_base_x[MV_W-1]}}, init_base_x}) - 12'sd4;
+                            ref_req_y         <= $signed({1'b0, cu_y}) + $signed({{(12-MV_W){init_base_y[MV_W-1]}}, init_base_y}) - 12'sd4;
+                            ref_req_valid     <= 1'b1;
+                            state             <= S_REQ;
                         end
                     end
                 end
-                
+
                 S_REQ: begin
-                    if (ref_req_valid && ref_req_ready) begin
-                        ref_req_valid <= 0;
-                        state <= S_WAIT_REF;
+                    if (ref_req_valid && eff_ref_req_ready) begin
+                        ref_req_valid <= 1'b0;
+                        state         <= S_WAIT_REF;
                     end
                 end
-                
+
                 S_WAIT_REF: begin
                     if (ref_resp_valid) begin
-                        ref_12x12 <= ref_resp_y_flat;
-                        pt_cnt <= 0;
-                        sad_cnt <= 0;
-                        is_qpel <= 0;
-                        state <= S_HPEL_FEED;
+                        ref_12x12   <= ref_resp_y_flat;
+                        orig_tile_r <= (size_mode_r == 2'd0) ? orig_r : orig_tile_safe;
+                        pt_cnt      <= single_pass_r ? 4'd8 : 4'd0;
+                        sad_cnt     <= single_pass_r ? 4'd8 : 4'd0;
+                        state       <= S_FEED;
                     end
                 end
-                
-                S_HPEL_FEED, S_QPEL_FEED: begin
-                    if (pt_cnt < 7) begin
-                        pt_cnt <= pt_cnt + 1;
+
+                S_FEED: begin
+                    if (pt_cnt < max_pt_idx) begin
+                        pt_cnt <= pt_cnt + 4'd1;
                     end else begin
-                        state <= (state == S_HPEL_FEED) ? S_HPEL_WAIT : S_QPEL_WAIT;
+                        state <= S_WAIT;
                     end
                 end
-                
-                S_HPEL_WAIT, S_QPEL_WAIT: begin
-                    if (sad_valid_out && sad_cnt == 7) begin
-                        if (state == S_HPEL_WAIT) begin
-                            is_qpel <= 1;
-                            pt_cnt <= 0;
-                            sad_cnt <= 0;
-                            state <= S_QPEL_FEED;
+
+                S_WAIT: begin
+                    if (sad_valid_out && (sad_cnt == max_pt_idx)) begin
+                        if (tile_idx < num_tiles_m1) begin
+                            tile_idx <= tile_idx + 2'd1;
+                            begin : next_tile_req
+                                reg [1:0] nxt;
+                                reg [4:0] nx_off, ny_off;
+                                nxt    = tile_idx + 2'd1;
+                                nx_off = (size_mode_r == 2'd1) ? {2'b00, nxt[0], 2'b00} :
+                                         (size_mode_r == 2'd2) ? {1'b0,  nxt[0], 3'b000} :
+                                         (size_mode_r == 2'd3) ? {       nxt[0], 4'b0000} : 5'd0;
+                                ny_off = (size_mode_r == 2'd1) ? {2'b00, nxt[1], 2'b00} :
+                                         (size_mode_r == 2'd2) ? {1'b0,  nxt[1], 3'b000} :
+                                         (size_mode_r == 2'd3) ? {       nxt[1], 4'b0000} : 5'd0;
+                                ref_req_x     <= $signed({1'b0, cu_x_r}) + $signed({7'd0, nx_off}) +
+                                                 $signed({{(12-MV_W){base_mv_x[MV_W-1]}}, base_mv_x}) - 12'sd4;
+                                ref_req_y     <= $signed({1'b0, cu_y_r}) + $signed({7'd0, ny_off}) +
+                                                 $signed({{(12-MV_W){base_mv_y[MV_W-1]}}, base_mv_y}) - 12'sd4;
+                            end
+                            ref_req_valid <= 1'b1;
+                            state         <= S_REQ;
                         end else begin
-                            fme_mv_x <= (sad_val < best_sad) ? target_mv_x_delay[5] : cur_best_mv_x;
-                            fme_mv_y <= (sad_val < best_sad) ? target_mv_y_delay[5] : cur_best_mv_y;
-                            fme_sad  <= (sad_val < best_sad) ? sad_val : best_sad;
-                            fme_done <= 1;
-                            state <= S_IDLE;
+                            pick_idx      <= single_pass_r ? 4'd8 : 4'd0;
+                            pick_issue_en <= 1'b1;
+                            p1_valid      <= 1'b0;
+                            p2_valid      <= 1'b0;
+                            if ((!is_qpel && (size_mode_r != 2'd0)) || (mode_r != 2'd0)) begin
+                                best_cost <= {COST_W{1'b1}}; // Exact 4-tile apples-to-apples comparison
+                            end
+                            state <= S_PICK_BEST;
                         end
+                    end
+                end
+
+                S_PICK_BEST: begin
+                    // Stage 0 -> Stage 1 (MV offset + MVD bits + scaled SAD)
+                    if (pick_issue_en) begin
+                        p1_valid      <= 1'b1;
+                        p1_is_pt8     <= (pick_idx == 4'd8);
+                        p1_is_last    <= (pick_idx == max_pt_idx);
+                        p1_mv_x       <= pick_mv_x_s0;
+                        p1_mv_y       <= pick_mv_y_s0;
+                        p1_mvd_bits   <= pick_mvd_bits_s0;
+                        p1_sad_scaled <= pick_sad_scaled_s0;
+                        if (pick_idx < max_pt_idx) begin
+                            pick_idx <= pick_idx + 4'd1;
+                        end else begin
+                            pick_issue_en <= 1'b0;
+                        end
+                    end else begin
+                        p1_valid <= 1'b0;
+                    end
+
+                    // Stage 1 -> Stage 2 (DSP multiply registered into p2_rate_cost)
+                    p2_valid <= (p2_valid && p2_is_last) ? 1'b0 : p1_valid;
+                    if (p1_valid) begin
+                        p2_is_pt8     <= p1_is_pt8;
+                        p2_is_last    <= p1_is_last;
+                        p2_mv_x       <= p1_mv_x;
+                        p2_mv_y       <= p1_mv_y;
+                        p2_sad_scaled <= p1_sad_scaled;
+                        p2_rate_cost  <= p2_rate_prod_w[COST_W+7:8];
+                    end
+
+                    // Stage 2 -> Stage 3 (Compare against running best & transition on last)
+                    if (p2_valid) begin
+                        if (p2_improves) begin
+                            best_cost         <= p2_cost;
+                            best_sad_scaled_r <= p2_sad_scaled;
+                            win_mv_x          <= p2_mv_x;
+                            win_mv_y          <= p2_mv_y;
+                        end
+                        if (p2_is_last) begin
+                            state <= S_PICK_DONE;
+                        end
+                    end
+                end
+
+                S_PICK_DONE: begin
+                    if ((mode_r == 2'd0) && !is_qpel) begin
+                        cur_best_mv_x <= win_mv_x;
+                        cur_best_mv_y <= win_mv_y;
+                        is_qpel       <= 1'b1;
+                        tile_idx      <= 2'd0;
+                        for (c = 0; c < 9; c = c + 1) cand_sad[c] <= 14'd0;
+                        ref_req_x     <= $signed({1'b0, cu_x_r}) + $signed({{(12-MV_W){base_mv_x[MV_W-1]}}, base_mv_x}) - 12'sd4;
+                        ref_req_y     <= $signed({1'b0, cu_y_r}) + $signed({{(12-MV_W){base_mv_y[MV_W-1]}}, base_mv_y}) - 12'sd4;
+                        ref_req_valid <= 1'b1;
+                        state         <= S_REQ;
+                    end else begin
+                        fme_mv_x <= win_mv_x;
+                        fme_mv_y <= win_mv_y;
+                        if ((mode_r == 2'd0) && (win_mv_x == {base_mv_x, 2'b00}) && (win_mv_y == {base_mv_y, 2'b00}) && (size_mode_r != 2'd0)) begin
+                            fme_sad <= tz_best_sad_r[BEST_SAD_W-1:0];
+                        end else begin
+                            fme_sad <= best_sad_scaled_r[BEST_SAD_W-1:0];
+                        end
+                        fme_done <= 1'b1;
+                        state    <= S_IDLE;
                     end
                 end
 

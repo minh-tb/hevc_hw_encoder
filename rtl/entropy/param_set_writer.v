@@ -69,6 +69,8 @@ module param_set_writer #(
     input  wire        cfg_tiles_en,
     input  wire        cfg_wpp_en,
     input  wire        cfg_db_ctrl_en,
+    input  wire signed [3:0] cfg_db_beta_offset_div2,
+    input  wire signed [3:0] cfg_db_tc_offset_div2,
 
     output wire        rbsp_valid,
     input  wire        rbsp_ready,
@@ -100,6 +102,8 @@ module param_set_writer #(
     wire dqd_known   = (^cfg_diff_cu_qp_depth === 1'b0) || (^cfg_diff_cu_qp_depth === 1'b1);
     wire cbo_known   = (^cfg_cb_qp_off      === 1'b0) || (^cfg_cb_qp_off      === 1'b1);
     wire cro_known   = (^cfg_cr_qp_off      === 1'b0) || (^cfg_cr_qp_off      === 1'b1);
+    wire dbb_known   = (^cfg_db_beta_offset_div2 === 1'b0) || (^cfg_db_beta_offset_div2 === 1'b1);
+    wire dbt_known   = (^cfg_db_tc_offset_div2   === 1'b0) || (^cfg_db_tc_offset_div2   === 1'b1);
     wire ast_known   = (^aud_slice_type     === 1'b0) || (^aud_slice_type     === 1'b1);
     wire shy_known   = (^sei_hash_y         === 1'b0) || (^sei_hash_y         === 1'b1);
     wire shcb_known  = (^sei_hash_cb        === 1'b0) || (^sei_hash_cb        === 1'b1);
@@ -138,6 +142,8 @@ module param_set_writer #(
     wire        eff_tiles_en = (cfg_tiles_en === 1'b1);
     wire        eff_wpp_en   = (cfg_wpp_en === 1'b1);
     wire        eff_db_ctrl  = (cfg_db_ctrl_en === 1'b1);
+    wire signed [3:0] eff_db_beta = dbb_known ? cfg_db_beta_offset_div2 : 4'sd0;
+    wire signed [3:0] eff_db_tc   = dbt_known ? cfg_db_tc_offset_div2   : 4'sd0;
 
     wire [1:0]  eff_aud_st   = ast_known  ? aud_slice_type : 2'd2;
     wire [31:0] eff_hash_y   = shy_known  ? sei_hash_y     : 32'd0;
@@ -309,9 +315,18 @@ module param_set_writer #(
                     6'd7:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {30'd0, eff_dq_depth}; end // diff_cu_qp_delta_depth
                     6'd8:  begin next_cmd_type = CMD_SE;   next_cmd_val   = {{27{eff_cb_off[4]}}, eff_cb_off}; end // pps_cb_qp_offset
                     6'd9:  begin next_cmd_type = CMD_SE;   next_cmd_val   = {{27{eff_cr_off[4]}}, eff_cr_off}; end // pps_cr_qp_offset
-                    6'd10: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd10; next_cmd_val = {22'd0, 1'b0, eff_wp_en, eff_wbp_en, eff_tqb_en, eff_tiles_en, eff_wpp_en, 1'b1, eff_db_ctrl, 1'b0, 1'b0}; end
-                    6'd11: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_parallel_merge_level_minus2
-                    6'd12: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; end // slice_segment_header_ext=0, pps_ext=0
+                    6'd10: begin
+                        next_cmd_type  = CMD_BITS;
+                        next_cmd_nbits = 6'd8;
+                        next_cmd_val   = {24'd0, 1'b0, eff_wp_en, eff_wbp_en, eff_tqb_en, eff_tiles_en, eff_wpp_en, 1'b1, eff_db_ctrl};
+                        next_step      = eff_db_ctrl ? 6'd11 : 6'd14;
+                    end
+                    6'd11: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'b10; end // deblocking_filter_override_enabled_flag=1, pps_deblocking_filter_disabled_flag=0
+                    6'd12: begin next_cmd_type = CMD_SE;   next_cmd_val   = {{28{eff_db_beta[3]}}, eff_db_beta}; end // pps_beta_offset_div2
+                    6'd13: begin next_cmd_type = CMD_SE;   next_cmd_val   = {{28{eff_db_tc[3]}}, eff_db_tc}; end // pps_tc_offset_div2
+                    6'd14: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; end // pps_scaling_list_data_present=0, lists_modification_present=0
+                    6'd15: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_parallel_merge_level_minus2
+                    6'd16: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; end // slice_segment_header_ext=0, pps_ext=0
                     default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
                 endcase
             end

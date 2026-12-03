@@ -221,6 +221,31 @@ module tb_b_frame_encoder;
 `else
     localparam TB_SEI_HASH_EN = 1'b0;
 `endif
+`ifdef CFG_MVD_L1_ZERO
+    localparam TB_MVD_L1_ZERO = 1'b1;
+`else
+    localparam TB_MVD_L1_ZERO = 1'b0;
+`endif
+`ifdef CFG_DB_CTRL_EN
+    localparam TB_DB_CTRL_EN = 1'b1;
+`else
+    localparam TB_DB_CTRL_EN = 1'b0;
+`endif
+`ifdef CFG_RT_FAST_MODE
+    localparam TB_RT_FAST_MODE = 1'b1;
+`else
+    localparam TB_RT_FAST_MODE = 1'b0;
+`endif
+`ifdef CFG_DB_BETA_OFF
+    localparam signed [3:0] TB_DB_BETA_OFF = `CFG_DB_BETA_OFF;
+`else
+    localparam signed [3:0] TB_DB_BETA_OFF = 4'sd0;
+`endif
+`ifdef CFG_DB_TC_OFF
+    localparam signed [3:0] TB_DB_TC_OFF = `CFG_DB_TC_OFF;
+`else
+    localparam signed [3:0] TB_DB_TC_OFF = 4'sd0;
+`endif
 
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
     hevc_encoder_top #(
@@ -280,6 +305,11 @@ module tb_b_frame_encoder;
         .cfg_aud_enable(TB_AUD_EN),
         .cfg_vui_enable(TB_VUI_EN),
         .cfg_sei_hash_enable(TB_SEI_HASH_EN),
+        .cfg_mvd_l1_zero(TB_MVD_L1_ZERO),
+        .cfg_db_ctrl_en(TB_DB_CTRL_EN),
+        .cfg_rt_fast_mode(TB_RT_FAST_MODE),
+        .cfg_db_beta_offset_div2(TB_DB_BETA_OFF),
+        .cfg_db_tc_offset_div2(TB_DB_TC_OFF),
         .cfg_crop_right_px(TB_CROP_RIGHT),
         .cfg_crop_bottom_px(TB_CROP_BOTTOM),
         .status_vbv_fullness_pct()

@@ -106,6 +106,8 @@ module tb_inloop_filters;
         logic [1535:0] cu_map_qp;
         logic [255:0]  cu_map_edge_ver;
         logic [255:0]  cu_map_edge_hor;
+        logic signed [3:0] beta_offset_div2 = 4'sd0;
+        logic signed [3:0] tc_offset_div2   = 4'sd0;
         assign cu_map_edge_ver = {256{1'b1}};
         assign cu_map_edge_hor = {256{1'b1}};
 

@@ -22,6 +22,8 @@ module tb_db_filter_luma;
     // Inputs
     logic [1:0]  bs;
     logic [5:0]  edge_qp;
+    logic signed [3:0] beta_offset_div2 = 4'sd0;
+    logic signed [3:0] tc_offset_div2   = 4'sd0;
     logic [`PIXEL_WIDTH-1:0] p0, p1, p2, p3;
     logic [`PIXEL_WIDTH-1:0] q0, q1, q2, q3;
 
