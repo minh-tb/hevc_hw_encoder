@@ -672,7 +672,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>38801ee6</spirit:value>
+            <spirit:value>3ffe089d</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -688,7 +688,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>38801ee6</spirit:value>
+            <spirit:value>3ffe089d</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -2121,6 +2121,11 @@
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
+        <spirit:name>src/rdoq_sdh_cg.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
         <spirit:name>src/recon_unit.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
@@ -2203,7 +2208,7 @@
       <spirit:file>
         <spirit:name>src/hevc_encoder_axi_top.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
-        <spirit:userFileType>CHECKSUM_ce4304fa</spirit:userFileType>
+        <spirit:userFileType>CHECKSUM_93690154</spirit:userFileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
@@ -2452,6 +2457,11 @@
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
+        <spirit:name>src/rdoq_sdh_cg.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
         <spirit:name>src/recon_unit.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
@@ -2657,14 +2667,14 @@
       <xilinx:vendorDisplayName>UIT</xilinx:vendorDisplayName>
       <xilinx:vendorURL>https://uit.edu.vn</xilinx:vendorURL>
       <xilinx:coreRevision>1</xilinx:coreRevision>
-      <xilinx:coreCreationDateTime>2026-12-02T16:10:22Z</xilinx:coreCreationDateTime>
+      <xilinx:coreCreationDateTime>2026-12-06T12:36:03Z</xilinx:coreCreationDateTime>
     </xilinx:coreExtensions>
     <xilinx:packagingInfo>
       <xilinx:xilinxVersion>2026.1</xilinx:xilinxVersion>
       <xilinx:checksum xilinx:scope="busInterfaces" xilinx:value="45de688c"/>
       <xilinx:checksum xilinx:scope="addressSpaces" xilinx:value="69bc2842"/>
       <xilinx:checksum xilinx:scope="memoryMaps" xilinx:value="238fe90c"/>
-      <xilinx:checksum xilinx:scope="fileGroups" xilinx:value="c356a0d2"/>
+      <xilinx:checksum xilinx:scope="fileGroups" xilinx:value="ae6cadac"/>
       <xilinx:checksum xilinx:scope="ports" xilinx:value="5084528c"/>
       <xilinx:checksum xilinx:scope="hdlParameters" xilinx:value="29b0a8c8"/>
       <xilinx:checksum xilinx:scope="parameters" xilinx:value="e6e20369"/>

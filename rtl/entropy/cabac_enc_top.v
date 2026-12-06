@@ -100,6 +100,15 @@ module cabac_enc_top #(
     input  wire [1:0]  coeff_scan_mode,
     input  wire        tu_cg_mask_en,
     input  wire [63:0] tu_cg_nonzero_mask,
+    input  wire        real_cbf_en,
+    input  wire        cu_cbf_cb,
+    input  wire        cu_cbf_cr,
+    input  wire        sdh_en,
+    input  wire        ts_en,
+    input  wire        tu_ts_flag,
+    input  wire        dqp_en,
+    input  wire        cu_code_dqp,
+    input  wire signed [6:0] cu_dqp_val,
     output wire        coeff_rd_en,
     output wire [11:0] coeff_rd_addr,
     input  wire signed [COEFF_W-1:0] coeff_rd_data,
@@ -380,6 +389,15 @@ module cabac_enc_top #(
         .scan_mode         (coeff_scan_mode),
         .tu_cg_mask_en     (tu_cg_mask_en),
         .tu_cg_nonzero_mask(tu_cg_nonzero_mask),
+        .real_cbf_en       (real_cbf_en),
+        .cu_cbf_cb         (cu_cbf_cb),
+        .cu_cbf_cr         (cu_cbf_cr),
+        .sdh_en            (sdh_en),
+        .ts_en             (ts_en),
+        .tu_ts_flag        (tu_ts_flag),
+        .dqp_en            (dqp_en),
+        .cu_code_dqp       (cu_code_dqp),
+        .cu_dqp_val        (cu_dqp_val),
         .coeff_rd_en   (coeff_rd_en),
         .coeff_rd_addr (coeff_rd_addr),
         .coeff_rd_data (coeff_rd_data),
@@ -423,15 +441,15 @@ module cabac_enc_top #(
     wire eff_ctu_sao_delay_en = (ctu_sao_delay_en === 1'b1);
     wire eff_ctu_bin_drain_en = (ctu_bin_drain_en === 1'b1);
 
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] ctu_bin_ram_0 [0:8191];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] ctu_bin_ram_1 [0:8191];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] ctu_bin_ram_0 [0:65535];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] ctu_bin_ram_1 [0:65535];
 
     reg        bin_wr_bank;
     reg        bin_rd_bank;
     reg [1:0]  bin_bank_full;
-    reg [12:0] bin_wr_ptr;
-    reg [12:0] bin_rd_ptr;
-    reg [12:0] bin_bank_len [0:1];
+    reg [15:0] bin_wr_ptr;
+    reg [15:0] bin_rd_ptr;
+    reg [15:0] bin_bank_len [0:1];
     reg [9:0]  bin_ram_rdata_0_q;
     reg [9:0]  bin_ram_rdata_1_q;
     reg        bin_rd_bank_q;
@@ -448,12 +466,12 @@ module cabac_enc_top #(
                                sp_bin_valid ? sp_is_ep : sf_is_ep;
 
     assign      ctu_bin_wr_ready = !bin_bank_full[bin_wr_bank];
-    assign      cu_bin_rdy   = eff_ctu_sao_delay_en ? (!bin_bank_full[bin_wr_bank] && (bin_wr_ptr < 13'd8191)) : be_skid_in_ready;
+    assign      cu_bin_rdy   = eff_ctu_sao_delay_en ? (!bin_bank_full[bin_wr_bank] && (bin_wr_ptr < 16'd65535)) : be_skid_in_ready;
 
     wire        bin_ram_we   = eff_ctu_sao_delay_en && cu_bin_valid && cu_bin_rdy;
     wire [9:0]  bin_ram_wdata = {cu_bin_is_ep, cu_bin_value, cu_bin_ctx_id};
 
-    wire [12:0] rd_bank_len     = bin_bank_len[bin_rd_bank];
+    wire [15:0] rd_bank_len     = bin_bank_len[bin_rd_bank];
     wire        drain_has_data  = bin_bank_full[bin_rd_bank] && (bin_rd_ptr < rd_bank_len);
     wire        drain_bin_valid = eff_ctu_sao_delay_en && eff_ctu_bin_drain_en && !ss_bin_valid
                                 && drain_has_data && drain_prefetched_valid;
@@ -462,7 +480,7 @@ module cabac_enc_top #(
                                    ? (eff_ctu_bin_drain_en && bin_bank_full[bin_rd_bank] && !drain_has_data)
                                    : 1'b1;
 
-    wire [12:0] bin_rd_addr_mux = drain_bin_fire ? (bin_rd_ptr + 13'd1) : bin_rd_ptr;
+    wire [15:0] bin_rd_addr_mux = drain_bin_fire ? (bin_rd_ptr + 16'd1) : bin_rd_ptr;
 
     always @(posedge clk) begin
         if (bin_ram_we && !bin_wr_bank)
@@ -479,29 +497,29 @@ module cabac_enc_top #(
             bin_wr_bank            <= 1'b0;
             bin_rd_bank            <= 1'b0;
             bin_bank_full          <= 2'b00;
-            bin_wr_ptr             <= 13'd0;
-            bin_rd_ptr             <= 13'd0;
-            bin_bank_len[0]        <= 13'd0;
-            bin_bank_len[1]        <= 13'd0;
+            bin_wr_ptr             <= 16'd0;
+            bin_rd_ptr             <= 16'd0;
+            bin_bank_len[0]        <= 16'd0;
+            bin_bank_len[1]        <= 16'd0;
             drain_prefetched_valid <= 1'b0;
         end else if (slice_init) begin
             bin_wr_bank            <= 1'b0;
             bin_rd_bank            <= 1'b0;
             bin_bank_full          <= 2'b00;
-            bin_wr_ptr             <= 13'd0;
-            bin_rd_ptr             <= 13'd0;
-            bin_bank_len[0]        <= 13'd0;
-            bin_bank_len[1]        <= 13'd0;
+            bin_wr_ptr             <= 16'd0;
+            bin_rd_ptr             <= 16'd0;
+            bin_bank_len[0]        <= 16'd0;
+            bin_bank_len[1]        <= 16'd0;
             drain_prefetched_valid <= 1'b0;
         end else begin
             // Write-bank control (syntax_cu/pred/coeff -> ctu_bin_ram[bin_wr_bank])
             if (eff_ctu_sao_delay_en && ctu_fe_done) begin
-                bin_bank_len[bin_wr_bank]  <= bin_wr_ptr + (bin_ram_we ? 13'd1 : 13'd0);
+                bin_bank_len[bin_wr_bank]  <= bin_wr_ptr + (bin_ram_we ? 16'd1 : 16'd0);
                 bin_bank_full[bin_wr_bank] <= 1'b1;
                 bin_wr_bank                <= ~bin_wr_bank;
-                bin_wr_ptr                 <= 13'd0;
+                bin_wr_ptr                 <= 16'd0;
             end else if (bin_ram_we) begin
-                bin_wr_ptr <= bin_wr_ptr + 13'd1;
+                bin_wr_ptr <= bin_wr_ptr + 16'd1;
             end
 
             // Read-bank control (ctu_bin_ram[bin_rd_bank] -> bin_encoder)
@@ -510,11 +528,11 @@ module cabac_enc_top #(
                     bin_bank_full[bin_rd_bank] <= 1'b0;
                     bin_rd_bank                <= ~bin_rd_bank;
                 end
-                bin_rd_ptr             <= 13'd0;
+                bin_rd_ptr             <= 16'd0;
                 drain_prefetched_valid <= 1'b0;
             end else begin
                 if (drain_bin_fire)
-                    bin_rd_ptr <= bin_rd_ptr + 13'd1;
+                    bin_rd_ptr <= bin_rd_ptr + 16'd1;
                 // Track when bin_ram_rdata_q holds already-committed RAM data at bin_rd_addr_mux.
                 drain_prefetched_valid <= bin_bank_full[bin_rd_bank] && (bin_rd_addr_mux < rd_bank_len);
             end

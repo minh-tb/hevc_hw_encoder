@@ -63,6 +63,7 @@ module param_set_writer #(
     input  wire [1:0]  cfg_diff_cu_qp_depth,
     input  wire signed [4:0] cfg_cb_qp_off,
     input  wire signed [4:0] cfg_cr_qp_off,
+    input  wire        cfg_slice_chroma_qp_en,
     input  wire        cfg_wp_en,
     input  wire        cfg_wbp_en,
     input  wire        cfg_tq_bypass_en,
@@ -135,8 +136,9 @@ module param_set_writer #(
     wire        eff_cqd_en   = (cfg_cu_qp_delta_en === 1'b1);
     wire [1:0]  eff_dq_depth = dqd_known ? cfg_diff_cu_qp_depth : 2'd0;
     wire signed [4:0] eff_cb_off = cbo_known ? cfg_cb_qp_off    : 5'sd0;
-    wire signed [4:0] eff_cr_off = cro_known ? cfg_cr_qp_off    : 5'sd0;
-    wire        eff_wp_en    = (cfg_wp_en === 1'b1);
+    wire signed [4:0] eff_cr_off     = cro_known ? cfg_cr_qp_off    : 5'sd0;
+    wire              eff_slc_cqp_en = (cfg_slice_chroma_qp_en === 1'b1);
+    wire              eff_wp_en      = (cfg_wp_en === 1'b1);
     wire        eff_wbp_en   = (cfg_wbp_en === 1'b1);
     wire        eff_tqb_en   = (cfg_tq_bypass_en === 1'b1);
     wire        eff_tiles_en = (cfg_tiles_en === 1'b1);
@@ -318,7 +320,7 @@ module param_set_writer #(
                     6'd10: begin
                         next_cmd_type  = CMD_BITS;
                         next_cmd_nbits = 6'd8;
-                        next_cmd_val   = {24'd0, 1'b0, eff_wp_en, eff_wbp_en, eff_tqb_en, eff_tiles_en, eff_wpp_en, 1'b1, eff_db_ctrl};
+                        next_cmd_val   = {24'd0, eff_slc_cqp_en, eff_wp_en, eff_wbp_en, eff_tqb_en, eff_tiles_en, eff_wpp_en, 1'b1, eff_db_ctrl};
                         next_step      = eff_db_ctrl ? 6'd11 : 6'd14;
                     end
                     6'd11: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'b10; end // deblocking_filter_override_enabled_flag=1, pps_deblocking_filter_disabled_flag=0

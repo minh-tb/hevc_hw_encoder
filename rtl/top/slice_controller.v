@@ -33,6 +33,14 @@ module slice_controller #(
     input  wire         cfg_db_ctrl_en,
     input  wire signed [3:0] cfg_db_beta_offset_div2,
     input  wire signed [3:0] cfg_db_tc_offset_div2,
+    input  wire         cfg_sdh_en,
+    input  wire         cfg_ts_en,
+    input  wire         cfg_cu_qp_delta_en,
+    input  wire         cfg_slice_chroma_qp_en,
+    input  wire signed [4:0] cfg_pps_cb_qp_off,
+    input  wire signed [4:0] cfg_pps_cr_qp_off,
+    input  wire signed [4:0] cfg_slice_cb_qp_off,
+    input  wire signed [4:0] cfg_slice_cr_qp_off,
     input  wire         pic_hash_valid,
     input  wire [31:0]  pic_hash_y,
     input  wire [31:0]  pic_hash_cb,
@@ -91,10 +99,22 @@ module slice_controller #(
     wire eff_sei_hash_en = (cfg_sei_hash_enable === 1'b1);
     wire eff_mvd_l1_zero = (cfg_mvd_l1_zero === 1'b1);
     wire eff_db_ctrl_en  = (cfg_db_ctrl_en === 1'b1);
+    wire eff_sdh_en      = (cfg_sdh_en === 1'b1);
+    wire eff_ts_en       = (cfg_ts_en === 1'b1);
+    wire eff_cqd_en      = (cfg_cu_qp_delta_en === 1'b1);
+    wire eff_slc_cqp_en  = (cfg_slice_chroma_qp_en === 1'b1);
     wire dbb_known       = (^cfg_db_beta_offset_div2 === 1'b0) || (^cfg_db_beta_offset_div2 === 1'b1);
     wire dbt_known       = (^cfg_db_tc_offset_div2   === 1'b0) || (^cfg_db_tc_offset_div2   === 1'b1);
-    wire signed [3:0] eff_db_beta = dbb_known ? cfg_db_beta_offset_div2 : 4'sd0;
-    wire signed [3:0] eff_db_tc   = dbt_known ? cfg_db_tc_offset_div2   : 4'sd0;
+    wire pcbo_known      = (^cfg_pps_cb_qp_off   === 1'b0) || (^cfg_pps_cb_qp_off   === 1'b1);
+    wire pcro_known      = (^cfg_pps_cr_qp_off   === 1'b0) || (^cfg_pps_cr_qp_off   === 1'b1);
+    wire scbo_known      = (^cfg_slice_cb_qp_off === 1'b0) || (^cfg_slice_cb_qp_off === 1'b1);
+    wire scro_known      = (^cfg_slice_cr_qp_off === 1'b0) || (^cfg_slice_cr_qp_off === 1'b1);
+    wire signed [3:0] eff_db_beta = dbb_known  ? cfg_db_beta_offset_div2 : 4'sd0;
+    wire signed [3:0] eff_db_tc   = dbt_known  ? cfg_db_tc_offset_div2   : 4'sd0;
+    wire signed [4:0] eff_pps_cb  = pcbo_known ? cfg_pps_cb_qp_off       : 5'sd0;
+    wire signed [4:0] eff_pps_cr  = pcro_known ? cfg_pps_cr_qp_off       : 5'sd0;
+    wire signed [4:0] eff_slc_cb  = scbo_known ? cfg_slice_cb_qp_off     : 5'sd0;
+    wire signed [4:0] eff_slc_cr  = scro_known ? cfg_slice_cr_qp_off     : 5'sd0;
     wire eff_hash_valid  = (pic_hash_valid === 1'b1);
 
     // Latched frame parameters (captured at frame_start)
@@ -110,6 +130,14 @@ module slice_controller #(
     reg         latched_db_ctrl_en;
     reg signed [3:0] latched_db_beta;
     reg signed [3:0] latched_db_tc;
+    reg         latched_sdh_en;
+    reg         latched_ts_en;
+    reg         latched_cqd_en;
+    reg         latched_slc_cqp_en;
+    reg signed [4:0] latched_pps_cb_off;
+    reg signed [4:0] latched_pps_cr_off;
+    reg signed [4:0] latched_slc_cb_off;
+    reg signed [4:0] latched_slc_cr_off;
 
     wire is_irap = (latched_nal_type >= 6'd16) && (latched_nal_type <= 6'd23);
     wire is_idr  = (latched_nal_type == 6'd19) || (latched_nal_type == 6'd20);
@@ -170,15 +198,16 @@ module slice_controller #(
         .cfg_ltrp_en       (1'b0),
         .cfg_tmvp_en       (1'b0),
         .cfg_dep_slice_en  (1'b0),
-        .cfg_sdh_en        (1'b0),
+        .cfg_sdh_en        (latched_sdh_en),
         .cfg_num_ref_l0_m1 (4'd0),
         .cfg_num_ref_l1_m1 (4'd0),
         .cfg_init_qp_m26   (7'sd0),
-        .cfg_ts_en         (1'b0),
-        .cfg_cu_qp_delta_en(1'b0),
+        .cfg_ts_en         (latched_ts_en),
+        .cfg_cu_qp_delta_en(latched_cqd_en),
         .cfg_diff_cu_qp_depth(2'd0),
-        .cfg_cb_qp_off     (5'sd0),
-        .cfg_cr_qp_off     (5'sd0),
+        .cfg_cb_qp_off     (latched_pps_cb_off),
+        .cfg_cr_qp_off     (latched_pps_cr_off),
+        .cfg_slice_chroma_qp_en(latched_slc_cqp_en),
         .cfg_wp_en         (1'b0),
         .cfg_wbp_en        (1'b0),
         .cfg_tq_bypass_en  (1'b0),
@@ -228,13 +257,13 @@ module slice_controller #(
         .packer_idle   (hdr_packer_idle)
     );
 
-    reg [3:0] hdr_step;
+    reg [4:0] hdr_step;
     reg       hdr_pack_done;
     reg       hdr_step_last;
     reg [1:0] hdr_next_type;
     reg [31:0] hdr_next_val;
     reg [5:0] hdr_next_nbits;
-    reg [3:0] hdr_next_step;
+    reg [4:0] hdr_next_step;
 
     wire signed [6:0] slice_qp_delta = $signed({1'b0, latched_qp}) - 7'sd26;
 
@@ -243,70 +272,81 @@ module slice_controller #(
         hdr_next_type  = CMD_BITS;
         hdr_next_val   = 32'd0;
         hdr_next_nbits = 6'd1;
-        hdr_next_step  = hdr_step + 4'd1;
+        hdr_next_step  = hdr_step + 5'd1;
 
         case (hdr_step)
-            4'd0: begin // first_slice_segment_in_pic_flag = 1 (+ optional no_output_of_prior_pics_flag = 0)
+            5'd0: begin // first_slice_segment_in_pic_flag = 1 (+ optional no_output_of_prior_pics_flag = 0)
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = is_irap ? 6'd2 : 6'd1;
                 hdr_next_val   = is_irap ? 32'b10 : 32'b1;
             end
-            4'd1: begin // slice_pic_parameter_set_id = 0
+            5'd1: begin // slice_pic_parameter_set_id = 0
                 hdr_next_type = CMD_UE;
                 hdr_next_val  = 32'd0;
             end
-            4'd2: begin // slice_type (0=B, 1=P, 2=I)
+            5'd2: begin // slice_type (0=B, 1=P, 2=I)
                 hdr_next_type = CMD_UE;
                 hdr_next_val  = {30'd0, latched_slice_type};
-                hdr_next_step = is_idr ? 4'd5 : 4'd3;
+                hdr_next_step = is_idr ? 5'd5 : 5'd3;
             end
-            4'd3: begin // slice_pic_order_cnt_lsb (8-bit, non-IDR)
+            5'd3: begin // slice_pic_order_cnt_lsb (8-bit, non-IDR)
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = 6'd8;
                 hdr_next_val   = {24'd0, latched_poc[7:0]};
             end
-            4'd4: begin // short_term_ref_pic_set_sps_flag = 1
+            5'd4: begin // short_term_ref_pic_set_sps_flag = 1
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = 6'd1;
                 hdr_next_val   = 32'd1;
             end
-            4'd5: begin // slice_sao_luma_flag, slice_sao_chroma_flag
+            5'd5: begin // slice_sao_luma_flag, slice_sao_chroma_flag
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = 6'd2;
                 hdr_next_val   = {30'd0, {2{latched_sao_enable}}};
-                hdr_next_step  = (latched_slice_type == SLICE_I) ? 4'd8 : 4'd6;
+                hdr_next_step  = (latched_slice_type == SLICE_I) ? 5'd8 : 5'd6;
             end
-            4'd6: begin // num_ref_idx_active_override_flag=0 (+ mvd_l1_zero_flag in B-slice)
+            5'd6: begin // num_ref_idx_active_override_flag=0 (+ mvd_l1_zero_flag in B-slice)
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = (latched_slice_type == SLICE_B) ? 6'd2 : 6'd1;
                 hdr_next_val   = (latched_slice_type == SLICE_B) ? {30'd0, 1'b0, latched_mvd_l1_zero} : 32'd0;
             end
-            4'd7: begin // five_minus_max_num_merge_cand = 0
+            5'd7: begin // five_minus_max_num_merge_cand = 0
                 hdr_next_type = CMD_UE;
                 hdr_next_val  = 32'd0;
             end
-            4'd8: begin // slice_qp_delta (full QP 0..51)
+            5'd8: begin // slice_qp_delta (full QP 0..51)
                 hdr_next_type = CMD_SE;
                 hdr_next_val  = {{25{slice_qp_delta[6]}}, slice_qp_delta};
-                hdr_next_step = latched_db_ctrl_en ? 4'd9 : 4'd12;
+                hdr_next_step = latched_slc_cqp_en ? 5'd13 : (latched_db_ctrl_en ? 5'd9 : 5'd12);
             end
-            4'd9: begin // deblocking_filter_override_flag=1, slice_deblocking_filter_disabled_flag=0
+            5'd13: begin // slice_cb_qp_offset (Clause 7.3.6.1)
+                hdr_next_type = CMD_SE;
+                hdr_next_val  = {{27{latched_slc_cb_off[4]}}, latched_slc_cb_off};
+                hdr_next_step = 5'd14;
+            end
+            5'd14: begin // slice_cr_qp_offset (Clause 7.3.6.1)
+                hdr_next_type = CMD_SE;
+                hdr_next_val  = {{27{latched_slc_cr_off[4]}}, latched_slc_cr_off};
+                hdr_next_step = latched_db_ctrl_en ? 5'd9 : 5'd12;
+            end
+            5'd9: begin // deblocking_filter_override_flag=1, slice_deblocking_filter_disabled_flag=0
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = 6'd2;
                 hdr_next_val   = 32'b10;
             end
-            4'd10: begin // slice_beta_offset_div2
+            5'd10: begin // slice_beta_offset_div2
                 hdr_next_type = CMD_SE;
                 hdr_next_val  = {{28{latched_db_beta[3]}}, latched_db_beta};
             end
-            4'd11: begin // slice_tc_offset_div2
+            5'd11: begin // slice_tc_offset_div2
                 hdr_next_type = CMD_SE;
                 hdr_next_val  = {{28{latched_db_tc[3]}}, latched_db_tc};
             end
-            4'd12: begin // slice_loop_filter_across_slices_enabled_flag = 0
+            5'd12: begin // slice_loop_filter_across_slices_enabled_flag = 0
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = 6'd1;
                 hdr_next_val   = 32'd0;
+                hdr_next_step  = 5'd15;
             end
             default: begin // byte_alignment()
                 hdr_next_type = CMD_ALIGN;
@@ -398,12 +438,20 @@ module slice_controller #(
             latched_db_ctrl_en  <= 1'b0;
             latched_db_beta     <= 4'sd0;
             latched_db_tc       <= 4'sd0;
+            latched_sdh_en      <= 1'b0;
+            latched_ts_en       <= 1'b0;
+            latched_cqd_en      <= 1'b0;
+            latched_slc_cqp_en  <= 1'b0;
+            latched_pps_cb_off  <= 5'sd0;
+            latched_pps_cr_off  <= 5'sd0;
+            latched_slc_cb_off  <= 5'sd0;
+            latched_slc_cr_off  <= 5'sd0;
             hdr_bp_init         <= 1'b0;
             hdr_bp_cmd_valid    <= 1'b0;
             hdr_bp_cmd_type     <= CMD_BITS;
             hdr_bp_cmd_val      <= 32'd0;
             hdr_bp_cmd_nbits    <= 6'd1;
-            hdr_step            <= 4'd0;
+            hdr_step            <= 5'd0;
             hdr_pack_done       <= 1'b0;
         end else begin
             frame_done       <= 1'b0;
@@ -422,7 +470,7 @@ module slice_controller #(
                     wait_cnt         <= 3'd0;
                     hdr_bp_cmd_valid <= 1'b0;
                     hdr_pack_done    <= 1'b0;
-                    hdr_step         <= 4'd0;
+                    hdr_step         <= 5'd0;
                     if (frame_start) begin
                         latched_slice_type  <= frame_slice_type;
                         latched_nal_type    <= nal_type;
@@ -436,6 +484,14 @@ module slice_controller #(
                         latched_db_ctrl_en  <= eff_db_ctrl_en;
                         latched_db_beta     <= eff_db_beta;
                         latched_db_tc       <= eff_db_tc;
+                        latched_sdh_en      <= eff_sdh_en;
+                        latched_ts_en       <= eff_ts_en;
+                        latched_cqd_en      <= eff_cqd_en;
+                        latched_slc_cqp_en  <= eff_slc_cqp_en;
+                        latched_pps_cb_off  <= eff_pps_cb;
+                        latched_pps_cr_off  <= eff_pps_cr;
+                        latched_slc_cb_off  <= eff_slc_cb;
+                        latched_slc_cr_off  <= eff_slc_cr;
                     end
                 end
 
@@ -521,7 +577,7 @@ module slice_controller #(
                 S_HDR_PACK: begin
                     hdr_bp_init      <= 1'b1;
                     hdr_bp_cmd_valid <= 1'b0;
-                    hdr_step         <= 4'd0;
+                    hdr_step         <= 5'd0;
                     hdr_pack_done    <= 1'b0;
                     out_nal_type     <= latched_nal_type;
                     out_temporal_id  <= latched_temporal_id;

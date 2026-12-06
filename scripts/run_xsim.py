@@ -554,19 +554,23 @@ def run_xsim_profile(
     xelab_s = 0.0
 
     if not skip_compile:
+        files_f = build_dir / "xvlog_files.f"
+        all_sources = [header_pkg, *rtl_files, tb_file]
+        files_f.write_text(
+            "\n".join(str(p).replace("\\", "/") for p in all_sources) + "\n",
+            encoding="utf-8",
+        )
         xvlog_cmd: List[str] = [
             xvlog_exe,
             "-sv",
             "-i",
-            str(rtl_common),
+            str(rtl_common).replace("\\", "/"),
             "-i",
-            str(rtl_top),
+            str(rtl_top).replace("\\", "/"),
         ]
         for d in defines:
             xvlog_cmd.extend(["-d", d])
-        xvlog_cmd.append(str(header_pkg))
-        xvlog_cmd.extend(str(p) for p in rtl_files)
-        xvlog_cmd.append(str(tb_file))
+        xvlog_cmd.extend(["-f", str(files_f).replace("\\", "/")])
 
         print(f"[1/3] Compiling ({len(rtl_files) + 2} HDL files) with xvlog -sv...")
         rc, out, xvlog_s = run_tool_command(xvlog_cmd, build_dir, env, verbose=verbose)

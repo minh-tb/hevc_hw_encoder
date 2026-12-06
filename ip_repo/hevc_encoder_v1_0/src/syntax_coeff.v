@@ -41,6 +41,17 @@ module syntax_coeff #(
     input  wire                          tu_cg_mask_en,
     input  wire [63:0]                   tu_cg_nonzero_mask,
 
+    // ── Phase 3 extensions (X/Z-safe: default 0 preserves legacy TBs) ──────
+    input  wire                          real_cbf_en,
+    input  wire                          cu_cbf_cb,
+    input  wire                          cu_cbf_cr,
+    input  wire                          sdh_en,
+    input  wire                          ts_en,
+    input  wire                          tu_ts_flag,
+    input  wire                          dqp_en,
+    input  wire                          cu_code_dqp,
+    input  wire signed [6:0]             cu_dqp_val,
+
     // ── SRAM Read Port to coeff_buffer ──────────────────────────────────────
     output reg                           coeff_rd_en,
     output reg  [11:0]                   coeff_rd_addr,
@@ -314,15 +325,43 @@ module syntax_coeff #(
         S_REM_SCAN    = 5'd9,   // remaining levels
         S_REM_EG      = 5'd10,  // Exp-Golomb / Rice bins
         S_TU_DONE     = 5'd11,
-        S_REM_EG_CALC = 5'd23;  // Pipeline stage for calc_rice_eg
+        S_REM_EG_CALC = 5'd23,  // Pipeline stage for calc_rice_eg
+        S_TS_FLAG     = 5'd24,  // transform_skip_flag (4x4 non-zero TU)
+        S_DQP_TU      = 5'd25,  // cu_qp_delta_abs truncated unary (cMax=5)
+        S_DQP_EG0     = 5'd26,  // cu_qp_delta_abs EG0 suffix
+        S_DQP_SIGN    = 5'd27;  // cu_qp_delta_sign_flag
 
     reg [4:0]  state;
+
+    // X/Z-safe Phase 3 conditioning
+    wire        eff_real_cbf_en = (real_cbf_en === 1'b1);
+    wire        eff_cu_cbf_cb   = (cu_cbf_cb === 1'b1);
+    wire        eff_cu_cbf_cr   = (cu_cbf_cr === 1'b1);
+    wire        eff_sdh_en      = (sdh_en === 1'b1);
+    wire        eff_ts_en       = (ts_en === 1'b1);
+    wire        eff_tu_ts_flag  = (tu_ts_flag === 1'b1);
+    wire        eff_dqp_en      = (dqp_en === 1'b1);
+    wire        eff_cu_code_dqp = (cu_code_dqp === 1'b1);
+    wire        dqp_val_known   = (^cu_dqp_val === 1'b0) || (^cu_dqp_val === 1'b1);
+    wire signed [6:0] eff_cu_dqp_val = dqp_val_known ? cu_dqp_val : 7'sd0;
 
     // Registers latched at coeff_valid
     reg [1:0]  comp_r;
     reg        is_intra_r;
     reg [2:0]  tu_size_log2_r;
     reg        cbf_r;
+    reg        cbf_cb_r;
+    reg        cbf_cr_r;
+    reg        any_cbf_r;
+    reg        tu_ts_r;
+    reg        code_dqp_r;
+    reg [5:0]  dqp_abs_r;
+    reg        dqp_sign_r;
+    reg [2:0]  dqp_tu_cnt;
+    reg [2:0]  dqp_tu_target;
+    reg [11:0] dqp_eg_bits;
+    reg [3:0]  dqp_eg_cnt;
+    reg        cg_sdh_active;
     reg [9:0]  last_sig_pos_r;
     reg [4:0]  last_sig_x_r;
     reg [4:0]  last_sig_y_r;
@@ -544,12 +583,12 @@ module syntax_coeff #(
         case (state)
             S_STUB_CBFCB0: begin
                 bin_valid  = 1'b1;
-                bin_value  = 1'b1;
+                bin_value  = eff_real_cbf_en ? cbf_cb_r : 1'b1;
                 bin_ctx_id = 8'd33;
             end
             S_STUB_CBFCR0: begin
                 bin_valid  = 1'b1;
-                bin_value  = 1'b1;
+                bin_value  = eff_real_cbf_en ? cbf_cr_r : 1'b1;
                 bin_ctx_id = 8'd33;
             end
             S_STUB_SPLIT: begin
@@ -559,12 +598,12 @@ module syntax_coeff #(
             end
             S_STUB_CBFCB1: begin
                 bin_valid  = 1'b1;
-                bin_value  = 1'b1;
+                bin_value  = eff_real_cbf_en ? cbf_cb_r : 1'b1;
                 bin_ctx_id = 8'd34;
             end
             S_STUB_CBFCR1: begin
                 bin_valid  = 1'b1;
-                bin_value  = 1'b1;
+                bin_value  = eff_real_cbf_en ? cbf_cr_r : 1'b1;
                 bin_ctx_id = 8'd34;
             end
             S_STUB_CBFLUMA: begin
@@ -574,8 +613,28 @@ module syntax_coeff #(
             end
             S_STUB_ROOT: begin
                 bin_valid  = 1'b1;
-                bin_value  = cbf_r;
+                bin_value  = eff_real_cbf_en ? any_cbf_r : cbf_r;
                 bin_ctx_id = 8'd41;
+            end
+            S_DQP_TU: begin
+                bin_valid  = 1'b1;
+                bin_value  = (dqp_tu_cnt < dqp_tu_target);
+                bin_ctx_id = (dqp_tu_cnt == 3'd0) ? 8'd16 : 8'd17;
+            end
+            S_DQP_EG0: begin
+                bin_valid  = 1'b1;
+                bin_value  = dqp_eg_bits[dqp_eg_cnt];
+                bin_is_ep  = 1'b1;
+            end
+            S_DQP_SIGN: begin
+                bin_valid  = 1'b1;
+                bin_value  = dqp_sign_r;
+                bin_is_ep  = 1'b1;
+            end
+            S_TS_FLAG: begin
+                bin_valid  = 1'b1;
+                bin_value  = tu_ts_r;
+                bin_ctx_id = (comp_r == 2'd0) ? 8'd183 : 8'd184;
             end
 
             S_LAST_X_PRE: begin
@@ -729,6 +788,42 @@ module syntax_coeff #(
         end
     endfunction
 
+    // Pure k=0 Exp-Golomb binarization for cu_qp_delta_abs suffix (v = |dQP| - 5 >= 0)
+    // Returns {len[3:0], bits[11:0]} emitted MSB-first from bits[len-1:0].
+    function automatic [15:0] calc_dqp_eg0;
+        input [5:0] v;
+        reg [3:0]  len;
+        reg [11:0] bits;
+        reg [5:0]  u;
+        begin
+            if (v == 6'd0) begin
+                len  = 4'd1;
+                bits = 12'd0;
+            end else if (v <= 6'd2) begin
+                u    = v - 6'd1;
+                len  = 4'd3;
+                bits = {9'd0, 2'b10, u[0]};
+            end else if (v <= 6'd6) begin
+                u    = v - 6'd3;
+                len  = 4'd5;
+                bits = {7'd0, 3'b110, u[1:0]};
+            end else if (v <= 6'd14) begin
+                u    = v - 6'd7;
+                len  = 4'd7;
+                bits = {5'd0, 4'b1110, u[2:0]};
+            end else if (v <= 6'd30) begin
+                u    = v - 6'd15;
+                len  = 4'd9;
+                bits = {3'd0, 5'b11110, u[3:0]};
+            end else begin
+                u    = v - 6'd31;
+                len  = 4'd11;
+                bits = {1'b0, 6'b111110, u[4:0]};
+            end
+            calc_dqp_eg0 = {len, bits};
+        end
+    endfunction
+
     // =========================================================================
     // Main Sequential FSM
     // =========================================================================
@@ -736,6 +831,11 @@ module syntax_coeff #(
     reg [COEFF_W-1:0] cur_abs_val;
     reg [COEFF_W-1:0] base_level_val;
     reg [37:0] eg_result;
+
+    // CU delta-QP EG0 binarization helper (cMax = 5, EG_k = 0)
+    wire [5:0] w_dqp_abs   = eff_cu_dqp_val[6] ? (~eff_cu_dqp_val[5:0] + 6'd1) : eff_cu_dqp_val[5:0];
+    wire       w_dqp_sign  = eff_cu_dqp_val[6]; // HM: 0 if iDQp > 0, 1 if iDQp < 0
+    wire [4:0] sign_scan_limit = cg_sdh_active ? (cg_num_sig - 5'd1) : cg_num_sig;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -747,6 +847,18 @@ module syntax_coeff #(
             is_intra_r          <= 1'b0;
             tu_size_log2_r      <= 3'd2;
             cbf_r               <= 1'b0;
+            cbf_cb_r            <= 1'b1;
+            cbf_cr_r            <= 1'b1;
+            any_cbf_r           <= 1'b0;
+            tu_ts_r             <= 1'b0;
+            code_dqp_r          <= 1'b0;
+            dqp_abs_r           <= 6'd0;
+            dqp_sign_r          <= 1'b0;
+            dqp_tu_cnt          <= 3'd0;
+            dqp_tu_target       <= 3'd0;
+            dqp_eg_bits         <= 12'd0;
+            dqp_eg_cnt          <= 4'd0;
+            cg_sdh_active       <= 1'b0;
             last_sig_pos_r      <= 10'd0;
             last_sig_x_r        <= 5'd0;
             last_sig_y_r        <= 5'd0;
@@ -809,6 +921,7 @@ module syntax_coeff #(
                         is_intra_r      <= is_intra;
                         tu_size_log2_r  <= tu_size_log2;
                         cbf_r           <= tu_cbf;
+                        tu_ts_r         <= eff_tu_ts_flag;
                         last_sig_pos_r  <= last_sig_pos;
                         scan_mode_r     <= eff_scan_mode;
                         last_sig_x_r    <= eff_last_x;
@@ -822,8 +935,17 @@ module syntax_coeff #(
                         pfx_cnt         <= 4'd0;
                         prev_cg_had_gt1 <= 1'b0;
                         ctx_set         <= 2'd0;
+                        cg_sdh_active   <= 1'b0;
 
                         if (comp_id == 2'd0) begin
+                            cbf_cb_r   <= eff_real_cbf_en ? eff_cu_cbf_cb : 1'b1;
+                            cbf_cr_r   <= eff_real_cbf_en ? eff_cu_cbf_cr : 1'b1;
+                            any_cbf_r  <= eff_real_cbf_en ? (tu_cbf | eff_cu_cbf_cb | eff_cu_cbf_cr) : tu_cbf;
+                            code_dqp_r <= eff_dqp_en && eff_cu_code_dqp;
+                            dqp_abs_r  <= w_dqp_abs;
+                            dqp_sign_r <= w_dqp_sign;
+                            dqp_tu_cnt <= 3'd0;
+                            dqp_tu_target <= (w_dqp_abs >= 6'd5) ? 3'd5 : w_dqp_abs[2:0];
                             if (!is_intra && !is_merge && tu_idx == 2'd0) state <= S_STUB_ROOT;
                             else if (tu_idx == 2'd0) begin
                                 cu_root_cbf_latched <= 1'b1;
@@ -831,8 +953,8 @@ module syntax_coeff #(
                                 else state <= S_STUB_SPLIT;
                             end else state <= S_STUB_SPLIT;
                         end else begin
-                            if (is_intra_r || cu_root_cbf_latched) begin
-                                state <= S_LAST_X_PRE;
+                            if ((is_intra_r || cu_root_cbf_latched) && (!eff_real_cbf_en || tu_cbf)) begin
+                                state <= (eff_ts_en && (tu_size_log2 == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
                             end else begin
                                 if (comp_id == 2'd2) tu_idx <= tu_idx + 2'd1;
                                 coeff_done <= 1'b1;
@@ -846,7 +968,13 @@ module syntax_coeff #(
                 S_STUB_CBFCB0: if (bin_rdy) state <= S_STUB_CBFCR0;
                 S_STUB_CBFCR0: if (bin_rdy) begin
                     if (cu_depth_r == 2'd0) state <= S_STUB_SPLIT;
-                    else state <= S_STUB_CBFLUMA;
+                    else if (eff_real_cbf_en && !is_intra_r && !cbf_cb_r && !cbf_cr_r) begin
+                        // HEVC Clause 7.3.8.8: cbf_luma inferred = 1 when !intra & cbf_cb==0 & cbf_cr==0
+                        if (code_dqp_r && any_cbf_r) state <= S_DQP_TU;
+                        else state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                    end else begin
+                        state <= S_STUB_CBFLUMA;
+                    end
                 end
                 S_STUB_SPLIT:  if (bin_rdy) begin
                     if (cu_depth_r == 2'd0) state <= S_STUB_CBFCB1;
@@ -856,8 +984,10 @@ module syntax_coeff #(
                 S_STUB_CBFCR1: if (bin_rdy) state <= S_STUB_CBFLUMA;
                 S_STUB_CBFLUMA: begin
                     if (bin_rdy) begin
-                        if (cbf_r) begin
-                            state <= S_LAST_X_PRE;
+                        if (eff_real_cbf_en && code_dqp_r && any_cbf_r) begin
+                            state <= S_DQP_TU;
+                        end else if (cbf_r) begin
+                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
                         end else begin
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;
@@ -866,7 +996,7 @@ module syntax_coeff #(
                 end
                 S_STUB_ROOT: begin
                     if (bin_rdy) begin
-                        if (cbf_r) begin
+                        if (eff_real_cbf_en ? any_cbf_r : cbf_r) begin
                             cu_root_cbf_latched <= 1'b1;
                             if (cu_depth_r == 2'd0) state <= S_STUB_CBFCB0;
                             else state <= S_STUB_SPLIT;
@@ -876,6 +1006,58 @@ module syntax_coeff #(
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;
                         end
+                    end
+                end
+
+                // --- Phase 3D: CU Delta QP (cMax=5 TU + EG0 suffix + Sign) ---
+                S_DQP_TU: begin
+                    if (bin_rdy) begin
+                        if (dqp_tu_cnt < dqp_tu_target) begin
+                            if (dqp_tu_cnt == 3'd4) begin : dqp_eg0_prep
+                                reg [15:0] dqp_eg_res;
+                                dqp_eg_res  = calc_dqp_eg0(dqp_abs_r - 6'd5);
+                                dqp_eg_bits <= dqp_eg_res[11:0];
+                                dqp_eg_cnt  <= dqp_eg_res[15:12] - 4'd1;
+                                state       <= S_DQP_EG0;
+                            end else begin
+                                dqp_tu_cnt <= dqp_tu_cnt + 3'd1;
+                            end
+                        end else begin
+                            if (dqp_abs_r > 6'd0) begin
+                                state <= S_DQP_SIGN;
+                            end else if (cbf_r) begin
+                                state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            end else begin
+                                coeff_done <= 1'b1;
+                                state      <= S_IDLE;
+                            end
+                        end
+                    end
+                end
+                S_DQP_EG0: begin
+                    if (bin_rdy) begin
+                        if (dqp_eg_cnt > 4'd0) begin
+                            dqp_eg_cnt <= dqp_eg_cnt - 4'd1;
+                        end else begin
+                            state <= S_DQP_SIGN;
+                        end
+                    end
+                end
+                S_DQP_SIGN: begin
+                    if (bin_rdy) begin
+                        if (cbf_r) begin
+                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                        end else begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end
+                    end
+                end
+
+                // --- Phase 3C: transform_skip_flag (ctx 183 Luma / 184 Chroma) ---
+                S_TS_FLAG: begin
+                    if (bin_rdy) begin
+                        state <= S_LAST_X_PRE;
                     end
                 end
 
@@ -952,6 +1134,7 @@ module syntax_coeff #(
                         end
                         cg_sig_map <= 16'd0;
                         cg_num_sig <= 5'd0;
+                        cg_sdh_active <= 1'b0;
                         ctx_set    <= (comp_r == 2'd0) ? ((cur_cg > 6'd0 ? 2'd2 : 2'd0) + {1'b0, prev_cg_had_gt1}) :
                                                          {1'b0, prev_cg_had_gt1};
                         scan_ptr   <= 5'd15;
@@ -991,7 +1174,11 @@ module syntax_coeff #(
                     end
                 end
 
-                S_LOAD_CG_WAIT: begin
+                S_LOAD_CG_WAIT: begin : load_cg_wait_blk
+                    reg        pos0_nz_v;
+                    reg [4:0]  fin_num_sig_v;
+                    reg [3:0]  fin_last_nz_v;
+                    reg [3:0]  fin_first_nz_v;
                     sig_cg_pattern_r   <= pre_cg_pattern;
                     sig_cg_not_first_r <= pre_cg_not_first;
                     sig_cg_is_zero_r   <= pre_cg_is_zero;
@@ -1003,9 +1190,15 @@ module syntax_coeff #(
                     ctx_set  <= (comp_r == 2'd0) ? ((cur_cg > 6'd0 ? 2'd2 : 2'd0) + {1'b0, prev_cg_had_gt1}) :
                                                      {1'b0, prev_cg_had_gt1};
 
-                    // Final arriving coefficient at scan pos 0
-                    if ((coeff_rd_data != {COEFF_W{1'b0}}) &&
-                        ((cur_cg != last_cg_idx) || (4'd0 <= last_sig_pos_r[3:0]))) begin
+                    // Final arriving coefficient at scan pos 0 + SDH active derivation
+                    pos0_nz_v = (coeff_rd_data != {COEFF_W{1'b0}}) &&
+                                ((cur_cg != last_cg_idx) || (4'd0 <= last_sig_pos_r[3:0]));
+                    fin_num_sig_v  = pos0_nz_v ? (cg_num_sig + 5'd1) : cg_num_sig;
+                    fin_last_nz_v  = (cg_num_sig != 5'd0) ? sig_pos_list[0] : 4'd0;
+                    fin_first_nz_v = pos0_nz_v ? 4'd0 : ((cg_num_sig != 5'd0) ? sig_pos_list[cg_num_sig[3:0] - 4'd1] : 4'd0);
+                    cg_sdh_active <= eff_sdh_en && (fin_num_sig_v >= 5'd2) && ((fin_last_nz_v - fin_first_nz_v) >= 4'd4);
+
+                    if (pos0_nz_v) begin
                         cg_sig_map[4'd0]              <= 1'b1;
                         sig_pos_list[cg_num_sig[3:0]] <= 4'd0;
                         sig_val_list[cg_num_sig[3:0]] <= coeff_rd_data;
@@ -1109,10 +1302,10 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 5: Signs (EP Bypass) ---
+                // --- Phase 5: Signs (EP Bypass, optionally hides firstNZ sign under SDH) ---
                 S_SIGN_SCAN: begin
                     if (bin_rdy) begin
-                        if ({1'b0, sign_ptr} + 5'd1 < cg_num_sig) begin
+                        if ({1'b0, sign_ptr} + 5'd1 < sign_scan_limit) begin
                             sign_ptr <= sign_ptr + 4'd1;
                         end else begin
                             rem_ptr    <= 4'd0;

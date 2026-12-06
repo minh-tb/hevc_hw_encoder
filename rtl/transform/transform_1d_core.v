@@ -36,11 +36,20 @@ module transform_1d_core (
     output reg  [511:0] out_vec             // 32 x signed 16-bit coefficients
 );
 
-    reg s1_valid;
+    reg s1_fold_active;
+    reg s1_fast4_valid;
+    reg [3:0] s1_fold_step;
+    reg [3:0] s1_max_step;
+    reg d1_valid;
+    reg [3:0] d1_step;
+    reg d1_is_last;
+    reg d2_valid;
+    reg [3:0] d2_step;
+    reg d2_is_last;
     reg s2_valid;
-    wire s3_ready = out_ready | ~out_valid;
-    wire s2_ready = s3_ready  | ~s2_valid;
-    assign in_ready = s2_ready | ~s1_valid;
+    wire s3_ready  = out_ready | ~out_valid;
+    wire pipe_adv  = s3_ready  | ~s2_valid;
+    assign in_ready = pipe_adv & ~s1_fold_active & ~(d1_valid & d1_is_last);
 
     // Unpack input vector
     wire signed [15:0] src [0:31];
@@ -212,9 +221,9 @@ module transform_1d_core (
     reg [2:0]              s1_tu_size_log2;
     reg                    s1_is_dst7;
     reg [4:0]              s1_shift_val;
-    reg signed [31:0]      s1_v32   [0:15];
-    reg signed [31:0]      s1_v16   [0:7];
-    reg signed [31:0]      s1_v8    [0:3];
+    reg signed [20:0]      s1_v32   [0:15];
+    reg signed [20:0]      s1_v16   [0:7];
+    reg signed [20:0]      s1_v8    [0:3];
     reg signed [31:0]      s1_v4    [0:1];
     reg signed [31:0]      s1_ev4   [0:1];
     reg signed [31:0]      s1_c0_dst, s1_c1_dst, s1_c2_dst, s1_c3_dst, s1_c4_dst;
@@ -229,101 +238,256 @@ module transform_1d_core (
     integer st1_i;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            s1_valid        <= 1'b0;
+            s1_fold_active  <= 1'b0;
+            s1_fast4_valid  <= 1'b0;
+            s1_fold_step    <= 4'd0;
+            s1_max_step     <= 4'd0;
             s1_fwd_inv_n    <= 1'b1;
             s1_tu_size_log2 <= 3'd2;
             s1_is_dst7      <= 1'b0;
             s1_shift_val    <= 5'd4;
-            for (st1_i = 0; st1_i < 16; st1_i = st1_i + 1) s1_v32[st1_i] <= 32'sd0;
-            for (st1_i = 0; st1_i < 8;  st1_i = st1_i + 1) s1_v16[st1_i] <= 32'sd0;
-            for (st1_i = 0; st1_i < 4;  st1_i = st1_i + 1) s1_v8[st1_i]  <= 32'sd0;
+            for (st1_i = 0; st1_i < 16; st1_i = st1_i + 1) s1_v32[st1_i] <= 21'sd0;
+            for (st1_i = 0; st1_i < 8;  st1_i = st1_i + 1) s1_v16[st1_i] <= 21'sd0;
+            for (st1_i = 0; st1_i < 4;  st1_i = st1_i + 1) s1_v8[st1_i]  <= 21'sd0;
             for (st1_i = 0; st1_i < 2;  st1_i = st1_i + 1) begin
                 s1_v4[st1_i]  <= 32'sd0;
                 s1_ev4[st1_i] <= 32'sd0;
             end
             s1_c0_dst <= 32'sd0; s1_c1_dst <= 32'sd0; s1_c2_dst <= 32'sd0;
             s1_c3_dst <= 32'sd0; s1_c4_dst <= 32'sd0;
-        end else if (in_ready) begin
-            s1_valid <= in_valid;
-            if (in_valid) begin
-                s1_fwd_inv_n    <= fwd_inv_n;
-                s1_tu_size_log2 <= tu_size_log2;
-                s1_is_dst7      <= is_dst7;
-                s1_shift_val    <= shift_val;
-                for (st1_i = 0; st1_i < 16; st1_i = st1_i + 1) s1_v32[st1_i] <= v32[st1_i];
-                for (st1_i = 0; st1_i < 8;  st1_i = st1_i + 1) s1_v16[st1_i] <= v16[st1_i];
-                for (st1_i = 0; st1_i < 4;  st1_i = st1_i + 1) s1_v8[st1_i]  <= v8[st1_i];
-                for (st1_i = 0; st1_i < 2;  st1_i = st1_i + 1) begin
-                    s1_v4[st1_i]  <= v4[st1_i];
-                    s1_ev4[st1_i] <= ev4[st1_i];
+        end else if (pipe_adv) begin
+            if (!s1_fold_active) begin
+                s1_fast4_valid <= 1'b0;
+                if (in_valid && !(d1_valid && d1_is_last)) begin
+                    s1_fwd_inv_n    <= fwd_inv_n;
+                    s1_tu_size_log2 <= tu_size_log2;
+                    s1_is_dst7      <= is_dst7;
+                    s1_shift_val    <= shift_val;
+                    for (st1_i = 0; st1_i < 16; st1_i = st1_i + 1) s1_v32[st1_i] <= v32[st1_i][20:0];
+                    for (st1_i = 0; st1_i < 8;  st1_i = st1_i + 1) s1_v16[st1_i] <= v16[st1_i][20:0];
+                    for (st1_i = 0; st1_i < 4;  st1_i = st1_i + 1) s1_v8[st1_i]  <= v8[st1_i][20:0];
+                    for (st1_i = 0; st1_i < 2;  st1_i = st1_i + 1) begin
+                        s1_v4[st1_i]  <= v4[st1_i];
+                        s1_ev4[st1_i] <= ev4[st1_i];
+                    end
+                    s1_c0_dst <= c0_dst;
+                    s1_c1_dst <= c1_dst;
+                    s1_c2_dst <= c2_dst;
+                    s1_c3_dst <= c3_dst;
+                    s1_c4_dst <= c4_dst;
+
+                    if (tu_size_log2 == 3'd2) begin
+                        s1_fast4_valid <= 1'b1;
+                    end else begin
+                        s1_fold_active <= 1'b1;
+                        s1_fold_step   <= 4'd0;
+                        s1_max_step    <= (tu_size_log2 == 3'd3) ? 4'd0 :
+                                          (tu_size_log2 == 3'd4) ? 4'd2 : 4'd10;
+                    end
                 end
-                s1_c0_dst <= c0_dst;
-                s1_c1_dst <= c1_dst;
-                s1_c2_dst <= c2_dst;
-                s1_c3_dst <= c3_dst;
-                s1_c4_dst <= c4_dst;
+            end else begin
+                s1_fast4_valid <= 1'b0;
+                if (s1_fold_step == s1_max_step) begin
+                    s1_fold_active <= 1'b0;
+                    s1_fold_step   <= 4'd0;
+                end else begin
+                    s1_fold_step <= s1_fold_step + 4'd1;
+                end
             end
         end
     end
 
     //=========================================================================
-    // Stage 2: Basis Multiplier Engines (from Stage 1 Registers)
+    // Stage 2A: Time-Multiplexed 32-DSP Basis Multiplier Engine
+    //   step 0    : m8[0..3]     (4x4 on p=0..15)
+    //   step 1..2 : m16[0..7]    (4x8 per step on p=0..31)
+    //   step 3..10: m32[0..15]   (2x16 per step on p=0..31)
     //=========================================================================
+    reg signed [20:0] op_a [0:31];
+    reg signed [7:0]  op_b [0:31];
+    integer op_i;
 
-    // 2-point Even Core (e4)
+    always @(*) begin
+        for (op_i = 0; op_i < 32; op_i = op_i + 1) begin
+            op_a[op_i] = 21'sd0;
+            op_b[op_i] = 8'sd0;
+        end
+
+        // Operand A muxing (max 3:1 per lane)
+        for (op_i = 0; op_i < 16; op_i = op_i + 1) begin
+            if (s1_fold_step == 4'd0) begin
+                op_a[op_i] = s1_v8[op_i & 3];
+            end else if ((s1_fold_step == 4'd1) || (s1_fold_step == 4'd2)) begin
+                op_a[op_i] = s1_v16[op_i & 7];
+            end else begin
+                op_a[op_i] = s1_v32[op_i];
+            end
+        end
+        for (op_i = 16; op_i < 32; op_i = op_i + 1) begin
+            if ((s1_fold_step == 4'd1) || (s1_fold_step == 4'd2)) begin
+                op_a[op_i] = s1_v16[op_i & 7];
+            end else begin
+                op_a[op_i] = s1_v32[op_i - 16];
+            end
+        end
+
+        // Operand B Table 9-15 Coefficient ROM
+        case (s1_fold_step)
+            4'd0: begin // m8[0..3]
+                op_b[0]= 8'sd89;  op_b[1]= 8'sd75;  op_b[2]= 8'sd50;  op_b[3]= 8'sd18;
+                op_b[4]= 8'sd75;  op_b[5]=-8'sd18;  op_b[6]=-8'sd89;  op_b[7]=-8'sd50;
+                op_b[8]= 8'sd50;  op_b[9]=-8'sd89;  op_b[10]= 8'sd18; op_b[11]= 8'sd75;
+                op_b[12]= 8'sd18; op_b[13]=-8'sd50; op_b[14]= 8'sd75; op_b[15]=-8'sd89;
+            end
+            4'd1: begin // m16[0..3]
+                op_b[0]= 8'sd90;  op_b[1]= 8'sd87;  op_b[2]= 8'sd80;  op_b[3]= 8'sd70;  op_b[4]= 8'sd57;  op_b[5]= 8'sd43;  op_b[6]= 8'sd25;  op_b[7]= 8'sd9;
+                op_b[8]= 8'sd87;  op_b[9]= 8'sd57;  op_b[10]= 8'sd9;  op_b[11]=-8'sd43; op_b[12]=-8'sd80; op_b[13]=-8'sd90; op_b[14]=-8'sd70; op_b[15]=-8'sd25;
+                op_b[16]= 8'sd80; op_b[17]= 8'sd9;  op_b[18]=-8'sd70; op_b[19]=-8'sd87; op_b[20]=-8'sd25; op_b[21]= 8'sd57; op_b[22]= 8'sd90; op_b[23]= 8'sd43;
+                op_b[24]= 8'sd70; op_b[25]=-8'sd43; op_b[26]=-8'sd87; op_b[27]= 8'sd9;  op_b[28]= 8'sd90; op_b[29]= 8'sd25; op_b[30]=-8'sd80; op_b[31]=-8'sd57;
+            end
+            4'd2: begin // m16[4..7]
+                op_b[0]= 8'sd57;  op_b[1]=-8'sd80; op_b[2]=-8'sd25; op_b[3]= 8'sd90;  op_b[4]=-8'sd9;  op_b[5]=-8'sd87; op_b[6]= 8'sd43;  op_b[7]= 8'sd70;
+                op_b[8]= 8'sd43;  op_b[9]=-8'sd90; op_b[10]= 8'sd57; op_b[11]= 8'sd25; op_b[12]=-8'sd87; op_b[13]= 8'sd70; op_b[14]= 8'sd9;  op_b[15]=-8'sd80;
+                op_b[16]= 8'sd25; op_b[17]=-8'sd70; op_b[18]= 8'sd90; op_b[19]=-8'sd80; op_b[20]= 8'sd43; op_b[21]= 8'sd9; op_b[22]=-8'sd57; op_b[23]= 8'sd87;
+                op_b[24]= 8'sd9;  op_b[25]=-8'sd25; op_b[26]= 8'sd43; op_b[27]=-8'sd57; op_b[28]= 8'sd70; op_b[29]=-8'sd80; op_b[30]= 8'sd87; op_b[31]=-8'sd90;
+            end
+            4'd3: begin // m32[0], m32[1]
+                op_b[0]= 8'sd90;  op_b[1]= 8'sd90;  op_b[2]= 8'sd88;  op_b[3]= 8'sd85;  op_b[4]= 8'sd82;  op_b[5]= 8'sd78;  op_b[6]= 8'sd73;  op_b[7]= 8'sd67;
+                op_b[8]= 8'sd61;  op_b[9]= 8'sd54;  op_b[10]= 8'sd46; op_b[11]= 8'sd38; op_b[12]= 8'sd31; op_b[13]= 8'sd22; op_b[14]= 8'sd13; op_b[15]= 8'sd4;
+                op_b[16]= 8'sd90; op_b[17]= 8'sd82; op_b[18]= 8'sd67; op_b[19]= 8'sd46; op_b[20]= 8'sd22; op_b[21]=-8'sd4; op_b[22]=-8'sd31; op_b[23]=-8'sd54;
+                op_b[24]=-8'sd73; op_b[25]=-8'sd85; op_b[26]=-8'sd90; op_b[27]=-8'sd88; op_b[28]=-8'sd78; op_b[29]=-8'sd61; op_b[30]=-8'sd38; op_b[31]=-8'sd13;
+            end
+            4'd4: begin // m32[2], m32[3]
+                op_b[0]= 8'sd88;  op_b[1]= 8'sd67;  op_b[2]= 8'sd31;  op_b[3]=-8'sd13; op_b[4]=-8'sd54; op_b[5]=-8'sd82; op_b[6]=-8'sd90; op_b[7]=-8'sd78;
+                op_b[8]=-8'sd46;  op_b[9]=-8'sd4;   op_b[10]= 8'sd38; op_b[11]= 8'sd73; op_b[12]= 8'sd90; op_b[13]= 8'sd85; op_b[14]= 8'sd61; op_b[15]= 8'sd22;
+                op_b[16]= 8'sd85; op_b[17]= 8'sd46; op_b[18]=-8'sd13; op_b[19]=-8'sd67; op_b[20]=-8'sd90; op_b[21]=-8'sd73; op_b[22]=-8'sd22; op_b[23]= 8'sd38;
+                op_b[24]= 8'sd82; op_b[25]= 8'sd88; op_b[26]= 8'sd54; op_b[27]=-8'sd4; op_b[28]=-8'sd61; op_b[29]=-8'sd90; op_b[30]=-8'sd78; op_b[31]=-8'sd31;
+            end
+            4'd5: begin // m32[4], m32[5]
+                op_b[0]= 8'sd82;  op_b[1]= 8'sd22;  op_b[2]=-8'sd54; op_b[3]=-8'sd90; op_b[4]=-8'sd61; op_b[5]= 8'sd13;  op_b[6]= 8'sd78;  op_b[7]= 8'sd85;
+                op_b[8]= 8'sd31;  op_b[9]=-8'sd46;  op_b[10]=-8'sd90; op_b[11]=-8'sd67; op_b[12]= 8'sd4; op_b[13]= 8'sd73; op_b[14]= 8'sd88; op_b[15]= 8'sd38;
+                op_b[16]= 8'sd78; op_b[17]=-8'sd4;  op_b[18]=-8'sd82; op_b[19]=-8'sd73; op_b[20]= 8'sd13; op_b[21]= 8'sd85; op_b[22]= 8'sd67; op_b[23]=-8'sd22;
+                op_b[24]=-8'sd88; op_b[25]=-8'sd61; op_b[26]= 8'sd31; op_b[27]= 8'sd90; op_b[28]= 8'sd54; op_b[29]=-8'sd38; op_b[30]=-8'sd90; op_b[31]=-8'sd46;
+            end
+            4'd6: begin // m32[6], m32[7]
+                op_b[0]= 8'sd73;  op_b[1]=-8'sd31; op_b[2]=-8'sd90; op_b[3]=-8'sd22; op_b[4]= 8'sd78;  op_b[5]= 8'sd67;  op_b[6]=-8'sd38; op_b[7]=-8'sd90;
+                op_b[8]=-8'sd13;  op_b[9]= 8'sd82;  op_b[10]= 8'sd61; op_b[11]=-8'sd46; op_b[12]=-8'sd88; op_b[13]=-8'sd4; op_b[14]= 8'sd85; op_b[15]= 8'sd54;
+                op_b[16]= 8'sd67; op_b[17]=-8'sd54; op_b[18]=-8'sd78; op_b[19]= 8'sd38; op_b[20]= 8'sd85; op_b[21]=-8'sd22; op_b[22]=-8'sd90; op_b[23]= 8'sd4;
+                op_b[24]= 8'sd90; op_b[25]= 8'sd13; op_b[26]=-8'sd88; op_b[27]=-8'sd31; op_b[28]= 8'sd82; op_b[29]= 8'sd46; op_b[30]=-8'sd73; op_b[31]=-8'sd61;
+            end
+            4'd7: begin // m32[8], m32[9]
+                op_b[0]= 8'sd61;  op_b[1]=-8'sd73; op_b[2]=-8'sd46; op_b[3]= 8'sd82;  op_b[4]= 8'sd31;  op_b[5]=-8'sd88; op_b[6]=-8'sd13; op_b[7]= 8'sd90;
+                op_b[8]=-8'sd4;   op_b[9]=-8'sd90; op_b[10]= 8'sd22; op_b[11]= 8'sd85; op_b[12]=-8'sd38; op_b[13]=-8'sd78; op_b[14]= 8'sd54; op_b[15]= 8'sd67;
+                op_b[16]= 8'sd54; op_b[17]=-8'sd85; op_b[18]=-8'sd4; op_b[19]= 8'sd88; op_b[20]=-8'sd46; op_b[21]=-8'sd61; op_b[22]= 8'sd82; op_b[23]= 8'sd13;
+                op_b[24]=-8'sd90; op_b[25]= 8'sd38; op_b[26]= 8'sd67; op_b[27]=-8'sd78; op_b[28]=-8'sd22; op_b[29]= 8'sd90; op_b[30]=-8'sd31; op_b[31]=-8'sd73;
+            end
+            4'd8: begin // m32[10], m32[11]
+                op_b[0]= 8'sd46;  op_b[1]=-8'sd90; op_b[2]= 8'sd38;  op_b[3]= 8'sd54;  op_b[4]=-8'sd90; op_b[5]= 8'sd31;  op_b[6]= 8'sd61;  op_b[7]=-8'sd88;
+                op_b[8]= 8'sd22;  op_b[9]= 8'sd67;  op_b[10]=-8'sd85; op_b[11]= 8'sd13; op_b[12]= 8'sd73; op_b[13]=-8'sd82; op_b[14]= 8'sd4; op_b[15]= 8'sd78;
+                op_b[16]= 8'sd38; op_b[17]=-8'sd88; op_b[18]= 8'sd73; op_b[19]=-8'sd4; op_b[20]=-8'sd67; op_b[21]= 8'sd90; op_b[22]=-8'sd46; op_b[23]=-8'sd31;
+                op_b[24]= 8'sd85; op_b[25]=-8'sd78; op_b[26]= 8'sd13; op_b[27]= 8'sd61; op_b[28]=-8'sd90; op_b[29]= 8'sd54; op_b[30]= 8'sd22; op_b[31]=-8'sd82;
+            end
+            4'd9: begin // m32[12], m32[13]
+                op_b[0]= 8'sd31;  op_b[1]=-8'sd78; op_b[2]= 8'sd90;  op_b[3]=-8'sd61; op_b[4]= 8'sd4;   op_b[5]= 8'sd54;  op_b[6]=-8'sd88; op_b[7]= 8'sd82;
+                op_b[8]=-8'sd38;  op_b[9]=-8'sd22; op_b[10]= 8'sd73; op_b[11]=-8'sd90; op_b[12]= 8'sd67; op_b[13]=-8'sd13; op_b[14]=-8'sd46; op_b[15]= 8'sd85;
+                op_b[16]= 8'sd22; op_b[17]=-8'sd61; op_b[18]= 8'sd85; op_b[19]=-8'sd90; op_b[20]= 8'sd73; op_b[21]=-8'sd38; op_b[22]=-8'sd4; op_b[23]= 8'sd46;
+                op_b[24]=-8'sd78; op_b[25]= 8'sd90; op_b[26]=-8'sd82; op_b[27]= 8'sd54; op_b[28]=-8'sd13; op_b[29]=-8'sd31; op_b[30]= 8'sd67; op_b[31]=-8'sd88;
+            end
+            4'd10: begin // m32[14], m32[15]
+                op_b[0]= 8'sd13;  op_b[1]=-8'sd38; op_b[2]= 8'sd61;  op_b[3]=-8'sd78; op_b[4]= 8'sd88;  op_b[5]=-8'sd90; op_b[6]= 8'sd85;  op_b[7]=-8'sd73;
+                op_b[8]= 8'sd54;  op_b[9]=-8'sd31; op_b[10]= 8'sd4;  op_b[11]= 8'sd22; op_b[12]=-8'sd46; op_b[13]= 8'sd67; op_b[14]=-8'sd82; op_b[15]= 8'sd90;
+                op_b[16]= 8'sd4;  op_b[17]=-8'sd13; op_b[18]= 8'sd22; op_b[19]=-8'sd31; op_b[20]= 8'sd38; op_b[21]=-8'sd46; op_b[22]= 8'sd54; op_b[23]=-8'sd61;
+                op_b[24]= 8'sd67; op_b[25]=-8'sd73; op_b[26]= 8'sd78; op_b[27]=-8'sd82; op_b[28]= 8'sd85; op_b[29]=-8'sd88; op_b[30]= 8'sd90; op_b[31]=-8'sd90;
+            end
+            default: ;
+        endcase
+    end
+
+    // Registered 32x DSP48E2 product array (no async reset -> native P/M register packing)
+    (* use_dsp = "yes" *) reg signed [28:0] dsp_prod [0:31];
+    integer dp_i;
+    always @(posedge clk) begin
+        if (pipe_adv) begin
+            for (dp_i = 0; dp_i < 32; dp_i = dp_i + 1) begin
+                dsp_prod[dp_i] <= op_a[dp_i] * op_b[dp_i];
+            end
+        end
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            d1_valid   <= 1'b0;
+            d1_step    <= 4'd0;
+            d1_is_last <= 1'b0;
+        end else if (pipe_adv) begin
+            d1_valid   <= s1_fold_active;
+            d1_step    <= s1_fold_step;
+            d1_is_last <= s1_fold_active && (s1_fold_step == s1_max_step);
+        end
+    end
+
+    // Shared 4-level balanced binary adder tree over registered DSP products
+    wire signed [31:0] dp_se [0:31];
+    genvar gdp;
+    generate
+        for (gdp = 0; gdp < 32; gdp = gdp + 1) begin : gen_dp_se
+            assign dp_se[gdp] = {{3{dsp_prod[gdp][28]}}, dsp_prod[gdp]};
+        end
+    endgenerate
+
+    wire signed [31:0] sum4_g [0:7];
+    genvar gg4;
+    generate
+        for (gg4 = 0; gg4 < 8; gg4 = gg4 + 1) begin : gen_sum4
+            assign sum4_g[gg4] = (dp_se[gg4*4+0] + dp_se[gg4*4+1]) + (dp_se[gg4*4+2] + dp_se[gg4*4+3]);
+        end
+    endgenerate
+
+    // Stage D2: break DSP48E2 PCOUT-PCIN cascade at 4-term sums before 8/16-term adders
+    reg signed [31:0] sum4_r [0:7];
+    integer d2_i;
+    always @(posedge clk) begin
+        if (pipe_adv) begin
+            for (d2_i = 0; d2_i < 8; d2_i = d2_i + 1) begin
+                sum4_r[d2_i] <= sum4_g[d2_i];
+            end
+        end
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            d2_valid   <= 1'b0;
+            d2_step    <= 4'd0;
+            d2_is_last <= 1'b0;
+        end else if (pipe_adv) begin
+            d2_valid   <= d1_valid;
+            d2_step    <= d1_step;
+            d2_is_last <= d1_is_last;
+        end
+    end
+
+    wire signed [31:0] sum8_0 = sum4_r[0] + sum4_r[1];
+    wire signed [31:0] sum8_1 = sum4_r[2] + sum4_r[3];
+    wire signed [31:0] sum8_2 = sum4_r[4] + sum4_r[5];
+    wire signed [31:0] sum8_3 = sum4_r[6] + sum4_r[7];
+    wire signed [31:0] sum16_lo = sum8_0 + sum8_1;
+    wire signed [31:0] sum16_hi = sum8_2 + sum8_3;
+
+    // Lightweight 2-point Even/Odd & 4-point DST-VII cores
     wire signed [31:0] e4_out [0:1];
     assign e4_out[0] = 32'sd64 * (s1_ev4[0] + s1_ev4[1]);
     assign e4_out[1] = 32'sd64 * (s1_ev4[0] - s1_ev4[1]);
 
-    // 2-point Odd Core (M4)
     wire signed [31:0] m4_out [0:1];
     assign m4_out[0] = 32'sd83 * s1_v4[0] + 32'sd36 * s1_v4[1];
     assign m4_out[1] = 32'sd36 * s1_v4[0] - 32'sd83 * s1_v4[1];
 
-    // 4-point Odd Core (M8) - Balanced 2-level binary adder tree
-    wire signed [31:0] m8_out [0:3];
-    assign m8_out[0] = ((32'sd89 * s1_v8[0] + 32'sd75 * s1_v8[1]) + (32'sd50 * s1_v8[2] + 32'sd18 * s1_v8[3]));
-    assign m8_out[1] = ((32'sd75 * s1_v8[0] - 32'sd18 * s1_v8[1]) - (32'sd89 * s1_v8[2] + 32'sd50 * s1_v8[3]));
-    assign m8_out[2] = ((32'sd50 * s1_v8[0] - 32'sd89 * s1_v8[1]) + (32'sd18 * s1_v8[2] + 32'sd75 * s1_v8[3]));
-    assign m8_out[3] = ((32'sd18 * s1_v8[0] - 32'sd50 * s1_v8[1]) + (32'sd75 * s1_v8[2] - 32'sd89 * s1_v8[3]));
-
-    // 8-point Odd Core (M16) - Balanced 3-level binary adder tree
-    wire signed [31:0] m16_out [0:7];
-    assign m16_out[0] = (((32'sd90*s1_v16[0] + 32'sd87*s1_v16[1]) + (32'sd80*s1_v16[2] + 32'sd70*s1_v16[3])) + ((32'sd57*s1_v16[4] + 32'sd43*s1_v16[5]) + (32'sd25*s1_v16[6] + 32'sd9 *s1_v16[7])));
-    assign m16_out[1] = (((32'sd87*s1_v16[0] + 32'sd57*s1_v16[1]) + (32'sd9 *s1_v16[2] - 32'sd43*s1_v16[3])) + (((-32'sd80*s1_v16[4]) - 32'sd90*s1_v16[5]) + ((-32'sd70*s1_v16[6]) - 32'sd25*s1_v16[7])));
-    assign m16_out[2] = (((32'sd80*s1_v16[0] + 32'sd9 *s1_v16[1]) + ((-32'sd70*s1_v16[2]) - 32'sd87*s1_v16[3])) + (((-32'sd25*s1_v16[4]) + 32'sd57*s1_v16[5]) + (32'sd90*s1_v16[6] + 32'sd43*s1_v16[7])));
-    assign m16_out[3] = (((32'sd70*s1_v16[0] - 32'sd43*s1_v16[1]) + ((-32'sd87*s1_v16[2]) + 32'sd9 *s1_v16[3])) + ((32'sd90*s1_v16[4] + 32'sd25*s1_v16[5]) + ((-32'sd80*s1_v16[6]) - 32'sd57*s1_v16[7])));
-    assign m16_out[4] = (((32'sd57*s1_v16[0] - 32'sd80*s1_v16[1]) + ((-32'sd25*s1_v16[2]) + 32'sd90*s1_v16[3])) + (((-32'sd9 *s1_v16[4]) - 32'sd87*s1_v16[5]) + (32'sd43*s1_v16[6] + 32'sd70*s1_v16[7])));
-    assign m16_out[5] = (((32'sd43*s1_v16[0] - 32'sd90*s1_v16[1]) + (32'sd57*s1_v16[2] + 32'sd25*s1_v16[3])) + (((-32'sd87*s1_v16[4]) + 32'sd70*s1_v16[5]) + (32'sd9 *s1_v16[6] - 32'sd80*s1_v16[7])));
-    assign m16_out[6] = (((32'sd25*s1_v16[0] - 32'sd70*s1_v16[1]) + (32'sd90*s1_v16[2] - 32'sd80*s1_v16[3])) + ((32'sd43*s1_v16[4] + 32'sd9 *s1_v16[5]) + ((-32'sd57*s1_v16[6]) + 32'sd87*s1_v16[7])));
-    assign m16_out[7] = (((32'sd9 *s1_v16[0] - 32'sd25*s1_v16[1]) + (32'sd43*s1_v16[2] - 32'sd57*s1_v16[3])) + ((32'sd70*s1_v16[4] - 32'sd80*s1_v16[5]) + (32'sd87*s1_v16[6] - 32'sd90*s1_v16[7])));
-
-    // 16-point Odd Core (M32) - Balanced 4-level binary adder tree
-    wire signed [31:0] m32_out [0:15];
-    assign m32_out[0]  = ((((32'sd90*s1_v32[0] + 32'sd90*s1_v32[1]) + (32'sd88*s1_v32[2] + 32'sd85*s1_v32[3])) + ((32'sd82*s1_v32[4] + 32'sd78*s1_v32[5]) + (32'sd73*s1_v32[6] + 32'sd67*s1_v32[7]))) + (((32'sd61*s1_v32[8] + 32'sd54*s1_v32[9]) + (32'sd46*s1_v32[10] + 32'sd38*s1_v32[11])) + ((32'sd31*s1_v32[12] + 32'sd22*s1_v32[13]) + (32'sd13*s1_v32[14] + 32'sd4 *s1_v32[15]))));
-    assign m32_out[1]  = ((((32'sd90*s1_v32[0] + 32'sd82*s1_v32[1]) + (32'sd67*s1_v32[2] + 32'sd46*s1_v32[3])) + ((32'sd22*s1_v32[4] - 32'sd4 *s1_v32[5]) + ((-32'sd31*s1_v32[6]) - 32'sd54*s1_v32[7]))) + ((((-32'sd73*s1_v32[8]) - 32'sd85*s1_v32[9]) + ((-32'sd90*s1_v32[10]) - 32'sd88*s1_v32[11])) + (((-32'sd78*s1_v32[12]) - 32'sd61*s1_v32[13]) + ((-32'sd38*s1_v32[14]) - 32'sd13*s1_v32[15]))));
-    assign m32_out[2]  = ((((32'sd88*s1_v32[0] + 32'sd67*s1_v32[1]) + (32'sd31*s1_v32[2] - 32'sd13*s1_v32[3])) + (((-32'sd54*s1_v32[4]) - 32'sd82*s1_v32[5]) + ((-32'sd90*s1_v32[6]) - 32'sd78*s1_v32[7]))) + ((((-32'sd46*s1_v32[8]) - 32'sd4 *s1_v32[9]) + (32'sd38*s1_v32[10] + 32'sd73*s1_v32[11])) + ((32'sd90*s1_v32[12] + 32'sd85*s1_v32[13]) + (32'sd61*s1_v32[14] + 32'sd22*s1_v32[15]))));
-    assign m32_out[3]  = ((((32'sd85*s1_v32[0] + 32'sd46*s1_v32[1]) + ((-32'sd13*s1_v32[2]) - 32'sd67*s1_v32[3])) + (((-32'sd90*s1_v32[4]) - 32'sd73*s1_v32[5]) + ((-32'sd22*s1_v32[6]) + 32'sd38*s1_v32[7]))) + (((32'sd82*s1_v32[8] + 32'sd88*s1_v32[9]) + (32'sd54*s1_v32[10] - 32'sd4 *s1_v32[11])) + (((-32'sd61*s1_v32[12]) - 32'sd90*s1_v32[13]) + ((-32'sd78*s1_v32[14]) - 32'sd31*s1_v32[15]))));
-    assign m32_out[4]  = ((((32'sd82*s1_v32[0] + 32'sd22*s1_v32[1]) + ((-32'sd54*s1_v32[2]) - 32'sd90*s1_v32[3])) + (((-32'sd61*s1_v32[4]) + 32'sd13*s1_v32[5]) + (32'sd78*s1_v32[6] + 32'sd85*s1_v32[7]))) + (((32'sd31*s1_v32[8] - 32'sd46*s1_v32[9]) + ((-32'sd90*s1_v32[10]) - 32'sd67*s1_v32[11])) + ((32'sd4 *s1_v32[12] + 32'sd73*s1_v32[13]) + (32'sd88*s1_v32[14] + 32'sd38*s1_v32[15]))));
-    assign m32_out[5]  = ((((32'sd78*s1_v32[0] - 32'sd4 *s1_v32[1]) + ((-32'sd82*s1_v32[2]) - 32'sd73*s1_v32[3])) + ((32'sd13*s1_v32[4] + 32'sd85*s1_v32[5]) + (32'sd67*s1_v32[6] - 32'sd22*s1_v32[7]))) + ((((-32'sd88*s1_v32[8]) - 32'sd61*s1_v32[9]) + (32'sd31*s1_v32[10] + 32'sd90*s1_v32[11])) + ((32'sd54*s1_v32[12] - 32'sd38*s1_v32[13]) + ((-32'sd90*s1_v32[14]) - 32'sd46*s1_v32[15]))));
-    assign m32_out[6]  = ((((32'sd73*s1_v32[0] - 32'sd31*s1_v32[1]) + ((-32'sd90*s1_v32[2]) - 32'sd22*s1_v32[3])) + ((32'sd78*s1_v32[4] + 32'sd67*s1_v32[5]) + ((-32'sd38*s1_v32[6]) - 32'sd90*s1_v32[7]))) + ((((-32'sd13*s1_v32[8]) + 32'sd82*s1_v32[9]) + (32'sd61*s1_v32[10] - 32'sd46*s1_v32[11])) + (((-32'sd88*s1_v32[12]) - 32'sd4 *s1_v32[13]) + (32'sd85*s1_v32[14] + 32'sd54*s1_v32[15]))));
-    assign m32_out[7]  = ((((32'sd67*s1_v32[0] - 32'sd54*s1_v32[1]) + ((-32'sd78*s1_v32[2]) + 32'sd38*s1_v32[3])) + ((32'sd85*s1_v32[4] - 32'sd22*s1_v32[5]) + ((-32'sd90*s1_v32[6]) + 32'sd4 *s1_v32[7]))) + (((32'sd90*s1_v32[8] + 32'sd13*s1_v32[9]) + ((-32'sd88*s1_v32[10]) - 32'sd31*s1_v32[11])) + ((32'sd82*s1_v32[12] + 32'sd46*s1_v32[13]) + ((-32'sd73*s1_v32[14]) - 32'sd61*s1_v32[15]))));
-    assign m32_out[8]  = ((((32'sd61*s1_v32[0] - 32'sd73*s1_v32[1]) + ((-32'sd46*s1_v32[2]) + 32'sd82*s1_v32[3])) + ((32'sd31*s1_v32[4] - 32'sd88*s1_v32[5]) + ((-32'sd13*s1_v32[6]) + 32'sd90*s1_v32[7]))) + ((((-32'sd4 *s1_v32[8]) - 32'sd90*s1_v32[9]) + (32'sd22*s1_v32[10] + 32'sd85*s1_v32[11])) + (((-32'sd38*s1_v32[12]) - 32'sd78*s1_v32[13]) + (32'sd54*s1_v32[14] + 32'sd67*s1_v32[15]))));
-    assign m32_out[9]  = ((((32'sd54*s1_v32[0] - 32'sd85*s1_v32[1]) + ((-32'sd4 *s1_v32[2]) + 32'sd88*s1_v32[3])) + (((-32'sd46*s1_v32[4]) - 32'sd61*s1_v32[5]) + (32'sd82*s1_v32[6] + 32'sd13*s1_v32[7]))) + ((((-32'sd90*s1_v32[8]) + 32'sd38*s1_v32[9]) + (32'sd67*s1_v32[10] - 32'sd78*s1_v32[11])) + (((-32'sd22*s1_v32[12]) + 32'sd90*s1_v32[13]) + ((-32'sd31*s1_v32[14]) - 32'sd73*s1_v32[15]))));
-    assign m32_out[10] = ((((32'sd46*s1_v32[0] - 32'sd90*s1_v32[1]) + (32'sd38*s1_v32[2] + 32'sd54*s1_v32[3])) + (((-32'sd90*s1_v32[4]) + 32'sd31*s1_v32[5]) + (32'sd61*s1_v32[6] - 32'sd88*s1_v32[7]))) + (((32'sd22*s1_v32[8] + 32'sd67*s1_v32[9]) + ((-32'sd85*s1_v32[10]) + 32'sd13*s1_v32[11])) + ((32'sd73*s1_v32[12] - 32'sd82*s1_v32[13]) + (32'sd4 *s1_v32[14] + 32'sd78*s1_v32[15]))));
-    assign m32_out[11] = ((((32'sd38*s1_v32[0] - 32'sd88*s1_v32[1]) + (32'sd73*s1_v32[2] - 32'sd4 *s1_v32[3])) + (((-32'sd67*s1_v32[4]) + 32'sd90*s1_v32[5]) + ((-32'sd46*s1_v32[6]) - 32'sd31*s1_v32[7]))) + (((32'sd85*s1_v32[8] - 32'sd78*s1_v32[9]) + (32'sd13*s1_v32[10] + 32'sd61*s1_v32[11])) + (((-32'sd90*s1_v32[12]) + 32'sd54*s1_v32[13]) + (32'sd22*s1_v32[14] - 32'sd82*s1_v32[15]))));
-    assign m32_out[12] = ((((32'sd31*s1_v32[0] - 32'sd78*s1_v32[1]) + (32'sd90*s1_v32[2] - 32'sd61*s1_v32[3])) + ((32'sd4 *s1_v32[4] + 32'sd54*s1_v32[5]) + ((-32'sd88*s1_v32[6]) + 32'sd82*s1_v32[7]))) + ((((-32'sd38*s1_v32[8]) - 32'sd22*s1_v32[9]) + (32'sd73*s1_v32[10] - 32'sd90*s1_v32[11])) + ((32'sd67*s1_v32[12] - 32'sd13*s1_v32[13]) + ((-32'sd46*s1_v32[14]) + 32'sd85*s1_v32[15]))));
-    assign m32_out[13] = ((((32'sd22*s1_v32[0] - 32'sd61*s1_v32[1]) + (32'sd85*s1_v32[2] - 32'sd90*s1_v32[3])) + ((32'sd73*s1_v32[4] - 32'sd38*s1_v32[5]) + ((-32'sd4 *s1_v32[6]) + 32'sd46*s1_v32[7]))) + ((((-32'sd78*s1_v32[8]) + 32'sd90*s1_v32[9]) + ((-32'sd82*s1_v32[10]) + 32'sd54*s1_v32[11])) + (((-32'sd13*s1_v32[12]) - 32'sd31*s1_v32[13]) + (32'sd67*s1_v32[14] - 32'sd88*s1_v32[15]))));
-    assign m32_out[14] = ((((32'sd13*s1_v32[0] - 32'sd38*s1_v32[1]) + (32'sd61*s1_v32[2] - 32'sd78*s1_v32[3])) + ((32'sd88*s1_v32[4] - 32'sd90*s1_v32[5]) + (32'sd85*s1_v32[6] - 32'sd73*s1_v32[7]))) + (((32'sd54*s1_v32[8] - 32'sd31*s1_v32[9]) + (32'sd4 *s1_v32[10] + 32'sd22*s1_v32[11])) + (((-32'sd46*s1_v32[12]) + 32'sd67*s1_v32[13]) + ((-32'sd82*s1_v32[14]) + 32'sd90*s1_v32[15]))));
-    assign m32_out[15] = ((((32'sd4 *s1_v32[0] - 32'sd13*s1_v32[1]) + (32'sd22*s1_v32[2] - 32'sd31*s1_v32[3])) + ((32'sd38*s1_v32[4] - 32'sd46*s1_v32[5]) + (32'sd54*s1_v32[6] - 32'sd61*s1_v32[7]))) + (((32'sd67*s1_v32[8] - 32'sd73*s1_v32[9]) + (32'sd78*s1_v32[10] - 32'sd82*s1_v32[11])) + ((32'sd85*s1_v32[12] - 32'sd88*s1_v32[13]) + (32'sd90*s1_v32[14] - 32'sd90*s1_v32[15]))));
-
-    // 4-point DST-VII Core
     wire signed [31:0] x_dst = (32'sd29 * s1_c0_dst + 32'sd55 * s1_c1_dst) + s1_c3_dst;
     wire signed [31:0] y_dst = (32'sd55 * s1_c2_dst - 32'sd29 * s1_c1_dst) + s1_c3_dst;
     wire signed [31:0] z_dst = (32'sd55 * s1_c0_dst + 32'sd29 * s1_c2_dst) - s1_c3_dst;
 
     //=========================================================================
-    // Stage 2 Registers: Capture Basis Products & Pipeline Control
+    // Stage 2B Registers: Capture Folded Basis Sums & Pipeline Control
     //=========================================================================
     reg                    s2_fwd_inv_n;
     reg [2:0]              s2_tu_size_log2;
@@ -336,6 +500,7 @@ module transform_1d_core (
     reg signed [31:0]      s2_m32_out [0:15];
     reg signed [31:0]      s2_x_dst, s2_y_dst, s2_z_dst, s2_c4_dst;
 
+    wire s2_commit_vec = s1_fast4_valid || (d2_valid && d2_is_last);
     integer st2_i;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -352,20 +517,49 @@ module transform_1d_core (
             for (st2_i = 0; st2_i < 8;  st2_i = st2_i + 1) s2_m16_out[st2_i] <= 32'sd0;
             for (st2_i = 0; st2_i < 16; st2_i = st2_i + 1) s2_m32_out[st2_i] <= 32'sd0;
             s2_x_dst <= 32'sd0; s2_y_dst <= 32'sd0; s2_z_dst <= 32'sd0; s2_c4_dst <= 32'sd0;
-        end else if (s2_ready) begin
-            s2_valid <= s1_valid;
-            if (s1_valid) begin
+        end else if (pipe_adv) begin
+            if (d2_valid) begin
+                case (d2_step)
+                    4'd0: begin
+                        s2_m8_out[0] <= sum4_r[0];
+                        s2_m8_out[1] <= sum4_r[1];
+                        s2_m8_out[2] <= sum4_r[2];
+                        s2_m8_out[3] <= sum4_r[3];
+                    end
+                    4'd1: begin
+                        s2_m16_out[0] <= sum8_0;
+                        s2_m16_out[1] <= sum8_1;
+                        s2_m16_out[2] <= sum8_2;
+                        s2_m16_out[3] <= sum8_3;
+                    end
+                    4'd2: begin
+                        s2_m16_out[4] <= sum8_0;
+                        s2_m16_out[5] <= sum8_1;
+                        s2_m16_out[6] <= sum8_2;
+                        s2_m16_out[7] <= sum8_3;
+                    end
+                    4'd3:  begin s2_m32_out[0]  <= sum16_lo; s2_m32_out[1]  <= sum16_hi; end
+                    4'd4:  begin s2_m32_out[2]  <= sum16_lo; s2_m32_out[3]  <= sum16_hi; end
+                    4'd5:  begin s2_m32_out[4]  <= sum16_lo; s2_m32_out[5]  <= sum16_hi; end
+                    4'd6:  begin s2_m32_out[6]  <= sum16_lo; s2_m32_out[7]  <= sum16_hi; end
+                    4'd7:  begin s2_m32_out[8]  <= sum16_lo; s2_m32_out[9]  <= sum16_hi; end
+                    4'd8:  begin s2_m32_out[10] <= sum16_lo; s2_m32_out[11] <= sum16_hi; end
+                    4'd9:  begin s2_m32_out[12] <= sum16_lo; s2_m32_out[13] <= sum16_hi; end
+                    4'd10: begin s2_m32_out[14] <= sum16_lo; s2_m32_out[15] <= sum16_hi; end
+                    default: ;
+                endcase
+            end
+
+            s2_valid <= s2_commit_vec;
+            if (s2_commit_vec) begin
                 s2_fwd_inv_n    <= s1_fwd_inv_n;
                 s2_tu_size_log2 <= s1_tu_size_log2;
                 s2_is_dst7      <= s1_is_dst7;
                 s2_shift_val    <= s1_shift_val;
-                for (st2_i = 0; st2_i < 2;  st2_i = st2_i + 1) begin
+                for (st2_i = 0; st2_i < 2; st2_i = st2_i + 1) begin
                     s2_e4_out[st2_i] <= e4_out[st2_i];
                     s2_m4_out[st2_i] <= m4_out[st2_i];
                 end
-                for (st2_i = 0; st2_i < 4;  st2_i = st2_i + 1) s2_m8_out[st2_i]  <= m8_out[st2_i];
-                for (st2_i = 0; st2_i < 8;  st2_i = st2_i + 1) s2_m16_out[st2_i] <= m16_out[st2_i];
-                for (st2_i = 0; st2_i < 16; st2_i = st2_i + 1) s2_m32_out[st2_i] <= m32_out[st2_i];
                 s2_x_dst  <= x_dst;
                 s2_y_dst  <= y_dst;
                 s2_z_dst  <= z_dst;

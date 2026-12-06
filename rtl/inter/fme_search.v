@@ -73,16 +73,17 @@ module fme_search #(
     // =========================================================================
     // FSM States
     // =========================================================================
-    localparam [2:0]
-        S_IDLE      = 3'd0,
-        S_REQ       = 3'd1,
-        S_WAIT_REF  = 3'd2,
-        S_FEED      = 3'd3,
-        S_WAIT      = 3'd4,
-        S_PICK_BEST = 3'd5,
-        S_PICK_DONE = 3'd6;
+    localparam [3:0]
+        S_IDLE      = 4'd0,
+        S_REQ       = 4'd1,
+        S_WAIT_REF  = 4'd2,
+        S_FEED      = 4'd3,
+        S_FEED_WAIT = 4'd4,
+        S_SAD_WAIT  = 4'd5,
+        S_PICK_BEST = 4'd6,
+        S_PICK_DONE = 4'd7;
 
-    reg [2:0] state;
+    reg [3:0] state;
 
     // =========================================================================
     // Latched Configuration & Tile Geometry
@@ -105,7 +106,8 @@ module fme_search #(
     reg                            is_qpel;
     reg [1:0]                      tile_idx;
     reg [3:0]                      pt_cnt;
-    reg [3:0]                      sad_cnt;
+    reg [3:0]                      cur_pt;
+    reg [1:0]                      cur_sel;
     reg [3:0]                      pick_idx;
 
     reg signed [MV_TOTAL_BITS-1:0] cur_best_mv_x;
@@ -226,12 +228,16 @@ module fme_search #(
     endgenerate
 
     // =========================================================================
-    // Single Shared Interpolation Filter
+    // Single Shared Folded Interpolation Filter (FOLD_MODE = 1 -> 4 FIR lanes)
     // =========================================================================
     wire filter_valid_out;
     wire [PIXEL_WIDTH*16-1:0] h_out, v_out, hv_out;
 
-    hpel_filter_luma u_filter (
+    hpel_filter_luma #(
+        .PIXEL_WIDTH (PIXEL_WIDTH),
+        .BLK_SIZE    (4),
+        .FOLD_MODE   (1)
+    ) u_filter (
         .clk          (clk),
         .rst_n        (rst_n),
         .valid_in     (state == S_FEED),
@@ -244,25 +250,11 @@ module fme_search #(
         .hv_out_flat  (hv_out)
     );
 
-    reg [1:0]                      sel_delay [0:2];
-    reg [3:0]                      pt_delay  [0:5];
-    integer i;
-    always @(posedge clk) begin
-        sel_delay[0] <= t_sel;
-        sel_delay[1] <= sel_delay[0];
-        sel_delay[2] <= sel_delay[1];
-
-        pt_delay[0]  <= pt_cnt;
-        for (i = 1; i < 6; i = i + 1) begin
-            pt_delay[i] <= pt_delay[i-1];
-        end
-    end
-
     reg [PIXEL_WIDTH*16-1:0] filter_selected;
     always @(*) begin
-        if (sel_delay[2] == 2'd2)      filter_selected = hv_out;
-        else if (sel_delay[2] == 2'd1) filter_selected = v_out;
-        else                           filter_selected = h_out;
+        if (cur_sel == 2'd2)      filter_selected = hv_out;
+        else if (cur_sel == 2'd1) filter_selected = v_out;
+        else                      filter_selected = h_out;
     end
 
     // =========================================================================
@@ -355,7 +347,8 @@ module fme_search #(
             is_qpel           <= 1'b0;
             tile_idx          <= 2'd0;
             pt_cnt            <= 4'd0;
-            sad_cnt           <= 4'd0;
+            cur_pt            <= 4'd0;
+            cur_sel           <= 2'd0;
             pick_idx          <= 4'd0;
             cur_best_mv_x     <= {MV_TOTAL_BITS{1'b0}};
             cur_best_mv_y     <= {MV_TOTAL_BITS{1'b0}};
@@ -387,11 +380,6 @@ module fme_search #(
 
             if (filter_valid_out && (mode_r == 2'd1)) begin
                 pred_l0_tiles[tile_idx] <= filter_selected;
-            end
-
-            if (sad_valid_out && ((state == S_FEED) || (state == S_WAIT))) begin
-                sad_cnt <= sad_cnt + 4'd1;
-                cand_sad[pt_delay[5]] <= cand_sad[pt_delay[5]] + {2'b00, tile_sad_val};
             end
 
             case (state)
@@ -483,22 +471,29 @@ module fme_search #(
                         ref_12x12   <= ref_resp_y_flat;
                         orig_tile_r <= (size_mode_r == 2'd0) ? orig_r : orig_tile_safe;
                         pt_cnt      <= single_pass_r ? 4'd8 : 4'd0;
-                        sad_cnt     <= single_pass_r ? 4'd8 : 4'd0;
                         state       <= S_FEED;
                     end
                 end
 
                 S_FEED: begin
-                    if (pt_cnt < max_pt_idx) begin
-                        pt_cnt <= pt_cnt + 4'd1;
-                    end else begin
-                        state <= S_WAIT;
+                    cur_sel <= t_sel;
+                    cur_pt  <= pt_cnt;
+                    state   <= S_FEED_WAIT;
+                end
+
+                S_FEED_WAIT: begin
+                    if (filter_valid_out) begin
+                        state <= S_SAD_WAIT;
                     end
                 end
 
-                S_WAIT: begin
-                    if (sad_valid_out && (sad_cnt == max_pt_idx)) begin
-                        if (tile_idx < num_tiles_m1) begin
+                S_SAD_WAIT: begin
+                    if (sad_valid_out) begin
+                        cand_sad[cur_pt] <= cand_sad[cur_pt] + {2'b00, tile_sad_val};
+                        if (pt_cnt < max_pt_idx) begin
+                            pt_cnt <= pt_cnt + 4'd1;
+                            state  <= S_FEED;
+                        end else if (tile_idx < num_tiles_m1) begin
                             tile_idx <= tile_idx + 2'd1;
                             begin : next_tile_req
                                 reg [1:0] nxt;

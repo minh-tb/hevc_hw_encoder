@@ -65,6 +65,7 @@ RTL_SOURCES = [
     "rtl/partition/pu_cu_splitter.v",
     "rtl/partition/rate_estimator.v",
     "rtl/quant/fwd_quant.v",
+    "rtl/quant/rdoq_sdh_cg.v",
     "rtl/quant/inv_quant.v",
     "rtl/rate_control/lambda_calc.v",
     "rtl/rate_control/rate_controller.v",

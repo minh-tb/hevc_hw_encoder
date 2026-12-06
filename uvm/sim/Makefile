@@ -116,6 +116,7 @@ RTL_SRCS = \
 	$(RTL_DIR)/partition/pu_cu_splitter.v \
 	$(RTL_DIR)/partition/rate_estimator.v \
 	$(RTL_DIR)/quant/fwd_quant.v \
+	$(RTL_DIR)/quant/rdoq_sdh_cg.v \
 	$(RTL_DIR)/quant/inv_quant.v \
 	$(RTL_DIR)/rate_control/lambda_calc.v \
 	$(RTL_DIR)/rate_control/rate_controller.v \

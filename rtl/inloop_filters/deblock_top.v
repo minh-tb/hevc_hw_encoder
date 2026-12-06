@@ -106,6 +106,8 @@ module deblock_top (
     input  wire [95:0]    nbr_row_qp,
     input  wire signed [3:0] beta_offset_div2,
     input  wire signed [3:0] tc_offset_div2,
+    input  wire signed [4:0] pps_cb_qp_offset,
+    input  wire signed [4:0] pps_cr_qp_offset,
 
     // Neighbor access indicators
     output wire           pix_rd_neighbor,   // 1=read from neighbor buffer (col_buf or line_buf)
@@ -429,6 +431,8 @@ module deblock_top (
         .bs(latched_bs), .edge_qp(latched_edge_qp),
         .comp(cur_comp),
         .tc_offset_div2(tc_offset_div2),
+        .pps_cb_qp_offset(pps_cb_qp_offset),
+        .pps_cr_qp_offset(pps_cr_qp_offset),
         .p0(px_p[0]), .p1(px_p[1]), .q0(px_q[0]), .q1(px_q[1]),
         .out_valid(chr_out_valid), .out_ready(chr_out_ready),
         .p0_f(chr_p0f), .q0_f(chr_q0f), .p1_pass(chr_p1p), .q1_pass(chr_q1p),

@@ -58,6 +58,8 @@ module decoder_inloop_filters #(
     input  wire         map_update_bi_pred,
     input  wire signed [3:0] beta_offset_div2,
     input  wire signed [3:0] tc_offset_div2,
+    input  wire signed [4:0] pps_cb_qp_offset,
+    input  wire signed [4:0] pps_cr_qp_offset,
 
     // Output to DPB (Frame Store)
     output wire         out_valid,
@@ -311,13 +313,13 @@ module decoder_inloop_filters #(
     wire [255:0]  proc_cu_map_edge_hor   = proc_bank ? cu_map_edge_hor_1   : cu_map_edge_hor_0;
 
     integer map_i, map_j, c_k;
-    wire [3:0] map_luma_log2 = (map_update_comp == 2'd0) ? map_update_size_log2 : (map_update_size_log2 + 3'd1);
+    wire [3:0] map_luma_log2 = (map_update_comp == 2'd0 || map_update_comp == 2'd3) ? map_update_size_log2 : (map_update_size_log2 + 3'd1);
     wire [3:0] map_blk_mask  = (map_luma_log2 >= 4'd6) ? 4'b0000 :
                                (map_luma_log2 == 4'd5) ? 4'b1000 :
                                (map_luma_log2 == 4'd4) ? 4'b1100 :
                                (map_luma_log2 == 4'd3) ? 4'b1110 : 4'b1111;
-    wire [5:0] map_up_x_luma = (map_update_comp == 2'd0) ? map_update_x : {map_update_x[4:0], 1'b0};
-    wire [5:0] map_up_y_luma = (map_update_comp == 2'd0) ? map_update_y : {map_update_y[4:0], 1'b0};
+    wire [5:0] map_up_x_luma = (map_update_comp == 2'd0 || map_update_comp == 2'd3) ? map_update_x : {map_update_x[4:0], 1'b0};
+    wire [5:0] map_up_y_luma = (map_update_comp == 2'd0 || map_update_comp == 2'd3) ? map_update_y : {map_update_y[4:0], 1'b0};
     wire [3:0] map_cx = map_up_x_luma[5:2];
     wire [3:0] map_cy = map_up_y_luma[5:2];
 
@@ -441,8 +443,13 @@ module decoder_inloop_filters #(
                                 if (map_update_cbf_only) begin
                                     if (map_update_comp == 2'd0) begin
                                         cu_map_cbf_luma_0[(map_i*16)+map_j] <= map_update_cbf;
-                                    end else begin
+                                    end else if (map_update_comp == 2'd1) begin
                                         cu_map_cbf_chroma_0[(map_i*16)+map_j] <= cu_map_cbf_chroma_0[(map_i*16)+map_j] | map_update_cbf;
+                                    end else if (map_update_comp == 2'd2) begin
+                                        cu_map_cbf_chroma_0[(map_i*16)+map_j] <= cu_map_cbf_chroma_0[(map_i*16)+map_j] | map_update_cbf;
+                                        cu_map_qp_0[((map_i*16)+map_j)*6 +: 6] <= map_update_qp;
+                                    end else begin
+                                        cu_map_qp_0[((map_i*16)+map_j)*6 +: 6] <= map_update_qp;
                                     end
                                 end else begin
                                     cu_map_pred_mode_0[(map_i*16)+map_j] <= map_update_pred_mode;
@@ -466,8 +473,13 @@ module decoder_inloop_filters #(
                                 if (map_update_cbf_only) begin
                                     if (map_update_comp == 2'd0) begin
                                         cu_map_cbf_luma_1[(map_i*16)+map_j] <= map_update_cbf;
-                                    end else begin
+                                    end else if (map_update_comp == 2'd1) begin
                                         cu_map_cbf_chroma_1[(map_i*16)+map_j] <= cu_map_cbf_chroma_1[(map_i*16)+map_j] | map_update_cbf;
+                                    end else if (map_update_comp == 2'd2) begin
+                                        cu_map_cbf_chroma_1[(map_i*16)+map_j] <= cu_map_cbf_chroma_1[(map_i*16)+map_j] | map_update_cbf;
+                                        cu_map_qp_1[((map_i*16)+map_j)*6 +: 6] <= map_update_qp;
+                                    end else begin
+                                        cu_map_qp_1[((map_i*16)+map_j)*6 +: 6] <= map_update_qp;
                                     end
                                 end else begin
                                     cu_map_pred_mode_1[(map_i*16)+map_j] <= map_update_pred_mode;
@@ -625,6 +637,8 @@ module decoder_inloop_filters #(
         .nbr_row_qp         (db_pix_rd_corner ? {corner_qp, 90'd0}         : top_map_qp[cur_ctu_x]),
         .beta_offset_div2   (beta_offset_div2),
         .tc_offset_div2     (tc_offset_div2),
+        .pps_cb_qp_offset   (pps_cb_qp_offset),
+        .pps_cr_qp_offset   (pps_cr_qp_offset),
         .pix_rd_neighbor    (db_pix_rd_neighbor),
         .pix_rd_is_vert     (db_pix_rd_is_vert),
         .pix_rd_corner      (db_pix_rd_corner),

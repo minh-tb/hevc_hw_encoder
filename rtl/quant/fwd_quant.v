@@ -53,6 +53,8 @@ module fwd_quant (
     // Accept as port for future delta-QP extension
     input  wire [5:0]   qp,                     // 0..51
     input  wire [1:0]   tu_comp,                // 0=Y, 1=Cb, 2=Cr
+    input  wire signed [5:0] cb_qp_offset,      // X/Z-safe pps + slice cb_qp_offset (-24..+24)
+    input  wire signed [5:0] cr_qp_offset,      // X/Z-safe pps + slice cr_qp_offset (-24..+24)
 
     // TU context
     input  wire [2:0]   tu_size_log2,           // 2=4x4 .. 5=32x32
@@ -71,7 +73,10 @@ module fwd_quant (
     output reg  signed [`COEFF_WIDTH-1:0] out_level,  // quantized level (signed)
     output reg  [9:0]   out_scan_idx,
     output reg          out_last,
-    output reg          out_cbf                 // coded block flag: 1 if any non-zero
+    output reg          out_cbf,                // coded block flag: 1 if any non-zero
+    output reg  [14:0]  out_q_floor,            // unrounded floor(|coeff|*MF >> qbits)
+    output reg  [7:0]   out_frac_q8,            // top 8 fractional bits in Q8
+    output reg          out_sign                // sign of input coeff (1=negative)
 );
 
     //-------------------------------------------------------------------------
@@ -93,12 +98,12 @@ module fwd_quant (
     endfunction
 
     //-------------------------------------------------------------------------
-    // HEVC Table 8-10 Chroma QP Mapping (ITU-T H.265 Section 8.4.3)
+    // HEVC Table 8-10 Extended Chroma QP Mapping & Main10 QpParam
     //-------------------------------------------------------------------------
     function automatic [5:0] chroma_qp_map;
         input [5:0] qp_y;
         begin
-            if      (qp_y < 30) chroma_qp_map = qp_y;
+            if      (qp_y < 30)  chroma_qp_map = qp_y;
             else if (qp_y == 30) chroma_qp_map = 29;
             else if (qp_y == 31) chroma_qp_map = 30;
             else if (qp_y == 32) chroma_qp_map = 31;
@@ -113,51 +118,67 @@ module fwd_quant (
             else if (qp_y == 41) chroma_qp_map = 36;
             else if (qp_y == 42) chroma_qp_map = 37;
             else if (qp_y == 43) chroma_qp_map = 37;
-            // HEVC Table 8-10: for qPi > 43, QpC = qPi - 6
-            else chroma_qp_map = qp_y - 6'd6;
+            // HEVC Table 8-10: for qPi 44..57, QpC = qPi - 6
+            else                 chroma_qp_map = qp_y - 6'd6;
         end
     endfunction
 
-    wire [5:0] actual_qp = (tu_comp == 0) ? qp : chroma_qp_map(qp);
-
-    //-------------------------------------------------------------------------
-    // qbits computation
-    // Mapped exactly from HM TComTrQuant::xQuant:
-    // iTransformShift = MAX_TR_DYNAMIC_RANGE - BIT_DEPTH - tu_size_log2
-    // qbits = QUANT_SHIFT + QP/6 + iTransformShift
-    //
-    // Max qbits = 14 + 51/6 + (15 - 8 - 2) = 14 + 8 + 5 = 27
-    //-------------------------------------------------------------------------
-    localparam QUANT_SHIFT         = 14;
+    localparam QUANT_SHIFT          = 14;
     localparam MAX_TR_DYNAMIC_RANGE = 15;
-    localparam BIT_DEPTH_ADJ       = (`BIT_DEPTH > 8) ? (`BIT_DEPTH - 8) : 0;
+    localparam BIT_DEPTH_ADJ        = (`BIT_DEPTH > 8) ? (`BIT_DEPTH - 8) : 0;
+    localparam integer QP_BD_OFF_C  = 6 * BIT_DEPTH_ADJ;
 
-    wire [3:0] qp_div6 = (actual_qp >= 48) ? 4'd8 :
-                         (actual_qp >= 42) ? 4'd7 :
-                         (actual_qp >= 36) ? 4'd6 :
-                         (actual_qp >= 30) ? 4'd5 :
-                         (actual_qp >= 24) ? 4'd4 :
-                         (actual_qp >= 18) ? 4'd3 :
-                         (actual_qp >= 12) ? 4'd2 :
-                         (actual_qp >=  6) ? 4'd1 : 4'd0;
+    wire cb_off_known = (^cb_qp_offset === 1'b0) || (^cb_qp_offset === 1'b1);
+    wire cr_off_known = (^cr_qp_offset === 1'b0) || (^cr_qp_offset === 1'b1);
+    wire signed [5:0] eff_cb_off = cb_off_known ? cb_qp_offset : 6'sd0;
+    wire signed [5:0] eff_cr_off = cr_off_known ? cr_qp_offset : 6'sd0;
+    wire signed [5:0] act_ch_off = (tu_comp == 2'd1) ? eff_cb_off :
+                                   (tu_comp == 2'd2) ? eff_cr_off : 6'sd0;
 
-    wire [4:0] cQP_per = qp_div6 + BIT_DEPTH_ADJ[4:0];
+    reg signed [7:0] qpi_raw_s;
+    reg signed [7:0] qpi_clip_s;
+    reg signed [7:0] base_qp_s;
+    reg        [5:0] qp_bd_eff;
+    reg        [4:0] cQP_per;
+    reg        [2:0] qp_mod6;
+
+    always @(*) begin
+        if (tu_comp == 2'd0) begin
+            qpi_raw_s  = 8'sd0;
+            qpi_clip_s = 8'sd0;
+            base_qp_s  = $signed({2'b00, qp}) + $signed(QP_BD_OFF_C);
+        end else begin
+            qpi_raw_s  = $signed({2'b00, qp}) + $signed({{2{act_ch_off[5]}}, act_ch_off});
+            if      (qpi_raw_s < -$signed(QP_BD_OFF_C)) qpi_clip_s = -$signed(QP_BD_OFF_C);
+            else if (qpi_raw_s > 8'sd57)                qpi_clip_s = 8'sd57;
+            else                                        qpi_clip_s = qpi_raw_s;
+
+            if (qpi_clip_s < 8'sd0)
+                base_qp_s = qpi_clip_s + $signed(QP_BD_OFF_C);
+            else
+                base_qp_s = $signed({2'b00, chroma_qp_map(qpi_clip_s[5:0])}) + $signed(QP_BD_OFF_C);
+        end
+
+        if      (base_qp_s < 8'sd0)  qp_bd_eff = 6'd0;
+        else if (base_qp_s > 8'sd63) qp_bd_eff = 6'd63;
+        else                         qp_bd_eff = base_qp_s[5:0];
+
+        if      (qp_bd_eff >= 6'd60) begin cQP_per = 5'd10; qp_mod6 = qp_bd_eff - 6'd60; end
+        else if (qp_bd_eff >= 6'd54) begin cQP_per = 5'd9;  qp_mod6 = qp_bd_eff - 6'd54; end
+        else if (qp_bd_eff >= 6'd48) begin cQP_per = 5'd8;  qp_mod6 = qp_bd_eff - 6'd48; end
+        else if (qp_bd_eff >= 6'd42) begin cQP_per = 5'd7;  qp_mod6 = qp_bd_eff - 6'd42; end
+        else if (qp_bd_eff >= 6'd36) begin cQP_per = 5'd6;  qp_mod6 = qp_bd_eff - 6'd36; end
+        else if (qp_bd_eff >= 6'd30) begin cQP_per = 5'd5;  qp_mod6 = qp_bd_eff - 6'd30; end
+        else if (qp_bd_eff >= 6'd24) begin cQP_per = 5'd4;  qp_mod6 = qp_bd_eff - 6'd24; end
+        else if (qp_bd_eff >= 6'd18) begin cQP_per = 5'd3;  qp_mod6 = qp_bd_eff - 6'd18; end
+        else if (qp_bd_eff >= 6'd12) begin cQP_per = 5'd2;  qp_mod6 = qp_bd_eff - 6'd12; end
+        else if (qp_bd_eff >= 6'd6)  begin cQP_per = 5'd1;  qp_mod6 = qp_bd_eff - 6'd6;  end
+        else                         begin cQP_per = 5'd0;  qp_mod6 = qp_bd_eff[2:0];    end
+    end
 
     wire signed [6:0] iTransformShift = MAX_TR_DYNAMIC_RANGE - `BIT_DEPTH - {4'b0, tu_size_log2};
     wire signed [6:0] qbits_full      = $signed(QUANT_SHIFT) + $signed({2'b0, cQP_per}) + iTransformShift;
     wire [4:0] qbits = qbits_full[4:0];
-
-    //-------------------------------------------------------------------------
-    // Multiply factor MF = g_quantScales[QP%6]
-    //-------------------------------------------------------------------------
-    wire [2:0]  qp_mod6 = (actual_qp >= 48) ? (actual_qp - 48) :
-                           (actual_qp >= 42) ? (actual_qp - 42) :
-                           (actual_qp >= 36) ? (actual_qp - 36) :
-                           (actual_qp >= 30) ? (actual_qp - 30) :
-                           (actual_qp >= 24) ? (actual_qp - 24) :
-                           (actual_qp >= 18) ? (actual_qp - 18) :
-                           (actual_qp >= 12) ? (actual_qp - 12) :
-                           (actual_qp >=  6) ? (actual_qp -  6) : actual_qp[2:0];
 
     wire [16:0] MF = quant_scale(qp_mod6);
 
@@ -172,17 +193,9 @@ module fwd_quant (
     //     iAdd = uiQ > 0 ? 0 : (iAdd * 171 >> 9)   for intra   [simplified]
     // qbits can reach 27 (14+8+5), requiring offset_base to be 27-bit
     //-------------------------------------------------------------------------
-    wire [26:0] offset_base = (27'd1 << (qbits - 5'd1));
-    
-    // Intra: offset ≈ offset_base * 171/256
-    wire [34:0] offset_intra_full = {8'b0, offset_base} * 35'd171;
-    wire [26:0] offset_intra = offset_intra_full[34:8];  // >>8
-
-    // Inter: offset ≈ offset_base * 85/256
-    wire [34:0] offset_inter_full = {8'b0, offset_base} * 35'd85;
-    wire [26:0] offset_inter = offset_inter_full[34:8];  // >>8
-
-    wire [26:0] offset = is_intra ? offset_intra : offset_inter;
+    wire [7:0]  dz_const = is_intra ? 8'd171 : 8'd85;
+    wire [26:0] offset   = (qbits >= 5'd9) ? ({19'd0, dz_const} << (qbits - 5'd9))
+                                           : ({19'd0, dz_const} >> (5'd9 - qbits));
 
     //-------------------------------------------------------------------------
     // Quantization — combinational
@@ -259,9 +272,15 @@ module fwd_quant (
         level_signed[`COEFF_WIDTH-1:0];
 
     //-------------------------------------------------------------------------
-    // Final level select
+    // Final level select & fractional remainder in Q8
     //-------------------------------------------------------------------------
     wire signed [`COEFF_WIDTH-1:0] final_level = level_clipped;
+
+    wire [4:0]  q8_rshift   = (s1_qbits >= 5'd8) ? (s1_qbits - 5'd8) : 5'd0;
+    wire [32:0] prod_q8_w   = (s1_qbits >= 5'd8) ? (s1_product >> q8_rshift)
+                                                 : (s1_product << (5'd8 - s1_qbits));
+    wire [14:0] q_floor_w   = (prod_q8_w[32:23] != 10'd0) ? 15'd32767 : prod_q8_w[22:8];
+    wire [7:0]  frac_q8_w   = prod_q8_w[7:0];
 
     //-------------------------------------------------------------------------
     // CBF tracking — asserted if any non-zero level in this TU
@@ -291,11 +310,17 @@ module fwd_quant (
             out_scan_idx <= 10'd0;
             out_last     <= 1'b0;
             out_cbf      <= 1'b0;
+            out_q_floor  <= 15'd0;
+            out_frac_q8  <= 8'd0;
+            out_sign     <= 1'b0;
         end else if (s2_ready) begin
             out_valid    <= s1_valid;
             out_level    <= s1_valid ? final_level : {`COEFF_WIDTH{1'b0}};
             out_scan_idx <= s1_scan_idx;
             out_last     <= s1_last;
+            out_q_floor  <= s1_valid ? q_floor_w : 15'd0;
+            out_frac_q8  <= s1_valid ? frac_q8_w : 8'd0;
+            out_sign     <= s1_valid ? s1_sign   : 1'b0;
             // CBF output on last coefficient of TU
             if (s1_valid) begin
                 out_cbf <= s1_last ? ((s1_scan_idx == 10'd0) ? (final_level != 16'sd0)

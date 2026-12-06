@@ -51,6 +51,8 @@ module db_filter_chroma (
     input  wire [5:0]   edge_qp,        // luma QP from boundary_strength
     input  wire [1:0]   comp,           // 1=Cb, 2=Cr (for QP offset selection)
     input  wire signed [3:0] tc_offset_div2, // X/Z-safe slice/PPS tc_offset_div2
+    input  wire signed [4:0] pps_cb_qp_offset, // X/Z-safe PPS-only cb_qp_offset (-12..+12)
+    input  wire signed [4:0] pps_cr_qp_offset, // X/Z-safe PPS-only cr_qp_offset (-12..+12)
 
     // 4 chroma samples (10-bit)
     input  wire [`PIXEL_WIDTH-1:0] p0, p1,
@@ -101,7 +103,8 @@ module db_filter_chroma (
             6'd46: chroma_qp_table = 6'd40; 6'd47: chroma_qp_table = 6'd41;
             6'd48: chroma_qp_table = 6'd42; 6'd49: chroma_qp_table = 6'd43;
             6'd50: chroma_qp_table = 6'd44; 6'd51: chroma_qp_table = 6'd45;
-            default: chroma_qp_table = (qpy > 6'd51) ? 6'd45 : 6'd0;
+            // HEVC Table 8-10: for qPi 44..57, QpC = qPi - 6
+            default: chroma_qp_table = (qpy >= 6'd44) ? ((qpy <= 6'd57) ? (qpy - 6'd6) : 6'd51) : 6'd0;
         endcase
     endfunction
 
@@ -172,12 +175,31 @@ module db_filter_chroma (
 
     assign in_ready = !s1_valid || (out_ready | ~out_valid);
 
-    // Chroma QP: apply chroma QP table to luma edge_qp
-    wire [5:0] qpc    = chroma_qp_table(edge_qp);
+    // Chroma QP: HM TComLoopFilter::xEdgeFilterChroma adds PPS-only cb/cr offset (never slice offset)
+    wire pps_cb_known = (^pps_cb_qp_offset === 1'b0) || (^pps_cb_qp_offset === 1'b1);
+    wire pps_cr_known = (^pps_cr_qp_offset === 1'b0) || (^pps_cr_qp_offset === 1'b1);
+    wire signed [4:0] eff_pps_cb_off = pps_cb_known ? pps_cb_qp_offset : 5'sd0;
+    wire signed [4:0] eff_pps_cr_off = pps_cr_known ? pps_cr_qp_offset : 5'sd0;
+    wire signed [4:0] act_pps_ch_off = (comp == 2'd1) ? eff_pps_cb_off :
+                                       (comp == 2'd2) ? eff_pps_cr_off : 5'sd0;
+
+    wire [5:0] eff_edge_qp = (edge_qp > 6'd51) ? 6'd51 : edge_qp;
+    reg signed [7:0] ch_qpi_s;
+    reg signed [7:0] ch_qpc_s;
+    always @(*) begin
+        ch_qpi_s = $signed({2'b00, eff_edge_qp}) + $signed({{3{act_pps_ch_off[4]}}, act_pps_ch_off});
+        if (ch_qpi_s >= 8'sd58)
+            ch_qpc_s = ch_qpi_s - 8'sd6;
+        else if (ch_qpi_s >= 8'sd0)
+            ch_qpc_s = $signed({2'b00, chroma_qp_table(ch_qpi_s[5:0])});
+        else
+            ch_qpc_s = ch_qpi_s;
+    end
+
     // Tc index: Clip3(0, 53, QpC + 2*(BS-1) + 2*tc_offset_div2). Chroma only filters at BS=2
     wire              tc_off_known = (^tc_offset_div2 === 1'b0) || (^tc_offset_div2 === 1'b1);
     wire signed [3:0] eff_tc_off   = tc_off_known ? tc_offset_div2 : 4'sd0;
-    wire signed [7:0] raw_tc_idx   = $signed({2'b00, qpc}) + 8'sd2 + ($signed({{4{eff_tc_off[3]}}, eff_tc_off}) <<< 1);
+    wire signed [7:0] raw_tc_idx   = ch_qpc_s + 8'sd2 + ($signed({{4{eff_tc_off[3]}}, eff_tc_off}) <<< 1);
     wire [6:0]        tc_idx       = (raw_tc_idx < 8'sd0)  ? 7'd0 :
                                      (raw_tc_idx > 8'sd53) ? 7'd53 : raw_tc_idx[6:0];
     wire [9:0] tc_val = {3'b0, tc_table(tc_idx)} << (`BIT_DEPTH - 8);

@@ -36,7 +36,17 @@ module rate_controller (
     // Outputs to Encoder Pipeline & Slice Header
     output wire [5:0]               frame_qp,           // Frame QP to use
     output wire signed [6:0]        slice_qp_delta,     // QP - 26 for slice header
-    output reg  [15:0]              vbv_fullness_pct    // Buffer status (0..100%)
+    output reg  [15:0]              vbv_fullness_pct,   // Buffer status (0..100%)
+
+    // Phase 3D: Variance AQ & CTU-Level VBV Hooks (X/Z-safe)
+    input  wire                     cfg_aq_en,
+    input  wire [2:0]               cfg_aq_strength,
+    input  wire [19:0]              ctu_luma_var,
+    input  wire                     ctu_aq_valid,
+    input  wire [31:0]              cur_frame_bits,
+    input  wire [11:0]              ctu_idx,
+    input  wire [11:0]              total_ctus,
+    output reg  [5:0]               ctu_aq_qp
 );
 
     localparam SLICE_B = 2'd0;
@@ -143,22 +153,94 @@ module rate_controller (
 
     reg rc_active_d;
 
+    // Phase 3D: X/Z-safe Variance AQ + CTU-level VBV Rate Control (1-stage pipelined mult)
+    wire        eff_aq_en      = (cfg_aq_en === 1'b1);
+    wire        aqs_known      = (^cfg_aq_strength === 1'b0) || (^cfg_aq_strength === 1'b1);
+    wire [2:0]  eff_aq_str     = aqs_known ? cfg_aq_strength : 3'd2;
+    wire        var_known      = (^ctu_luma_var === 1'b0) || (^ctu_luma_var === 1'b1);
+    wire [19:0] eff_luma_var   = var_known ? ctu_luma_var : 20'd4096;
+    wire        eff_aq_valid   = (ctu_aq_valid === 1'b1);
+    wire        bits_known     = (^cur_frame_bits === 1'b0) || (^cur_frame_bits === 1'b1);
+    wire [31:0] eff_cur_bits   = bits_known ? cur_frame_bits : 32'd0;
+    wire        cidx_known     = (^ctu_idx === 1'b0) || (^ctu_idx === 1'b1);
+    wire [11:0] eff_ctu_idx    = cidx_known ? ctu_idx : 12'd0;
+    wire        tctu_known     = (^total_ctus === 1'b0) || (^total_ctus === 1'b1);
+    wire [11:0] eff_total_ctus = tctu_known ? total_ctus : 12'd0;
+    wire        eff_rc_en      = (rc_enable === 1'b1);
+
+    reg [41:0] vbv_ctu_actual_r;
+    reg [41:0] vbv_ctu_target_r;
+    reg [41:0] vbv_frame_scaled_r;
+
+    reg signed [3:0] base_dqp_var_c;
+    reg signed [4:0] scaled_dqp_var_c;
+    reg signed [3:0] dqp_var_c;
+    reg signed [3:0] dqp_vbv_c;
+    reg signed [43:0] vbv_ctu_err_c;
+    reg signed [43:0] vbv_tol_qtr_c;
+    reg signed [43:0] vbv_tol_eighth_c;
+    reg signed [7:0] cand_aq_qp_c;
+    reg [5:0]        qp_floor_c;
+    reg [5:0]        next_ctu_aq_qp_c;
+
+    always @(*) begin
+        if      (eff_luma_var < 20'd256)   base_dqp_var_c = -4'sd3;
+        else if (eff_luma_var < 20'd1024)  base_dqp_var_c = -4'sd2;
+        else if (eff_luma_var < 20'd4096)  base_dqp_var_c = -4'sd1;
+        else if (eff_luma_var < 20'd16384) base_dqp_var_c =  4'sd0;
+        else if (eff_luma_var < 20'd65536) base_dqp_var_c =  4'sd1;
+        else                               base_dqp_var_c =  4'sd2;
+
+        case (eff_aq_str)
+            3'd0:    scaled_dqp_var_c = 5'sd0;
+            3'd1:    scaled_dqp_var_c = $signed({base_dqp_var_c[3], base_dqp_var_c}) >>> 1;
+            3'd2:    scaled_dqp_var_c = $signed({base_dqp_var_c[3], base_dqp_var_c});
+            3'd3:    scaled_dqp_var_c = $signed({base_dqp_var_c[3], base_dqp_var_c}) + ($signed({base_dqp_var_c[3], base_dqp_var_c}) >>> 1);
+            default: scaled_dqp_var_c = $signed({base_dqp_var_c[3], base_dqp_var_c}) <<< 1;
+        endcase
+
+        if      (scaled_dqp_var_c > 5'sd4)  dqp_var_c =  4'sd4;
+        else if (scaled_dqp_var_c < -5'sd4) dqp_var_c = -4'sd4;
+        else                                dqp_var_c = scaled_dqp_var_c[3:0];
+
+        vbv_ctu_err_c    = $signed({2'b00, vbv_ctu_actual_r}) - $signed({2'b00, vbv_ctu_target_r});
+        vbv_tol_qtr_c    = $signed({4'b0000, vbv_frame_scaled_r[41:2]});
+        vbv_tol_eighth_c = $signed({5'b00000, vbv_frame_scaled_r[41:3]});
+        dqp_vbv_c        = 4'sd0;
+        if (eff_rc_en && (eff_total_ctus > 12'd0) && (eff_ctu_idx > 12'd0) && (vbv_frame_scaled_r > 42'd0)) begin
+            if      (vbv_ctu_err_c >  vbv_tol_qtr_c)    dqp_vbv_c =  4'sd2;
+            else if (vbv_ctu_err_c >  vbv_tol_eighth_c) dqp_vbv_c =  4'sd1;
+            else if (vbv_ctu_err_c < -vbv_tol_qtr_c)    dqp_vbv_c = -4'sd2;
+            else if (vbv_ctu_err_c < -vbv_tol_eighth_c) dqp_vbv_c = -4'sd1;
+        end
+
+        qp_floor_c   = (frame_qp < 6'd10) ? frame_qp : 6'd10;
+        cand_aq_qp_c = $signed({2'b00, frame_qp}) + $signed({{4{dqp_var_c[3]}}, dqp_var_c}) + $signed({{4{dqp_vbv_c[3]}}, dqp_vbv_c});
+        if      (cand_aq_qp_c < $signed({2'b00, qp_floor_c})) next_ctu_aq_qp_c = qp_floor_c;
+        else if (cand_aq_qp_c > 8'sd51)                       next_ctu_aq_qp_c = 6'd51;
+        else                                                  next_ctu_aq_qp_c = cand_aq_qp_c[5:0];
+    end
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            current_qp_r     <= 6'd26;
-            rc_active_d      <= 1'b0;
-            vbv_buffer_bits  <= 32'sd0;
-            vbv_buffer_max   <= 32'sd5000000;
-            vbv_fullness_pct <= 16'd50;
-            target_bits_p    <= 32'sd166666;
-            target_bits_i    <= 32'sd500000;
-            target_bits_frame<= 32'sd500000;
-            vbv_s1_sat_hi    <= 1'b0;
-            vbv_s1_sat_lo    <= 1'b0;
-            vbv_s1_neg       <= 1'b0;
-            vbv_s1_rem       <= 32'sd0;
-            vbv_s1_dpct      <= 6'd0;
-            vbv_s1_bmax      <= 32'sd5000000;
+            current_qp_r       <= 6'd26;
+            rc_active_d        <= 1'b0;
+            vbv_buffer_bits    <= 32'sd0;
+            vbv_buffer_max     <= 32'sd5000000;
+            vbv_fullness_pct   <= 16'd50;
+            target_bits_p      <= 32'sd166666;
+            target_bits_i      <= 32'sd500000;
+            target_bits_frame  <= 32'sd500000;
+            vbv_s1_sat_hi      <= 1'b0;
+            vbv_s1_sat_lo      <= 1'b0;
+            vbv_s1_neg         <= 1'b0;
+            vbv_s1_rem         <= 32'sd0;
+            vbv_s1_dpct        <= 6'd0;
+            vbv_s1_bmax        <= 32'sd5000000;
+            vbv_ctu_actual_r   <= 42'd0;
+            vbv_ctu_target_r   <= 42'd0;
+            vbv_frame_scaled_r <= 42'd0;
+            ctu_aq_qp          <= 6'd26;
         end else begin
             vbv_s1_sat_hi <= s1_sat_hi_w;
             vbv_s1_sat_lo <= s1_sat_lo_w;
@@ -166,6 +248,10 @@ module rate_controller (
             vbv_s1_rem    <= s1_rem_comb;
             vbv_s1_dpct   <= s1_dpct_comb;
             vbv_s1_bmax   <= vbv_buffer_max;
+
+            vbv_ctu_actual_r   <= eff_cur_bits[29:0] * eff_total_ctus;
+            vbv_ctu_target_r   <= (target_bits_frame > 32'sd0) ? (target_bits_frame[29:0] * ({1'b0, eff_ctu_idx} + 13'd1)) : 42'd0;
+            vbv_frame_scaled_r <= (target_bits_frame > 32'sd0) ? (target_bits_frame[29:0] * eff_total_ctus) : 42'd0;
 
             rc_active_d <= rc_enable;
             if (!rc_enable || (!rc_active_d && rc_enable)) begin
@@ -180,6 +266,11 @@ module rate_controller (
                 if (rc_enable) begin
                     target_bits_frame <= (slice_type == SLICE_I) ? target_bits_i : target_bits_p;
                 end
+                ctu_aq_qp <= frame_qp;
+            end else if (!eff_aq_en) begin
+                ctu_aq_qp <= frame_qp;
+            end else if (eff_aq_valid) begin
+                ctu_aq_qp <= next_ctu_aq_qp_c;
             end
 
             if (frame_done && rc_enable) begin

@@ -246,13 +246,68 @@ module tb_b_frame_encoder;
 `else
     localparam signed [3:0] TB_DB_TC_OFF = 4'sd0;
 `endif
+`ifdef CFG_SDH_EN
+    localparam TB_SDH_EN = `CFG_SDH_EN;
+`else
+    localparam TB_SDH_EN = 1'b1;
+`endif
+`ifdef CFG_RDOQ_EN
+    localparam TB_RDOQ_EN = `CFG_RDOQ_EN;
+`else
+    localparam TB_RDOQ_EN = 1'b1;
+`endif
+`ifdef CFG_TS_EN
+    localparam TB_TS_EN = `CFG_TS_EN;
+`else
+    localparam TB_TS_EN = 1'b1;
+`endif
+`ifdef CFG_AQ_EN
+    localparam TB_AQ_EN = `CFG_AQ_EN;
+`else
+    localparam TB_AQ_EN = 1'b0;
+`endif
+`ifdef CFG_AQ_STRENGTH
+    localparam [2:0] TB_AQ_STRENGTH = `CFG_AQ_STRENGTH;
+`else
+    localparam [2:0] TB_AQ_STRENGTH = 3'd2;
+`endif
+`ifdef CFG_SLICE_CHROMA_QP_EN
+    localparam TB_SLICE_CHROMA_QP_EN = `CFG_SLICE_CHROMA_QP_EN;
+`else
+    localparam TB_SLICE_CHROMA_QP_EN = 1'b0;
+`endif
+`ifdef CFG_PPS_CB_OFF
+    localparam signed [4:0] TB_PPS_CB_OFF = `CFG_PPS_CB_OFF;
+`else
+    localparam signed [4:0] TB_PPS_CB_OFF = 5'sd0;
+`endif
+`ifdef CFG_PPS_CR_OFF
+    localparam signed [4:0] TB_PPS_CR_OFF = `CFG_PPS_CR_OFF;
+`else
+    localparam signed [4:0] TB_PPS_CR_OFF = 5'sd0;
+`endif
+`ifdef CFG_SLICE_CB_OFF
+    localparam signed [4:0] TB_SLICE_CB_OFF = `CFG_SLICE_CB_OFF;
+`else
+    localparam signed [4:0] TB_SLICE_CB_OFF = 5'sd0;
+`endif
+`ifdef CFG_SLICE_CR_OFF
+    localparam signed [4:0] TB_SLICE_CR_OFF = `CFG_SLICE_CR_OFF;
+`else
+    localparam signed [4:0] TB_SLICE_CR_OFF = 5'sd0;
+`endif
+`ifdef CFG_QP_VAL
+    localparam [5:0] TB_BASE_QP = `CFG_QP_VAL;
+`else
+    localparam [5:0] TB_BASE_QP = CFG_QP;
+`endif
 
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
     hevc_encoder_top #(
         .FRAME_WIDTH         (TB_WIDTH),
         .FRAME_HEIGHT        (TB_HEIGHT),
         .GOP_STRUCTURE       (`DEFAULT_GOP_STRUCTURE),
-        .BASE_QP             (CFG_QP),
+        .BASE_QP             (TB_BASE_QP),
         .RC_ENABLE           (CFG_RC),
         .TARGET_BITRATE_KBPS (CFG_BITRATE)
     ) uut (
@@ -293,7 +348,7 @@ module tb_b_frame_encoder;
         .axi_rdata(axi_rdata),
         .axi_rlast(axi_rlast),
         .frame_done(frame_done),
-        .cfg_base_qp(CFG_QP),
+        .cfg_base_qp(TB_BASE_QP),
         .cfg_gop_structure(`DEFAULT_GOP_STRUCTURE),
         .cfg_rc_enable(CFG_RC[0]),
         .cfg_target_bitrate_kbps(CFG_BITRATE),
@@ -308,8 +363,18 @@ module tb_b_frame_encoder;
         .cfg_mvd_l1_zero(TB_MVD_L1_ZERO),
         .cfg_db_ctrl_en(TB_DB_CTRL_EN),
         .cfg_rt_fast_mode(TB_RT_FAST_MODE),
+        .cfg_sdh_en(TB_SDH_EN),
+        .cfg_rdoq_en(TB_RDOQ_EN),
+        .cfg_ts_en(TB_TS_EN),
+        .cfg_aq_en(TB_AQ_EN),
+        .cfg_aq_strength(TB_AQ_STRENGTH),
+        .cfg_slice_chroma_qp_en(TB_SLICE_CHROMA_QP_EN),
         .cfg_db_beta_offset_div2(TB_DB_BETA_OFF),
         .cfg_db_tc_offset_div2(TB_DB_TC_OFF),
+        .cfg_pps_cb_qp_offset(TB_PPS_CB_OFF),
+        .cfg_pps_cr_qp_offset(TB_PPS_CR_OFF),
+        .cfg_slice_cb_qp_offset(TB_SLICE_CB_OFF),
+        .cfg_slice_cr_qp_offset(TB_SLICE_CR_OFF),
         .cfg_crop_right_px(TB_CROP_RIGHT),
         .cfg_crop_bottom_px(TB_CROP_BOTTOM),
         .status_vbv_fullness_pct()
