@@ -97,6 +97,13 @@ module hevc_encoder_top #(
     input  wire         cfg_aq_en,
     input  wire [2:0]   cfg_aq_strength,
     input  wire         cfg_slice_chroma_qp_en,
+    input  wire         cfg_rqt_en,
+    input  wire [1:0]   cfg_rqt_max_depth,
+    input  wire         cfg_intra_nxn_en,
+    input  wire         cfg_sub_pu_en,
+    input  wire         cfg_amp_en,
+    input  wire         cfg_bup_rdo_en,
+    input  wire         cfg_cu64_skip_en,
     input  wire signed [3:0] cfg_db_beta_offset_div2,
     input  wire signed [3:0] cfg_db_tc_offset_div2,
     input  wire signed [4:0] cfg_pps_cb_qp_offset,
@@ -234,17 +241,16 @@ module hevc_encoder_top #(
     wire        split_flag;
     wire        split_ready;
 
-    wire        pu_valid;
     wire [5:0]  pu_x;
     wire [5:0]  pu_y;
     wire        tu_ready_signal; // Explicit declaration
 
-    wire        tu_valid;
-    wire [5:0]  tu_x;
-    wire [5:0]  tu_y;
-    wire [2:0]  tu_size_log2;
-    wire        tu_is_last_in_cu;
-    wire [1:0]  tu_comp;
+    reg         tu_valid;
+    reg  [5:0]  tu_x;
+    reg  [5:0]  tu_y;
+    reg  [2:0]  tu_size_log2;
+    reg         tu_is_last_in_cu;
+    reg  [1:0]  tu_comp;
 
     //-------------------------------------------------------------------------
     // 3. Prediction & Mode Decision
@@ -294,8 +300,10 @@ module hevc_encoder_top #(
     localparam [3:0] CABAC_WAIT_CU_DONE     = 4'd1;
     localparam [3:0] CABAC_WAIT_PRED        = 4'd2;
     localparam [3:0] CABAC_WAIT_PRED_DONE   = 4'd3;
-    localparam [3:0] CABAC_WAIT_COEFF       = 4'd4;
-    localparam [3:0] CABAC_WAIT_COEFF_DONE  = 4'd6;
+    localparam [3:0] CABAC_RQT_ROOT         = 4'd4;
+    localparam [3:0] CABAC_RQT_NODE         = 4'd5;
+    localparam [3:0] CABAC_RQT_WAIT_COEFF   = 4'd6;
+    localparam [3:0] CABAC_RQT_NEXT_C       = 4'd7;
 
     localparam [2:0] CABAC_BE_IDLE          = 3'd0;
     localparam [2:0] CABAC_BE_WAIT_SAO_STATS = 3'd1;
@@ -360,6 +368,7 @@ module hevc_encoder_top #(
     wire signed [15:0] rdoq_out_level_1;
     wire        rdoq_out_tu_force_zero;
     wire [31:0] rdoq_out_tu_rd_cost;
+    wire [15:0] rdoq_out_tu_est_bits_q2;
     wire        rdoq_busy;
     reg         quant_pipe_busy;
 
@@ -375,6 +384,50 @@ module hevc_encoder_top #(
     wire signed [15:0] commit_out_level_0;
     wire signed [15:0] commit_out_level_1;
     wire        commit_out_tu_force_zero;
+    wire [15:0] commit_tu_est_bits_q2;
+
+    // Phase 4A RQT forward declarations (shared between TQ, recon, map_update & CABAC_FE)
+    reg  [3:0]  rqt_cur_slot;
+    reg         rqt_speculative_luma;
+    reg  [1:0]  rqt_trial_level;
+    reg  [4:0]  rqt_split_mask;
+    reg  [20:0] rqt_cbf_cb_node;
+    reg  [20:0] rqt_cbf_cr_node;
+    reg         rqt_cu_any_luma_cbf;
+    reg         rqt_cu_any_cb_cbf;
+    reg         rqt_cu_any_cr_cbf;
+    reg  [5:0]  rqt_cu_eff_qp;
+    reg  [5:0]  rqt_cu_x, rqt_cu_y;
+    reg  [6:0]  rqt_cu_size;
+    reg  [2:0]  rqt_cu_l2;
+    reg         rqt_cu_is_intra, rqt_cu_skip, rqt_cu_merge;
+    reg  [2:0]  rqt_cu_part_mode;
+    reg  [1:0]  rqt_cu_slice_type;
+    reg         tq_cu_bank;
+    reg  [1:0]  cu_bank_in_use;
+    wire        rqt_cu_done_pulse;
+    wire        rqt_cu_fin_push;
+    wire        rqt_cu_ready;
+    reg         rqt_flush_out_valid;
+    reg  [`PIXEL_WIDTH-1:0] rqt_flush_out_pixel;
+    reg  [5:0]  rqt_flush_out_x, rqt_flush_out_y;
+    wire        inloop_in_valid;
+    wire [`PIXEL_WIDTH-1:0] inloop_in_pixel;
+    wire [5:0]  inloop_in_x, inloop_in_y;
+    wire [1:0]  inloop_in_comp;
+    reg         rqt_restore_recon_we;
+    reg  [5:0]  rqt_restore_recon_x, rqt_restore_recon_y;
+    wire [`PIXEL_WIDTH-1:0] rqt_restore_recon_pix;
+    wire        rqt_restore_coeff_we;
+    wire [10:0] rqt_restore_coeff_waddr;
+    wire signed [15:0] rqt_restore_coeff_data0, rqt_restore_coeff_data1;
+    wire        rqt_map_update_valid;
+    wire        rqt_map_update_cbf_only;
+    wire [5:0]  rqt_map_update_x, rqt_map_update_y, rqt_map_update_qp;
+    wire [6:0]  rqt_map_update_size;
+    wire [1:0]  rqt_map_update_comp;
+    wire        rqt_map_update_cbf;
+    wire [1:0]  tq_scan_mode_w;
 
     wire        inv_quant_out_valid_0;
     wire [15:0] inv_quant_out_coeff_0;
@@ -527,6 +580,16 @@ module hevc_encoder_top #(
     wire        eff_sdh_en          = (cfg_sdh_en !== 1'b0)  && !eff_rt_fast_mode;
     wire        eff_rdoq_en         = (cfg_rdoq_en !== 1'b0) && !eff_rt_fast_mode;
     wire        eff_ts_en           = (cfg_ts_en !== 1'b0)   && !eff_rt_fast_mode;
+    wire        rqt_md_known        = (^cfg_rqt_max_depth === 1'b0) || (^cfg_rqt_max_depth === 1'b1);
+    wire        eff_rqt_en          = (cfg_rqt_en !== 1'b0) && !eff_rt_fast_mode;
+    wire [1:0]  eff_rqt_max_depth   = eff_rqt_en ? (rqt_md_known ? ((cfg_rqt_max_depth > 2'd2) ? 2'd2 : cfg_rqt_max_depth) : 2'd2) : 2'd0;
+    wire        eff_intra_nxn_en    = (cfg_intra_nxn_en !== 1'b0) && !eff_rt_fast_mode;
+    wire        eff_sub_pu_en       = (cfg_sub_pu_en !== 1'b0)    && !eff_rt_fast_mode;
+    wire        eff_amp_en          = (cfg_amp_en !== 1'b0)       && !eff_rt_fast_mode;
+    wire        eff_inter_rect_en   = eff_sub_pu_en && (eff_rqt_max_depth > 2'd0);
+    wire        eff_inter_amp_en    = eff_sub_pu_en && eff_amp_en && (eff_rqt_max_depth > 2'd0);
+    wire        eff_bup_rdo_en      = (cfg_bup_rdo_en !== 1'b0)   && !eff_rt_fast_mode;
+    wire        eff_cu64_skip_en    = (cfg_cu64_skip_en !== 1'b0);
     wire        eff_aq_en           = (cfg_aq_en === 1'b1);
     wire        eff_dqp_en          = eff_aq_en;
     wire [5:0]  ctu_eff_qp          = eff_aq_en ? rc_ctu_aq_qp : ctu_qp;
@@ -617,6 +680,9 @@ module hevc_encoder_top #(
         .cfg_pps_cr_qp_off      (eff_pps_cr_off),
         .cfg_slice_cb_qp_off    (eff_slice_cb_off),
         .cfg_slice_cr_qp_off    (eff_slice_cr_off),
+        .cfg_max_th_inter       ({1'b0, eff_rqt_max_depth}),
+        .cfg_max_th_intra       ({1'b0, eff_rqt_max_depth}),
+        .cfg_amp_en             (eff_inter_amp_en),
         .pic_hash_valid     (pic_hash_valid),
         .pic_hash_y         (pic_hash_y),
         .pic_hash_cb        (pic_hash_cb),
@@ -716,15 +782,41 @@ module hevc_encoder_top #(
         .frame_done       (ctu_frame_done)
     );
 
-    // Moved cabac_cu_ready down after cabac_state declaration
-    wire pu_cu_splitter_cu_ready;
     wire leaf_cu_start = split_ready && (!split_flag || cu_depth == 2'd3);
     wire node_split_start = split_ready && split_flag && cu_depth < 2'd3;
 
-    reg [2:0] tu_fifo_count;
-    reg [1:0] tu_fifo_wr_ptr;
-    reg [1:0] tu_fifo_rd_ptr;
-    reg       tu_fifo_is_last [0:3];
+    // Phase 4C Bottom-Up Multi-Depth CU RDO & 64x64 Inter Skip-Only forward decls
+    wire        ctu_pixels_ready;
+    wire        cu_tree_split;
+    wire [27:0] md_lambda_mode_q8;
+    reg  [4:0]  bup_state;
+    wire        bup_active     = (bup_state != 5'd0) && (bup_state != 5'd16); // !(BUP_IDLE || BUP_COMMIT)
+    wire        bup_tree_ready = (bup_state == 5'd16);                         // BUP_COMMIT
+    reg  [20:0] bup_split_tree;
+    reg         bup_cu64_skip_win;
+    reg  [2:0]  bup_cu64_best_idx;
+    reg  [1:0]  bup_cu64_dir;
+    reg  signed [11:0] bup_cu64_mv0_x, bup_cu64_mv0_y;
+    reg  signed [11:0] bup_cu64_mv1_x, bup_cu64_mv1_y;
+    reg  [5:0]  bup_node_x, bup_node_y;
+    reg  [2:0]  bup_node_l2;
+    reg         bup_mvp_mode64;
+    reg         bup_mvp_valid_in;
+    reg         bup_node_latch;
+    reg         bup_rmd_start;
+    reg         bup_inter_start;
+    reg         bup_inter_merge_only;
+    reg         bup_inter_fast;
+    wire [99:0] inter_mrg_cand_sad_flat;
+
+    wire [11:0] top_rem_w = FRAME_WIDTH  - ({6'd0, ctu_x} << 6);
+    wire [11:0] top_rem_h = FRAME_HEIGHT - ({6'd0, ctu_y} << 6);
+    wire [6:0]  ctu_eff_w_top = (top_rem_w >= 12'd64) ? 7'd64 : top_rem_w[6:0];
+    wire [6:0]  ctu_eff_h_top = (top_rem_h >= 12'd64) ? 7'd64 : top_rem_h[6:0];
+    wire        ctu_in_bounds_64 = (ctu_eff_w_top == 7'd64) && (ctu_eff_h_top == 7'd64);
+    wire        bup_needed       = eff_bup_rdo_en || (eff_cu64_skip_en && (ctu_slice_type != SLICE_I) && ctu_in_bounds_64);
+    wire        bup_start_pulse  = (bup_state == 5'd0) && ctu_valid && ctu_pixels_ready && bup_needed;
+    wire        ctu_begin_pulse  = bup_needed ? bup_start_pulse : ctu_partitioner_accepted;
 
     reg md_result_latched;
     always @(posedge clk or negedge rst_n) begin
@@ -739,9 +831,9 @@ module hevc_encoder_top #(
     wire tq_cu_idle;
 
     assign master_cu_ready = leaf_cu_start
-                           ? (pu_cu_splitter_cu_ready && cabac_cu_ready && tq_cu_idle && (md_mode_valid || md_result_latched))
+                           ? (rqt_cu_ready && cabac_cu_ready && tq_cu_idle && (md_mode_valid || md_result_latched))
                            : node_split_start
-                           ? (pu_cu_splitter_cu_ready && cabac_cu_ready && tq_cu_idle)
+                           ? (rqt_cu_ready && cabac_cu_ready && tq_cu_idle)
                            : 1'b0;
     wire trigger_cu = (leaf_cu_start || node_split_start) && master_cu_ready;
     wire trigger_leaf_cu = leaf_cu_start && master_cu_ready;
@@ -776,6 +868,10 @@ module hevc_encoder_top #(
 
     wire [2:0]  rmd_best_chroma_pred_mode;
     wire [5:0]  rmd_best_chroma_dir;
+    wire        rmd_eff_is_nxn;
+    wire [23:0] rmd_eff_intra_modes_nxn;
+    wire [2:0]  rmd_eff_chroma_pred_mode;
+    wire [5:0]  rmd_eff_chroma_dir;
 
     // Dual-list search outputs & Stage-2 merge outputs (forward-declared cleanly for MD/TQ/Maps)
     wire [1:0]         search_best_inter_dir;
@@ -791,6 +887,49 @@ module hevc_encoder_top #(
     wire               search_best_merge_valid;
     wire [2:0]         search_best_merge_idx;
     wire [19:0]        search_best_merge_sad;
+    wire [19:0]        search_best_amvp_cost;
+    wire [19:0]        search_best_merge_cost;
+    wire [17:0]        md_lambda_motion_q8;
+    wire               eval_inter_start;
+    reg  [2:0]         rmd_pu_size_log2;
+
+    // Phase 4B.2 Inter Sub-PU (2NxN/Nx2N + 32x32 AMP) forward declarations
+    reg                spu_active;
+    reg                spu_done_pulse;
+    reg  [2:0]         spu_best_part;
+    reg  [19:0]        spu_best_cost;
+    reg  [2:0]         md_latched_part_mode;
+    reg                spu_best_pu0_merge;
+    reg  [2:0]         spu_best_pu0_merge_idx;
+    reg  [1:0]         spu_best_pu0_dir;
+    reg                spu_best_pu0_mvp0, spu_best_pu0_mvp1;
+    reg  signed [11:0] spu_best_pu0_mv0_x, spu_best_pu0_mv0_y;
+    reg  signed [11:0] spu_best_pu0_mv1_x, spu_best_pu0_mv1_y;
+    reg  signed [11:0] spu_best_pu0_mvd0_x, spu_best_pu0_mvd0_y;
+    reg  signed [11:0] spu_best_pu0_mvd1_x, spu_best_pu0_mvd1_y;
+    reg                spu_best_pu1_merge;
+    reg  [2:0]         spu_best_pu1_merge_idx;
+    reg  [1:0]         spu_best_pu1_dir;
+    reg                spu_best_pu1_mvp0, spu_best_pu1_mvp1;
+    reg  signed [11:0] spu_best_pu1_mv0_x, spu_best_pu1_mv0_y;
+    reg  signed [11:0] spu_best_pu1_mv1_x, spu_best_pu1_mv1_y;
+    reg  signed [11:0] spu_best_pu1_mvd0_x, spu_best_pu1_mvd0_y;
+    reg  signed [11:0] spu_best_pu1_mvd1_x, spu_best_pu1_mvd1_y;
+
+    // Latched 2Nx2N AMVP & Merge results captured at 2Nx2N search_done (protected from sub-PU MVP reuse)
+    reg  [1:0]         p2n_amvp_dir;
+    reg                p2n_amvp_mvp0, p2n_amvp_mvp1;
+    reg  signed [11:0] p2n_amvp_mv0_x, p2n_amvp_mv0_y;
+    reg  signed [11:0] p2n_amvp_mv1_x, p2n_amvp_mv1_y;
+    reg  signed [11:0] p2n_amvp_mvd0_x, p2n_amvp_mvd0_y;
+    reg  signed [11:0] p2n_amvp_mvd1_x, p2n_amvp_mvd1_y;
+    reg  [19:0]        p2n_amvp_sad, p2n_amvp_cost;
+    reg                p2n_mrg_valid;
+    reg  [2:0]         p2n_mrg_idx;
+    reg  [19:0]        p2n_mrg_sad, p2n_mrg_cost;
+    reg  [1:0]         p2n_mrg_dir;
+    reg  signed [11:0] p2n_mrg_mv0_x, p2n_mrg_mv0_y;
+    reg  signed [11:0] p2n_mrg_mv1_x, p2n_mrg_mv1_y;
 
     wire        merge_s2_valid_out;
     wire [4:0]  merge_valid_s2_bus;
@@ -801,6 +940,8 @@ module hevc_encoder_top #(
 
     reg         md_latched_is_intra;
     reg [5:0]   md_latched_intra_mode;
+    reg         md_latched_is_nxn;
+    reg [23:0]  md_latched_intra_modes_nxn;
     reg [2:0]   md_latched_chroma_pred_mode;
     reg [5:0]   md_latched_chroma_dir;
     reg         md_latched_skip_flag;
@@ -811,79 +952,98 @@ module hevc_encoder_top #(
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            md_latched_is_intra   <= 1'b1;
-            md_latched_intra_mode <= 6'd0;
+            md_latched_is_intra         <= 1'b1;
+            md_latched_intra_mode       <= 6'd0;
+            md_latched_is_nxn           <= 1'b0;
+            md_latched_intra_modes_nxn  <= 24'd0;
             md_latched_chroma_pred_mode <= 3'd4;
             md_latched_chroma_dir       <= 6'd0;
-            md_latched_skip_flag  <= 1'b0;
-            md_latched_merge_flag <= 1'b0;
-            md_latched_merge_idx  <= 3'd0;
-            md_latched_inter_mv_x <= 12'd0;
-            md_latched_inter_mv_y <= 12'd0;
+            md_latched_skip_flag        <= 1'b0;
+            md_latched_merge_flag       <= 1'b0;
+            md_latched_merge_idx        <= 3'd0;
+            md_latched_inter_mv_x       <= 12'd0;
+            md_latched_inter_mv_y       <= 12'd0;
+            md_latched_part_mode        <= 3'd0;
         end else if (md_mode_valid) begin
-            md_latched_is_intra   <= md_best_is_intra;
-            md_latched_intra_mode <= md_best_intra_mode;
-            md_latched_chroma_pred_mode <= rmd_best_chroma_pred_mode;
-            md_latched_chroma_dir       <= rmd_best_chroma_dir;
-            md_latched_skip_flag  <= md_best_skip_flag;
-            md_latched_merge_flag <= md_best_merge_flag;
-            md_latched_merge_idx  <= md_best_merge_idx;
-            md_latched_inter_mv_x <= md_best_inter_mv_x;
-            md_latched_inter_mv_y <= md_best_inter_mv_y;
+            md_latched_is_intra         <= md_best_is_intra;
+            md_latched_intra_mode       <= md_best_intra_mode;
+            md_latched_is_nxn           <= rmd_eff_is_nxn;
+            md_latched_intra_modes_nxn  <= rmd_eff_intra_modes_nxn;
+            md_latched_chroma_pred_mode <= rmd_eff_chroma_pred_mode;
+            md_latched_chroma_dir       <= rmd_eff_chroma_dir;
+            md_latched_skip_flag        <= md_best_skip_flag;
+            md_latched_merge_flag       <= md_best_merge_flag;
+            md_latched_merge_idx        <= md_best_merge_idx;
+            md_latched_inter_mv_x       <= md_best_inter_mv_x;
+            md_latched_inter_mv_y       <= md_best_inter_mv_y;
+            md_latched_part_mode        <= (!md_best_is_intra && !md_best_skip_flag && !md_best_merge_flag) ? spu_best_part : 3'd0;
         end
     end
 
     wire        md_eff_is_intra          = md_mode_valid ? md_best_is_intra          : md_latched_is_intra;
     wire [5:0]  md_eff_intra_mode        = md_mode_valid ? md_best_intra_mode        : md_latched_intra_mode;
-    wire [2:0]  md_eff_chroma_pred_mode  = md_mode_valid ? rmd_best_chroma_pred_mode : md_latched_chroma_pred_mode;
-    wire [5:0]  md_eff_chroma_dir        = md_mode_valid ? rmd_best_chroma_dir       : md_latched_chroma_dir;
+    wire        md_eff_is_nxn            = md_mode_valid ? rmd_eff_is_nxn            : md_latched_is_nxn;
+    wire [23:0] md_eff_intra_modes_nxn   = md_mode_valid ? rmd_eff_intra_modes_nxn   : md_latched_intra_modes_nxn;
+    wire [2:0]  md_eff_chroma_pred_mode  = md_mode_valid ? rmd_eff_chroma_pred_mode  : md_latched_chroma_pred_mode;
+    wire [5:0]  md_eff_chroma_dir        = md_mode_valid ? rmd_eff_chroma_dir        : md_latched_chroma_dir;
     wire        md_eff_skip_flag         = md_mode_valid ? md_best_skip_flag         : md_latched_skip_flag;
     wire        md_eff_merge_flag        = md_mode_valid ? md_best_merge_flag        : md_latched_merge_flag;
     wire [2:0]  md_eff_merge_idx         = md_mode_valid ? md_best_merge_idx         : md_latched_merge_idx;
     wire [11:0] md_eff_inter_mv_x        = md_mode_valid ? md_best_inter_mv_x        : md_latched_inter_mv_x;
     wire [11:0] md_eff_inter_mv_y        = md_mode_valid ? md_best_inter_mv_y        : md_latched_inter_mv_y;
-
-    wire [1:0]  s2_sel_dir  = merge_dir_s2_flat   [md_eff_merge_idx*2  +: 2];
-    wire signed [11:0] s2_sel_mv0x = merge_mv_l0_x_s2_flat[md_eff_merge_idx*12 +: 12];
-    wire signed [11:0] s2_sel_mv0y = merge_mv_l0_y_s2_flat[md_eff_merge_idx*12 +: 12];
-    wire signed [11:0] s2_sel_mv1x = merge_mv_l1_x_s2_flat[md_eff_merge_idx*12 +: 12];
-    wire signed [11:0] s2_sel_mv1y = merge_mv_l1_y_s2_flat[md_eff_merge_idx*12 +: 12];
+    wire        md_is_cu64_skip          = (cu_depth[1:0] == 2'd0) && bup_cu64_skip_win;
+    wire [2:0]  md_eff_part_mode         = (md_eff_is_intra || md_is_cu64_skip || md_eff_skip_flag) ? 3'd0 :
+                                           (md_mode_valid ? ((!md_best_skip_flag && !md_best_merge_flag) ? spu_best_part : 3'd0) : md_latched_part_mode);
+    wire        md_is_subpu              = !md_eff_is_intra && (md_eff_part_mode != 3'd0);
 
     wire [1:0]  md_cu_eff_inter_dir = md_eff_is_intra   ? 2'd0 :
-                                      md_eff_merge_flag ? s2_sel_dir :
-                                                          search_best_inter_dir;
+                                      md_is_cu64_skip   ? bup_cu64_dir :
+                                      md_is_subpu       ? spu_best_pu0_dir :
+                                      md_eff_merge_flag ? p2n_mrg_dir : p2n_amvp_dir;
     wire signed [11:0] md_cu_eff_mv_l0_x = md_eff_is_intra   ? 12'sd0 :
-                                           md_eff_merge_flag ? s2_sel_mv0x :
-                                           (search_best_inter_dir == 2'd1) ? 12'sd0 : md_eff_inter_mv_x;
+                                           md_is_cu64_skip   ? bup_cu64_mv0_x :
+                                           md_is_subpu       ? spu_best_pu0_mv0_x :
+                                           md_eff_merge_flag ? p2n_mrg_mv0_x : p2n_amvp_mv0_x;
     wire signed [11:0] md_cu_eff_mv_l0_y = md_eff_is_intra   ? 12'sd0 :
-                                           md_eff_merge_flag ? s2_sel_mv0y :
-                                           (search_best_inter_dir == 2'd1) ? 12'sd0 : md_eff_inter_mv_y;
+                                           md_is_cu64_skip   ? bup_cu64_mv0_y :
+                                           md_is_subpu       ? spu_best_pu0_mv0_y :
+                                           md_eff_merge_flag ? p2n_mrg_mv0_y : p2n_amvp_mv0_y;
     wire signed [11:0] md_cu_eff_mv_l1_x = md_eff_is_intra   ? 12'sd0 :
-                                           md_eff_merge_flag ? s2_sel_mv1x :
-                                                               search_best_mv_l1_x;
+                                           md_is_cu64_skip   ? bup_cu64_mv1_x :
+                                           md_is_subpu       ? spu_best_pu0_mv1_x :
+                                           md_eff_merge_flag ? p2n_mrg_mv1_x : p2n_amvp_mv1_x;
     wire signed [11:0] md_cu_eff_mv_l1_y = md_eff_is_intra   ? 12'sd0 :
-                                           md_eff_merge_flag ? s2_sel_mv1y :
-                                                               search_best_mv_l1_y;
-    wire md_cu_eff_mvp_l0 = (!md_eff_is_intra && !md_eff_merge_flag && (md_cu_eff_inter_dir != 2'd1)) ? search_best_mvp_flag_l0 : 1'b0;
-    wire md_cu_eff_mvp_l1 = (!md_eff_is_intra && !md_eff_merge_flag && (md_cu_eff_inter_dir != 2'd0)) ? search_best_mvp_flag_l1 : 1'b0;
-    wire signed [11:0] md_cu_eff_mvd_l0_x = $signed(md_cu_eff_mv_l0_x) - (md_cu_eff_mvp_l0 ? mvp_x_qp_c1 : mvp_x_qp);
-    wire signed [11:0] md_cu_eff_mvd_l0_y = $signed(md_cu_eff_mv_l0_y) - (md_cu_eff_mvp_l0 ? mvp_y_qp_c1 : mvp_y_qp);
-    wire signed [11:0] md_cu_eff_mvd_l1_x = (eff_mvd_l1_zero && (md_cu_eff_inter_dir == 2'd2)) ? 12'sd0 :
-                                            ($signed(md_cu_eff_mv_l1_x) - (md_cu_eff_mvp_l1 ? mvp_l1_x_qp_c1 : mvp_l1_x_qp_c0));
-    wire signed [11:0] md_cu_eff_mvd_l1_y = (eff_mvd_l1_zero && (md_cu_eff_inter_dir == 2'd2)) ? 12'sd0 :
-                                            ($signed(md_cu_eff_mv_l1_y) - (md_cu_eff_mvp_l1 ? mvp_l1_y_qp_c1 : mvp_l1_y_qp_c0));
+                                           md_is_cu64_skip   ? bup_cu64_mv1_y :
+                                           md_is_subpu       ? spu_best_pu0_mv1_y :
+                                           md_eff_merge_flag ? p2n_mrg_mv1_y : p2n_amvp_mv1_y;
+    wire        md_cu_eff_mvp_l0     = md_is_subpu ? spu_best_pu0_mvp0 : ((!md_eff_is_intra && !md_eff_merge_flag && (p2n_amvp_dir != 2'd1)) ? p2n_amvp_mvp0 : 1'b0);
+    wire        md_cu_eff_mvp_l1     = md_is_subpu ? spu_best_pu0_mvp1 : ((!md_eff_is_intra && !md_eff_merge_flag && (p2n_amvp_dir != 2'd0)) ? p2n_amvp_mvp1 : 1'b0);
+    wire signed [11:0] md_cu_eff_mvd_l0_x = md_is_subpu ? spu_best_pu0_mvd0_x : p2n_amvp_mvd0_x;
+    wire signed [11:0] md_cu_eff_mvd_l0_y = md_is_subpu ? spu_best_pu0_mvd0_y : p2n_amvp_mvd0_y;
+    wire signed [11:0] md_cu_eff_mvd_l1_x = md_is_subpu ? spu_best_pu0_mvd1_x : p2n_amvp_mvd1_x;
+    wire signed [11:0] md_cu_eff_mvd_l1_y = md_is_subpu ? spu_best_pu0_mvd1_y : p2n_amvp_mvd1_y;
 
     // TQ-domain leaf CU context (updated strictly on trigger_leaf_cu)
     reg         latched_cu_is_intra;
     reg [5:0]   latched_cu_intra_mode;
+    reg         latched_cu_is_nxn;
+    reg [23:0]  latched_cu_intra_modes_nxn;
     reg [5:0]   latched_cu_chroma_dir;
     reg         latched_cu_skip;
     reg         latched_cu_merge;
+    reg [2:0]   latched_cu_part_mode;
+    reg [5:0]   latched_cu_x, latched_cu_y;
+    reg [6:0]   latched_cu_size;
     reg [1:0]   latched_cu_inter_dir;
     reg signed [11:0]  latched_cu_mv_x;
     reg signed [11:0]  latched_cu_mv_y;
     reg signed [11:0]  latched_cu_mv_l1_x;
     reg signed [11:0]  latched_cu_mv_l1_y;
+    reg [1:0]   latched_cu_pu1_inter_dir;
+    reg signed [11:0]  latched_cu_pu1_mv_x;
+    reg signed [11:0]  latched_cu_pu1_mv_y;
+    reg signed [11:0]  latched_cu_pu1_mv_l1_x;
+    reg signed [11:0]  latched_cu_pu1_mv_l1_y;
     reg [5:0]   latched_cu_ctu_x;
     reg [5:0]   latched_cu_ctu_y;
     
@@ -894,33 +1054,54 @@ module hevc_encoder_top #(
         if (!rst_n) begin
             latched_cu_is_intra         <= 1'b1;
             latched_cu_intra_mode       <= 6'd0;
+            latched_cu_is_nxn           <= 1'b0;
+            latched_cu_intra_modes_nxn  <= 24'd0;
             latched_cu_chroma_dir       <= 6'd0;
             latched_cu_skip             <= 1'b0;
             latched_cu_merge            <= 1'b0;
+            latched_cu_part_mode        <= 3'd0;
+            latched_cu_x                <= 6'd0;
+            latched_cu_y                <= 6'd0;
+            latched_cu_size             <= 7'd32;
             latched_cu_inter_dir        <= 2'd0;
             latched_cu_mv_x             <= 12'd0;
             latched_cu_mv_y             <= 12'd0;
             latched_cu_mv_l1_x          <= 12'd0;
             latched_cu_mv_l1_y          <= 12'd0;
+            latched_cu_pu1_inter_dir    <= 2'd0;
+            latched_cu_pu1_mv_x         <= 12'd0;
+            latched_cu_pu1_mv_y         <= 12'd0;
+            latched_cu_pu1_mv_l1_x      <= 12'd0;
+            latched_cu_pu1_mv_l1_y      <= 12'd0;
             latched_cu_ctu_x            <= 6'd0;
             latched_cu_ctu_y            <= 6'd0;
         end else if (trigger_leaf_cu) begin
             latched_cu_is_intra         <= md_eff_is_intra;
             latched_cu_intra_mode       <= md_eff_intra_mode;
+            latched_cu_is_nxn           <= md_eff_is_nxn;
+            latched_cu_intra_modes_nxn  <= md_eff_intra_modes_nxn;
             latched_cu_chroma_dir       <= md_eff_chroma_dir;
             latched_cu_skip             <= md_eff_skip_flag;
             latched_cu_merge            <= md_eff_merge_flag;
+            latched_cu_part_mode        <= md_eff_part_mode;
+            latched_cu_x                <= cu_x;
+            latched_cu_y                <= cu_y;
+            latched_cu_size             <= cu_size;
             latched_cu_inter_dir        <= md_cu_eff_inter_dir;
             latched_cu_mv_x             <= md_cu_eff_mv_l0_x;
             latched_cu_mv_y             <= md_cu_eff_mv_l0_y;
             latched_cu_mv_l1_x          <= md_cu_eff_mv_l1_x;
             latched_cu_mv_l1_y          <= md_cu_eff_mv_l1_y;
+            latched_cu_pu1_inter_dir    <= spu_best_pu1_dir;
+            latched_cu_pu1_mv_x         <= spu_best_pu1_mv0_x;
+            latched_cu_pu1_mv_y         <= spu_best_pu1_mv0_y;
+            latched_cu_pu1_mv_l1_x      <= spu_best_pu1_mv1_x;
+            latched_cu_pu1_mv_l1_y      <= spu_best_pu1_mv1_y;
             latched_cu_ctu_x            <= ctu_x;
             latched_cu_ctu_y            <= ctu_y;
         end
     end
 
-    wire ctu_pixels_ready;
     wire inloop_ready;
     wire ctu_partitioner_ready;
     reg  ctu_partitioner_ready_d;
@@ -937,7 +1118,7 @@ module hevc_encoder_top #(
     ) u_ctu_partitioner (
         .clk              (clk),
         .rst_n            (rst_n),
-        .ctu_valid        (ctu_valid && ctu_pixels_ready),
+        .ctu_valid        (bup_needed ? bup_tree_ready : (ctu_valid && ctu_pixels_ready)),
         .ctu_ready        (ctu_partitioner_ready),
         .ctu_accepted     (ctu_partitioner_accepted),
         .ctu_is_last      (is_last_ctu),
@@ -953,36 +1134,43 @@ module hevc_encoder_top #(
         .cu_is_last_ctu   (cu_is_last_ctu),
         .split_valid      (split_valid),
         .split_flag       (split_flag),
-        .split_ready      (split_ready)
+        .split_ready      (split_ready),
+        .tree_mode_en     (eff_bup_rdo_en || bup_cu64_skip_win),
+        .ctu_split_tree   (bup_split_tree),
+        .cu_tree_split    (cu_tree_split)
     );
 
 
+    // Phase 4A: pu_cu_splitter is superseded by the unified RQT Controller FSM below
+    wire pu_cu_splitter_cu_ready_unused;
     pu_cu_splitter u_pu_cu_splitter (
         .clk              (clk),
         .rst_n            (rst_n),
-        .cu_valid         (trigger_leaf_cu), // Starts perfectly in sync with CABAC (leaf CUs only)
-        .cu_ready         (pu_cu_splitter_cu_ready),
+        .cu_valid         (1'b0),
+        .cu_ready         (pu_cu_splitter_cu_ready_unused),
         .cu_x             (cu_x[5:0]),
         .cu_y             (cu_y[5:0]),
         .cu_size          (cu_size),
         .cu_depth         (cu_depth[1:0]),
-        .part_mode        (3'd0), // 2Nx2N
-        .skip_flag        (1'b0), // Catch #3: emit TU shells for pred+0 recon on cu_skip_flag=1
-        .pu_valid         (pu_valid),
+        .part_mode        (3'd0),
+        .skip_flag        (1'b0),
+        .pu_valid         (),
         .pu_ready         (1'b1),
-        .pu_x             (pu_x),
-        .pu_y             (pu_y),
+        .pu_x             (),
+        .pu_y             (),
         .tu_split_fb_valid(1'b1),
         .tu_split_fb_flag (1'b0),
         .tu_split_fb_ready(),
-        .tu_valid         (tu_valid),
-        .tu_ready         (tu_ready_signal),
-        .tu_x             (tu_x),
-        .tu_y             (tu_y),
-        .tu_size_log2     (tu_size_log2),
-        .tu_comp          (tu_comp),
-        .tu_is_last_in_cu (tu_is_last_in_cu)
+        .tu_valid         (),
+        .tu_ready         (1'b0),
+        .tu_x             (),
+        .tu_y             (),
+        .tu_size_log2     (),
+        .tu_comp          (),
+        .tu_is_last_in_cu ()
     );
+    assign pu_x = rqt_cu_x;
+    assign pu_y = rqt_cu_y;
 
     wire        search_done;
     wire [11:0] search_best_mv_x_raw;
@@ -1044,20 +1232,118 @@ module hevc_encoder_top #(
                         (cu_size >= 7'd32) ? 4'd4 :
                         (cu_size >= 7'd16) ? 4'd2 : 4'd1;
 
-    wire signed [4:0] nbr_a1_x = $signed({1'b0, cur_bx}) - 5'sd1;
-    wire signed [4:0] nbr_a1_y = $signed({1'b0, cur_by}) + $signed({1'b0, cur_bs}) - 5'sd1;
+    // Phase 4B.2 Inter Sub-PU RDO FSM & geometry control declarations
+    localparam [3:0]
+        SPU_IDLE       = 4'd0,
+        SPU_2NX2N_WAIT = 4'd1,
+        SPU_MVP_TRIG   = 4'd2,
+        SPU_MVP_WAIT1  = 4'd3,
+        SPU_MVP_WAIT2  = 4'd4,
+        SPU_PU_LAUNCH  = 4'd5,
+        SPU_PU_WAIT    = 4'd6,
+        SPU_CAND_CMP   = 4'd7,
+        SPU_DONE       = 4'd8;
 
-    wire signed [4:0] nbr_a0_x = $signed({1'b0, cur_bx}) - 5'sd1;
-    wire signed [4:0] nbr_a0_y = $signed({1'b0, cur_by}) + $signed({1'b0, cur_bs});
+    reg  [3:0] spu_state;
+    reg        spu_mvp_valid_in, spu_pu0_shadow_en, spu_pu_idx;
+    reg  [2:0] spu_cand_part;
+    reg  [2:0] spu_cu_l2_r, spu_cu_bx_r, spu_cu_by_r;
+    reg  [5:0] spu_cu_x_r, spu_cu_y_r;
+    reg  [5:0] spu_ctu_x_r, spu_ctu_y_r;
+    reg  [6:0] spu_cu_size_r;
+    reg        spu_slice_b_r;
+    reg  [20:0] spu_cand_2nxn_cost, spu_cand_nx2n_cost;
+    reg         spu_cand_pu0_merge, spu_cand_pu0_mvp0, spu_cand_pu0_mvp1;
+    reg  [2:0]  spu_cand_pu0_merge_idx;
+    reg  [1:0]  spu_cand_pu0_dir;
+    reg  signed [11:0] spu_cand_pu0_mv0_x, spu_cand_pu0_mv0_y, spu_cand_pu0_mv1_x, spu_cand_pu0_mv1_y;
+    reg  signed [11:0] spu_cand_pu0_mvd0_x, spu_cand_pu0_mvd0_y, spu_cand_pu0_mvd1_x, spu_cand_pu0_mvd1_y;
+    reg  [19:0] spu_cand_pu0_cost;
+    reg         spu_cand_pu1_merge, spu_cand_pu1_mvp0, spu_cand_pu1_mvp1;
+    reg  [2:0]  spu_cand_pu1_merge_idx;
+    reg  [1:0]  spu_cand_pu1_dir;
+    reg  signed [11:0] spu_cand_pu1_mv0_x, spu_cand_pu1_mv0_y, spu_cand_pu1_mv1_x, spu_cand_pu1_mv1_y;
+    reg  signed [11:0] spu_cand_pu1_mvd0_x, spu_cand_pu1_mvd0_y, spu_cand_pu1_mvd1_x, spu_cand_pu1_mvd1_y;
+    reg  [19:0] spu_cand_pu1_cost;
 
-    wire signed [4:0] nbr_b1_x = $signed({1'b0, cur_bx}) + $signed({1'b0, cur_bs}) - 5'sd1;
-    wire signed [4:0] nbr_b1_y = $signed({1'b0, cur_by}) - 5'sd1;
+    reg  [2:0] spu_bx_off, spu_by_off;
+    reg  [2:0] spu_grid_w, spu_grid_h;
+    reg  [3:0] spu_pu0_bw, spu_pu0_bh;
+    always @(*) begin
+        spu_bx_off = 3'd0; spu_by_off = 3'd0;
+        spu_grid_w = 3'd4; spu_grid_h = 3'd4;
+        spu_pu0_bw = 4'd4; spu_pu0_bh = 4'd4;
+        if (spu_cu_l2_r == 3'd4) begin
+            if (spu_cand_part == 3'd1) begin
+                spu_grid_w = 3'd4; spu_grid_h = 3'd2; spu_pu0_bw = 4'd2; spu_pu0_bh = 4'd1;
+                spu_by_off = spu_pu_idx ? 3'd1 : 3'd0;
+            end else begin
+                spu_grid_w = 3'd2; spu_grid_h = 3'd4; spu_pu0_bw = 4'd1; spu_pu0_bh = 4'd2;
+                spu_bx_off = spu_pu_idx ? 3'd1 : 3'd0;
+            end
+        end else begin
+            case (spu_cand_part)
+                3'd1: begin // 2NxN: 32x16 + 32x16
+                    spu_grid_w = 3'd4; spu_grid_h = 3'd2; spu_pu0_bw = 4'd4; spu_pu0_bh = 4'd2;
+                    spu_by_off = spu_pu_idx ? 3'd2 : 3'd0;
+                end
+                3'd2: begin // Nx2N: 16x32 + 16x32
+                    spu_grid_w = 3'd2; spu_grid_h = 3'd4; spu_pu0_bw = 4'd2; spu_pu0_bh = 4'd4;
+                    spu_bx_off = spu_pu_idx ? 3'd2 : 3'd0;
+                end
+                3'd4: begin // 2NxnU: 32x8 + 32x24
+                    spu_grid_w = 3'd4; spu_grid_h = spu_pu_idx ? 3'd3 : 3'd1; spu_pu0_bw = 4'd4; spu_pu0_bh = 4'd1;
+                    spu_by_off = spu_pu_idx ? 3'd1 : 3'd0;
+                end
+                3'd5: begin // 2NxnD: 32x24 + 32x8
+                    spu_grid_w = 3'd4; spu_grid_h = spu_pu_idx ? 3'd1 : 3'd3; spu_pu0_bw = 4'd4; spu_pu0_bh = 4'd3;
+                    spu_by_off = spu_pu_idx ? 3'd3 : 3'd0;
+                end
+                3'd6: begin // nLx2N: 8x32 + 24x32
+                    spu_grid_w = spu_pu_idx ? 3'd3 : 3'd1; spu_grid_h = 3'd4; spu_pu0_bw = 4'd1; spu_pu0_bh = 4'd4;
+                    spu_bx_off = spu_pu_idx ? 3'd1 : 3'd0;
+                end
+                default: begin // 3'd7 nRx2N: 24x32 + 8x32
+                    spu_grid_w = spu_pu_idx ? 3'd1 : 3'd3; spu_grid_h = 3'd4; spu_pu0_bw = 4'd3; spu_pu0_bh = 4'd4;
+                    spu_bx_off = spu_pu_idx ? 3'd3 : 3'd0;
+                end
+            endcase
+        end
+    end
 
-    wire signed [4:0] nbr_b0_x = $signed({1'b0, cur_bx}) + $signed({1'b0, cur_bs});
-    wire signed [4:0] nbr_b0_y = $signed({1'b0, cur_by}) - 5'sd1;
+    wire [2:0] spu_nbr_bx = spu_cu_bx_r + spu_bx_off;
+    wire [2:0] spu_nbr_by = spu_cu_by_r + spu_by_off;
+    wire [3:0] spu_nbr_bw = (spu_cu_l2_r == 3'd5) ? {1'b0, spu_grid_w} : {2'b00, spu_grid_w[2:1]};
+    wire [3:0] spu_nbr_bh = (spu_cu_l2_r == 3'd5) ? {1'b0, spu_grid_h} : {2'b00, spu_grid_h[2:1]};
+    reg  [2:0] spu_nbr_bx_r, spu_nbr_by_r;
+    reg  [3:0] spu_nbr_bw_r, spu_nbr_bh_r, spu_pu0_bw_r, spu_pu0_bh_r;
+    reg        spu_mask_a1_r, spu_mask_b1_r;
+    reg  [3:0] bup_nbr_bw_r;
+    wire [2:0] eff_pu_bx  = bup_active ? (bup_mvp_mode64 ? 3'd0 : bup_node_x[5:3]) : (spu_active ? spu_nbr_bx_r : cur_bx);
+    wire [2:0] eff_pu_by  = bup_active ? (bup_mvp_mode64 ? 3'd0 : bup_node_y[5:3]) : (spu_active ? spu_nbr_by_r : cur_by);
+    wire [3:0] eff_pu_bw  = bup_active ? (bup_mvp_mode64 ? 4'd8 : bup_nbr_bw_r)    : (spu_active ? spu_nbr_bw_r : cur_bs);
+    wire [3:0] eff_pu_bh  = bup_active ? (bup_mvp_mode64 ? 4'd8 : bup_nbr_bw_r)    : (spu_active ? spu_nbr_bh_r : cur_bs);
 
-    wire signed [4:0] nbr_b2_x = $signed({1'b0, cur_bx}) - 5'sd1;
-    wire signed [4:0] nbr_b2_y = $signed({1'b0, cur_by}) - 5'sd1;
+    wire [49:0] spu_pu0_shadow_rec = {
+        (spu_cand_pu0_dir != 2'd1), (spu_cand_pu0_dir != 2'd0),
+        spu_cand_pu0_mv0_x, spu_cand_pu0_mv0_y,
+        spu_cand_pu0_mv1_x, spu_cand_pu0_mv1_y
+    };
+
+    wire signed [4:0] nbr_a1_x = $signed({1'b0, eff_pu_bx}) - 5'sd1;
+    wire signed [4:0] nbr_a1_y = $signed({1'b0, eff_pu_by}) + $signed({1'b0, eff_pu_bh}) - 5'sd1;
+
+    wire signed [4:0] nbr_a0_x = $signed({1'b0, eff_pu_bx}) - 5'sd1;
+    wire signed [4:0] nbr_a0_y = $signed({1'b0, eff_pu_by}) + $signed({1'b0, eff_pu_bh});
+
+    wire signed [4:0] nbr_b1_x = $signed({1'b0, eff_pu_bx}) + $signed({1'b0, eff_pu_bw}) - 5'sd1;
+    wire signed [4:0] nbr_b1_y = $signed({1'b0, eff_pu_by}) - 5'sd1;
+
+    wire signed [4:0] nbr_b0_x = $signed({1'b0, eff_pu_bx}) + $signed({1'b0, eff_pu_bw});
+    wire signed [4:0] nbr_b0_y = $signed({1'b0, eff_pu_by}) - 5'sd1;
+
+    wire signed [4:0] nbr_b2_x = $signed({1'b0, eff_pu_bx}) - 5'sd1;
+    wire signed [4:0] nbr_b2_y = $signed({1'b0, eff_pu_by}) - 5'sd1;
 
     // 50-bit packed dual-list record: {pred_l0[1b], pred_l1[1b], mv0_x[12b], mv0_y[12b], mv1_x[12b], mv1_y[12b]}
     // Generate-based continuous lookup ensures direct IEEE-1800 sensitivity to all CTU/border neighbor arrays.
@@ -1093,6 +1379,9 @@ module hevc_encoder_top #(
             wire q_hit_cur       = (qx >= 5'sd0) && (qx < 5'sd8) && (qy >= 5'sd0) && (qy < 5'sd8) &&
                                    ({ctu_x, q_qx3, 3'd0} < FRAME_WIDTH) && ({ctu_y, q_qy3, 3'd0} < FRAME_HEIGHT) &&
                                    ctu_nbr_coded[q_qy3][q_qx3];
+            wire q_hit_pu0       = spu_pu0_shadow_en &&
+                                   (qx >= $signed({2'b00, spu_cu_bx_r})) && (qx < ($signed({2'b00, spu_cu_bx_r}) + $signed({1'b0, spu_pu0_bw_r}))) &&
+                                   (qy >= $signed({2'b00, spu_cu_by_r})) && (qy < ($signed({2'b00, spu_cu_by_r}) + $signed({1'b0, spu_pu0_bh_r})));
 
             wire [49:0] q_rec_above = {
                 above_row_pred_l0[q_above_idx], above_row_pred_l1[q_above_idx],
@@ -1118,6 +1407,7 @@ module hevc_encoder_top #(
             assign info_nbr[gn_q] = (q_hit_above_cur || q_hit_above_nxt) ? q_rec_above :
                                     q_hit_tl   ? q_rec_tl   :
                                     q_hit_left ? q_rec_left :
+                                    q_hit_pu0  ? spu_pu0_shadow_rec :
                                     q_hit_cur  ? q_rec_cur  : 50'd0;
         end
     endgenerate
@@ -1142,6 +1432,11 @@ module hevc_encoder_top #(
     wire [19:0] merge_ref_flat;
     wire        amvp_valid_out;
 
+    wire spu_mask_a1_comb = spu_active && spu_pu_idx && ((spu_cand_part == 3'd2) || (spu_cand_part == 3'd6) || (spu_cand_part == 3'd7));
+    wire spu_mask_b1_comb = spu_active && spu_pu_idx && ((spu_cand_part == 3'd1) || (spu_cand_part == 3'd4) || (spu_cand_part == 3'd5));
+    wire spu_mask_a1 = spu_active && spu_mask_a1_r;
+    wire spu_mask_b1 = spu_active && spu_mask_b1_r;
+
     mvp_predictor #(
         .MV_W      (12),
         .RIF_W     (4),
@@ -1150,7 +1445,7 @@ module hevc_encoder_top #(
     ) u_mvp_predictor (
         .clk                   (clk),
         .rst_n                 (rst_n),
-        .valid_in              (cu_valid),
+        .valid_in              (bup_active ? bup_mvp_valid_in : (spu_active ? spu_mvp_valid_in : cu_valid)),
         .target_ref_idx        (4'd0),
         .nbr_inter             (top_nbr_inter),
         .nbr_mv_x_flat         (top_nbr_mv_x_bus),
@@ -1172,6 +1467,8 @@ module hevc_encoder_top #(
         .nbr_mv_l1_x_flat      (top_nbr_mv_l1_x_bus),
         .nbr_mv_l1_y_flat      (top_nbr_mv_l1_y_bus),
         .nbr_ref_l1_flat       (20'd0),
+        .mask_a1               (spu_mask_a1),
+        .mask_b1               (spu_mask_b1),
         .amvp_mv_l1_x_flat     (amvp_mv_l1_x_flat),
         .amvp_mv_l1_y_flat     (amvp_mv_l1_y_flat),
         .merge_valid_out       (merge_s2_valid_out),
@@ -1184,6 +1481,310 @@ module hevc_encoder_top #(
         .merge_ref_l0_s2_flat  (merge_ref_l0_s2_flat),
         .merge_ref_l1_s2_flat  (merge_ref_l1_s2_flat)
     );
+
+    // Phase 4B.2 Inter Sub-PU RDO Controller FSM
+    wire       spu_cur_mrg_wins   = search_best_merge_valid && (search_best_merge_cost <= search_best_amvp_cost);
+    wire [1:0] spu_mrg_sel_dir    = merge_dir_s2_flat    [search_best_merge_idx*2  +: 2];
+    wire signed [11:0] spu_mrg_sel_mv0_x = merge_mv_l0_x_s2_flat[search_best_merge_idx*12 +: 12];
+    wire signed [11:0] spu_mrg_sel_mv0_y = merge_mv_l0_y_s2_flat[search_best_merge_idx*12 +: 12];
+    wire signed [11:0] spu_mrg_sel_mv1_x = merge_mv_l1_x_s2_flat[search_best_merge_idx*12 +: 12];
+    wire signed [11:0] spu_mrg_sel_mv1_y = merge_mv_l1_y_s2_flat[search_best_merge_idx*12 +: 12];
+
+    wire signed [11:0] spu_amvp_mvd0_x_w = (search_best_inter_dir == 2'd1) ? 12'sd0 :
+        ($signed(search_best_mv_x) - (search_best_mvp_flag_l0 ? mvp_x_qp_c1 : mvp_x_qp));
+    wire signed [11:0] spu_amvp_mvd0_y_w = (search_best_inter_dir == 2'd1) ? 12'sd0 :
+        ($signed(search_best_mv_y) - (search_best_mvp_flag_l0 ? mvp_y_qp_c1 : mvp_y_qp));
+    wire signed [11:0] spu_amvp_mvd1_x_w = (eff_mvd_l1_zero && (search_best_inter_dir == 2'd2)) ? 12'sd0 :
+        ((search_best_inter_dir == 2'd0) ? 12'sd0 : ($signed(search_best_mv_l1_x) - (search_best_mvp_flag_l1 ? mvp_l1_x_qp_c1 : mvp_l1_x_qp_c0)));
+    wire signed [11:0] spu_amvp_mvd1_y_w = (eff_mvd_l1_zero && (search_best_inter_dir == 2'd2)) ? 12'sd0 :
+        ((search_best_inter_dir == 2'd0) ? 12'sd0 : ($signed(search_best_mv_l1_y) - (search_best_mvp_flag_l1 ? mvp_l1_y_qp_c1 : mvp_l1_y_qp_c0)));
+
+    wire [19:0] spu_p2n_best_cost_w = (search_best_merge_valid && (search_best_merge_cost <= search_best_amvp_cost))
+                                    ? search_best_merge_cost : search_best_amvp_cost;
+    wire [31:0] spu_skip_thresh_w   = (spu_cu_size_r == 7'd8)  ? {19'd0, md_lambda_motion_q8[17:5]} :
+                                      (spu_cu_size_r == 7'd16) ? {17'd0, md_lambda_motion_q8[17:3]} :
+                                                                 {15'd0, md_lambda_motion_q8[17:1]};
+    wire        spu_skip_hit_w      = search_best_merge_valid && ({10'd0, search_best_merge_sad, 2'b00} <= spu_skip_thresh_w);
+    wire [8:0]  spu_part_delta_cost = (spu_cand_part <= 3'd2)
+                                    ? (eff_inter_amp_en ? {1'b0, md_lambda_motion_q8[17:10]} : {2'b0, md_lambda_motion_q8[17:11]})
+                                    : ({1'b0, md_lambda_motion_q8[17:10]} + {2'b0, md_lambda_motion_q8[17:11]});
+    wire [20:0] spu_cand_total_cost = {1'b0, spu_cand_pu0_cost} + {1'b0, spu_cand_pu1_cost} + {12'd0, spu_part_delta_cost};
+    wire        spu_run_h_amp       = (spu_cand_2nxn_cost <= spu_cand_total_cost) &&
+                                      (spu_cand_2nxn_cost <= ({1'b0, spu_best_cost} + {4'd0, spu_best_cost[19:3]}));
+    wire        spu_run_v_amp       = (spu_cand_total_cost < spu_cand_2nxn_cost) &&
+                                      (spu_cand_total_cost <= ({1'b0, spu_best_cost} + {4'd0, spu_best_cost[19:3]}));
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            spu_state           <= SPU_IDLE;
+            spu_active          <= 1'b0;
+            spu_done_pulse      <= 1'b0;
+            spu_mvp_valid_in    <= 1'b0;
+            spu_pu0_shadow_en   <= 1'b0;
+            spu_pu_idx          <= 1'b0;
+            spu_nbr_bx_r        <= 3'd0; spu_nbr_by_r <= 3'd0;
+            spu_nbr_bw_r        <= 4'd4; spu_nbr_bh_r <= 4'd4;
+            spu_pu0_bw_r        <= 4'd4; spu_pu0_bh_r <= 4'd4;
+            spu_mask_a1_r       <= 1'b0; spu_mask_b1_r <= 1'b0;
+            spu_cand_part       <= 3'd0;
+            spu_best_part       <= 3'd0;
+            spu_best_cost       <= 20'hFFFFF;
+            spu_cu_l2_r         <= 3'd4;
+            spu_cu_bx_r         <= 3'd0;
+            spu_cu_by_r         <= 3'd0;
+            spu_cu_x_r          <= 6'd0;
+            spu_cu_y_r          <= 6'd0;
+            spu_ctu_x_r         <= 6'd0;
+            spu_ctu_y_r         <= 6'd0;
+            spu_cu_size_r       <= 7'd16;
+            spu_slice_b_r       <= 1'b0;
+            spu_cand_2nxn_cost  <= 21'h1FFFFF;
+            spu_cand_nx2n_cost  <= 21'h1FFFFF;
+            spu_cand_pu0_merge  <= 1'b0; spu_cand_pu0_mvp0 <= 1'b0; spu_cand_pu0_mvp1 <= 1'b0;
+            spu_cand_pu0_merge_idx <= 3'd0; spu_cand_pu0_dir <= 2'd0; spu_cand_pu0_cost <= 20'hFFFFF;
+            spu_cand_pu0_mv0_x  <= 12'sd0; spu_cand_pu0_mv0_y <= 12'sd0;
+            spu_cand_pu0_mv1_x  <= 12'sd0; spu_cand_pu0_mv1_y <= 12'sd0;
+            spu_cand_pu0_mvd0_x <= 12'sd0; spu_cand_pu0_mvd0_y <= 12'sd0;
+            spu_cand_pu0_mvd1_x <= 12'sd0; spu_cand_pu0_mvd1_y <= 12'sd0;
+            spu_cand_pu1_merge  <= 1'b0; spu_cand_pu1_mvp0 <= 1'b0; spu_cand_pu1_mvp1 <= 1'b0;
+            spu_cand_pu1_merge_idx <= 3'd0; spu_cand_pu1_dir <= 2'd0; spu_cand_pu1_cost <= 20'hFFFFF;
+            spu_cand_pu1_mv0_x  <= 12'sd0; spu_cand_pu1_mv0_y <= 12'sd0;
+            spu_cand_pu1_mv1_x  <= 12'sd0; spu_cand_pu1_mv1_y <= 12'sd0;
+            spu_cand_pu1_mvd0_x <= 12'sd0; spu_cand_pu1_mvd0_y <= 12'sd0;
+            spu_cand_pu1_mvd1_x <= 12'sd0; spu_cand_pu1_mvd1_y <= 12'sd0;
+            spu_best_pu0_merge  <= 1'b0; spu_best_pu0_mvp0 <= 1'b0; spu_best_pu0_mvp1 <= 1'b0;
+            spu_best_pu0_merge_idx <= 3'd0; spu_best_pu0_dir <= 2'd0;
+            spu_best_pu0_mv0_x  <= 12'sd0; spu_best_pu0_mv0_y <= 12'sd0;
+            spu_best_pu0_mv1_x  <= 12'sd0; spu_best_pu0_mv1_y <= 12'sd0;
+            spu_best_pu0_mvd0_x <= 12'sd0; spu_best_pu0_mvd0_y <= 12'sd0;
+            spu_best_pu0_mvd1_x <= 12'sd0; spu_best_pu0_mvd1_y <= 12'sd0;
+            spu_best_pu1_merge  <= 1'b0; spu_best_pu1_mvp0 <= 1'b0; spu_best_pu1_mvp1 <= 1'b0;
+            spu_best_pu1_merge_idx <= 3'd0; spu_best_pu1_dir <= 2'd0;
+            spu_best_pu1_mv0_x  <= 12'sd0; spu_best_pu1_mv0_y <= 12'sd0;
+            spu_best_pu1_mv1_x  <= 12'sd0; spu_best_pu1_mv1_y <= 12'sd0;
+            spu_best_pu1_mvd0_x <= 12'sd0; spu_best_pu1_mvd0_y <= 12'sd0;
+            spu_best_pu1_mvd1_x <= 12'sd0; spu_best_pu1_mvd1_y <= 12'sd0;
+            p2n_amvp_dir        <= 2'd0; p2n_amvp_mvp0 <= 1'b0; p2n_amvp_mvp1 <= 1'b0;
+            p2n_amvp_mv0_x      <= 12'sd0; p2n_amvp_mv0_y <= 12'sd0;
+            p2n_amvp_mv1_x      <= 12'sd0; p2n_amvp_mv1_y <= 12'sd0;
+            p2n_amvp_mvd0_x     <= 12'sd0; p2n_amvp_mvd0_y <= 12'sd0;
+            p2n_amvp_mvd1_x     <= 12'sd0; p2n_amvp_mvd1_y <= 12'sd0;
+            p2n_amvp_sad        <= 20'd0; p2n_amvp_cost <= 20'hFFFFF;
+            p2n_mrg_valid       <= 1'b0; p2n_mrg_idx <= 3'd0;
+            p2n_mrg_sad         <= 20'hFFFFF; p2n_mrg_cost <= 20'hFFFFF; p2n_mrg_dir <= 2'd0;
+            p2n_mrg_mv0_x       <= 12'sd0; p2n_mrg_mv0_y <= 12'sd0;
+            p2n_mrg_mv1_x       <= 12'sd0; p2n_mrg_mv1_y <= 12'sd0;
+        end else if (ctu_frame_start) begin
+            spu_state         <= SPU_IDLE;
+            spu_active        <= 1'b0;
+            spu_done_pulse    <= 1'b0;
+            spu_mvp_valid_in  <= 1'b0;
+            spu_pu0_shadow_en <= 1'b0;
+            spu_best_part     <= 3'd0;
+        end else begin
+            spu_done_pulse   <= 1'b0;
+            spu_mvp_valid_in <= 1'b0;
+
+            case (spu_state)
+                SPU_IDLE: begin
+                    if (!bup_active && eval_inter_start) begin
+                        spu_active        <= 1'b0;
+                        spu_pu0_shadow_en <= 1'b0;
+                        spu_pu_idx        <= 1'b0;
+                        spu_best_part     <= 3'd0;
+                        spu_cu_l2_r       <= rmd_pu_size_log2;
+                        spu_cu_bx_r       <= cur_bx;
+                        spu_cu_by_r       <= cur_by;
+                        spu_cu_x_r        <= cu_x;
+                        spu_cu_y_r        <= cu_y;
+                        spu_ctu_x_r       <= ctu_x;
+                        spu_ctu_y_r       <= ctu_y;
+                        spu_cu_size_r     <= cu_size;
+                        spu_slice_b_r     <= (ctu_slice_type == SLICE_B);
+                        spu_state         <= SPU_2NX2N_WAIT;
+                    end
+                end
+
+                SPU_2NX2N_WAIT: begin
+                    if (search_done) begin
+                        p2n_amvp_dir    <= search_best_inter_dir;
+                        p2n_amvp_mvp0   <= search_best_mvp_flag_l0;
+                        p2n_amvp_mvp1   <= search_best_mvp_flag_l1;
+                        p2n_amvp_mv0_x  <= (search_best_inter_dir == 2'd1) ? 12'sd0 : search_best_mv_x;
+                        p2n_amvp_mv0_y  <= (search_best_inter_dir == 2'd1) ? 12'sd0 : search_best_mv_y;
+                        p2n_amvp_mv1_x  <= (search_best_inter_dir == 2'd0) ? 12'sd0 : search_best_mv_l1_x;
+                        p2n_amvp_mv1_y  <= (search_best_inter_dir == 2'd0) ? 12'sd0 : search_best_mv_l1_y;
+                        p2n_amvp_mvd0_x <= spu_amvp_mvd0_x_w;
+                        p2n_amvp_mvd0_y <= spu_amvp_mvd0_y_w;
+                        p2n_amvp_mvd1_x <= spu_amvp_mvd1_x_w;
+                        p2n_amvp_mvd1_y <= spu_amvp_mvd1_y_w;
+                        p2n_amvp_sad    <= search_best_sad;
+                        p2n_amvp_cost   <= search_best_amvp_cost;
+
+                        p2n_mrg_valid   <= search_best_merge_valid;
+                        p2n_mrg_idx     <= search_best_merge_idx;
+                        p2n_mrg_sad     <= search_best_merge_sad;
+                        p2n_mrg_cost    <= search_best_merge_cost;
+                        p2n_mrg_dir     <= spu_mrg_sel_dir;
+                        p2n_mrg_mv0_x   <= spu_mrg_sel_mv0_x;
+                        p2n_mrg_mv0_y   <= spu_mrg_sel_mv0_y;
+                        p2n_mrg_mv1_x   <= spu_mrg_sel_mv1_x;
+                        p2n_mrg_mv1_y   <= spu_mrg_sel_mv1_y;
+
+                        spu_best_part   <= 3'd0;
+                        spu_best_cost   <= spu_p2n_best_cost_w;
+                        if (!eff_inter_rect_en || (spu_cu_size_r == 7'd8) || spu_skip_hit_w) begin
+                            spu_state <= SPU_DONE;
+                        end else begin
+                            spu_active         <= 1'b1;
+                            spu_cand_part      <= 3'd1;
+                            spu_pu_idx         <= 1'b0;
+                            spu_pu0_shadow_en  <= 1'b0;
+                            spu_cand_2nxn_cost <= 21'h1FFFFF;
+                            spu_cand_nx2n_cost <= 21'h1FFFFF;
+                            spu_state          <= SPU_MVP_TRIG;
+                        end
+                    end
+                end
+
+                SPU_MVP_TRIG: begin
+                    spu_nbr_bx_r     <= spu_nbr_bx;
+                    spu_nbr_by_r     <= spu_nbr_by;
+                    spu_nbr_bw_r     <= spu_nbr_bw;
+                    spu_nbr_bh_r     <= spu_nbr_bh;
+                    spu_pu0_bw_r     <= spu_pu0_bw;
+                    spu_pu0_bh_r     <= spu_pu0_bh;
+                    spu_mask_a1_r    <= spu_mask_a1_comb;
+                    spu_mask_b1_r    <= spu_mask_b1_comb;
+                    spu_mvp_valid_in <= 1'b1;
+                    spu_state        <= SPU_MVP_WAIT1;
+                end
+                SPU_MVP_WAIT1: begin
+                    spu_state <= SPU_MVP_WAIT2;
+                end
+                SPU_MVP_WAIT2: begin
+                    spu_state <= SPU_PU_LAUNCH;
+                end
+                SPU_PU_LAUNCH: begin
+                    spu_state <= SPU_PU_WAIT;
+                end
+
+                SPU_PU_WAIT: begin
+                    if (search_done) begin
+                        if (!spu_pu_idx) begin
+                            spu_cand_pu0_merge     <= spu_cur_mrg_wins;
+                            spu_cand_pu0_merge_idx <= spu_cur_mrg_wins ? search_best_merge_idx : 3'd0;
+                            spu_cand_pu0_dir       <= spu_cur_mrg_wins ? spu_mrg_sel_dir       : search_best_inter_dir;
+                            spu_cand_pu0_mvp0      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd1)) ? search_best_mvp_flag_l0 : 1'b0;
+                            spu_cand_pu0_mvp1      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd0)) ? search_best_mvp_flag_l1 : 1'b0;
+                            spu_cand_pu0_mv0_x     <= spu_cur_mrg_wins ? spu_mrg_sel_mv0_x     : ((search_best_inter_dir == 2'd1) ? 12'sd0 : search_best_mv_x);
+                            spu_cand_pu0_mv0_y     <= spu_cur_mrg_wins ? spu_mrg_sel_mv0_y     : ((search_best_inter_dir == 2'd1) ? 12'sd0 : search_best_mv_y);
+                            spu_cand_pu0_mv1_x     <= spu_cur_mrg_wins ? spu_mrg_sel_mv1_x     : ((search_best_inter_dir == 2'd0) ? 12'sd0 : search_best_mv_l1_x);
+                            spu_cand_pu0_mv1_y     <= spu_cur_mrg_wins ? spu_mrg_sel_mv1_y     : ((search_best_inter_dir == 2'd0) ? 12'sd0 : search_best_mv_l1_y);
+                            spu_cand_pu0_mvd0_x    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd0_x_w;
+                            spu_cand_pu0_mvd0_y    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd0_y_w;
+                            spu_cand_pu0_mvd1_x    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd1_x_w;
+                            spu_cand_pu0_mvd1_y    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd1_y_w;
+                            spu_cand_pu0_cost      <= spu_cur_mrg_wins ? search_best_merge_cost : search_best_amvp_cost;
+                            spu_pu0_shadow_en      <= 1'b1;
+                            spu_pu_idx             <= 1'b1;
+                            spu_state              <= SPU_MVP_TRIG;
+                        end else begin
+                            spu_cand_pu1_merge     <= spu_cur_mrg_wins;
+                            spu_cand_pu1_merge_idx <= spu_cur_mrg_wins ? search_best_merge_idx : 3'd0;
+                            spu_cand_pu1_dir       <= spu_cur_mrg_wins ? spu_mrg_sel_dir       : search_best_inter_dir;
+                            spu_cand_pu1_mvp0      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd1)) ? search_best_mvp_flag_l0 : 1'b0;
+                            spu_cand_pu1_mvp1      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd0)) ? search_best_mvp_flag_l1 : 1'b0;
+                            spu_cand_pu1_mv0_x     <= spu_cur_mrg_wins ? spu_mrg_sel_mv0_x     : ((search_best_inter_dir == 2'd1) ? 12'sd0 : search_best_mv_x);
+                            spu_cand_pu1_mv0_y     <= spu_cur_mrg_wins ? spu_mrg_sel_mv0_y     : ((search_best_inter_dir == 2'd1) ? 12'sd0 : search_best_mv_y);
+                            spu_cand_pu1_mv1_x     <= spu_cur_mrg_wins ? spu_mrg_sel_mv1_x     : ((search_best_inter_dir == 2'd0) ? 12'sd0 : search_best_mv_l1_x);
+                            spu_cand_pu1_mv1_y     <= spu_cur_mrg_wins ? spu_mrg_sel_mv1_y     : ((search_best_inter_dir == 2'd0) ? 12'sd0 : search_best_mv_l1_y);
+                            spu_cand_pu1_mvd0_x    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd0_x_w;
+                            spu_cand_pu1_mvd0_y    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd0_y_w;
+                            spu_cand_pu1_mvd1_x    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd1_x_w;
+                            spu_cand_pu1_mvd1_y    <= spu_cur_mrg_wins ? 12'sd0 : spu_amvp_mvd1_y_w;
+                            spu_cand_pu1_cost      <= spu_cur_mrg_wins ? search_best_merge_cost : search_best_amvp_cost;
+                            spu_pu0_shadow_en      <= 1'b0;
+                            spu_state              <= SPU_CAND_CMP;
+                        end
+                    end
+                end
+
+                SPU_CAND_CMP: begin
+                    if (spu_cand_part == 3'd1) spu_cand_2nxn_cost <= spu_cand_total_cost;
+                    if (spu_cand_part == 3'd2) spu_cand_nx2n_cost <= spu_cand_total_cost;
+                    if (spu_cand_total_cost < {1'b0, spu_best_cost}) begin
+                        spu_best_cost          <= spu_cand_total_cost[19:0];
+                        spu_best_part          <= spu_cand_part;
+                        spu_best_pu0_merge     <= spu_cand_pu0_merge;
+                        spu_best_pu0_merge_idx <= spu_cand_pu0_merge_idx;
+                        spu_best_pu0_dir       <= spu_cand_pu0_dir;
+                        spu_best_pu0_mvp0      <= spu_cand_pu0_mvp0;
+                        spu_best_pu0_mvp1      <= spu_cand_pu0_mvp1;
+                        spu_best_pu0_mv0_x     <= spu_cand_pu0_mv0_x;
+                        spu_best_pu0_mv0_y     <= spu_cand_pu0_mv0_y;
+                        spu_best_pu0_mv1_x     <= spu_cand_pu0_mv1_x;
+                        spu_best_pu0_mv1_y     <= spu_cand_pu0_mv1_y;
+                        spu_best_pu0_mvd0_x    <= spu_cand_pu0_mvd0_x;
+                        spu_best_pu0_mvd0_y    <= spu_cand_pu0_mvd0_y;
+                        spu_best_pu0_mvd1_x    <= spu_cand_pu0_mvd1_x;
+                        spu_best_pu0_mvd1_y    <= spu_cand_pu0_mvd1_y;
+                        spu_best_pu1_merge     <= spu_cand_pu1_merge;
+                        spu_best_pu1_merge_idx <= spu_cand_pu1_merge_idx;
+                        spu_best_pu1_dir       <= spu_cand_pu1_dir;
+                        spu_best_pu1_mvp0      <= spu_cand_pu1_mvp0;
+                        spu_best_pu1_mvp1      <= spu_cand_pu1_mvp1;
+                        spu_best_pu1_mv0_x     <= spu_cand_pu1_mv0_x;
+                        spu_best_pu1_mv0_y     <= spu_cand_pu1_mv0_y;
+                        spu_best_pu1_mv1_x     <= spu_cand_pu1_mv1_x;
+                        spu_best_pu1_mv1_y     <= spu_cand_pu1_mv1_y;
+                        spu_best_pu1_mvd0_x    <= spu_cand_pu1_mvd0_x;
+                        spu_best_pu1_mvd0_y    <= spu_cand_pu1_mvd0_y;
+                        spu_best_pu1_mvd1_x    <= spu_cand_pu1_mvd1_x;
+                        spu_best_pu1_mvd1_y    <= spu_cand_pu1_mvd1_y;
+                    end
+                    if (spu_cand_part == 3'd1) begin
+                        spu_cand_part <= 3'd2;
+                        spu_pu_idx    <= 1'b0;
+                        spu_state     <= SPU_MVP_TRIG;
+                    end else if (spu_cand_part == 3'd2) begin
+                        if (eff_inter_amp_en && (spu_cu_l2_r == 3'd5) && spu_run_h_amp) begin
+                            spu_cand_part <= 3'd4;
+                            spu_pu_idx    <= 1'b0;
+                            spu_state     <= SPU_MVP_TRIG;
+                        end else if (eff_inter_amp_en && (spu_cu_l2_r == 3'd5) && spu_run_v_amp) begin
+                            spu_cand_part <= 3'd6;
+                            spu_pu_idx    <= 1'b0;
+                            spu_state     <= SPU_MVP_TRIG;
+                        end else begin
+                            spu_active <= 1'b0;
+                            spu_state  <= SPU_DONE;
+                        end
+                    end else if (spu_cand_part == 3'd4) begin
+                        spu_cand_part <= 3'd5;
+                        spu_pu_idx    <= 1'b0;
+                        spu_state     <= SPU_MVP_TRIG;
+                    end else if (spu_cand_part == 3'd6) begin
+                        spu_cand_part <= 3'd7;
+                        spu_pu_idx    <= 1'b0;
+                        spu_state     <= SPU_MVP_TRIG;
+                    end else begin
+                        spu_active <= 1'b0;
+                        spu_state  <= SPU_DONE;
+                    end
+                end
+
+                SPU_DONE: begin
+                    spu_active        <= 1'b0;
+                    spu_pu0_shadow_en <= 1'b0;
+                    spu_done_pulse    <= 1'b1;
+                    spu_state         <= SPU_IDLE;
+                end
+
+                default: spu_state <= SPU_IDLE;
+            endcase
+        end
+    end
 
     integer ui, uj;
     always @(posedge clk or negedge rst_n) begin
@@ -1237,7 +1838,7 @@ module hevc_encoder_top #(
                 above_row_mv_l1_y[ui] <= 12'd0;
             end
         end else begin
-            if (ctu_partitioner_accepted) begin
+            if (ctu_begin_pulse) begin
                 for (ui = 0; ui < 8; ui = ui + 1) begin
                     for (uj = 0; uj < 8; uj = uj + 1) begin
                         ctu_nbr_coded[ui][uj] <= 1'b0;
@@ -1297,36 +1898,60 @@ module hevc_encoder_top #(
                 end
             end
 
-            if (trigger_cu && !node_split_start) begin
+            if (trigger_cu && !node_split_start) begin : nbr_wr_blk
+                reg [2:0] rel_x3, rel_y3;
+                reg       cell_pu1;
+                reg [1:0] cell_dir;
+                reg signed [11:0] cell_mv0_x, cell_mv0_y, cell_mv1_x, cell_mv1_y;
                 for (ui = 0; ui < 8; ui = ui + 1) begin
                     for (uj = 0; uj < 8; uj = uj + 1) begin
                         if (uj >= cur_bx && uj < (cur_bx + cur_bs) &&
                             ui >= cur_by && ui < (cur_by + cur_bs)) begin
+                            rel_x3 = uj[2:0] - cur_bx;
+                            rel_y3 = ui[2:0] - cur_by;
+                            cell_pu1 = 1'b0;
+                            if (md_is_subpu) begin
+                                case (md_eff_part_mode)
+                                    3'd1: cell_pu1 = ({1'b0, rel_y3} >= (cur_bs >> 1));
+                                    3'd2: cell_pu1 = ({1'b0, rel_x3} >= (cur_bs >> 1));
+                                    3'd4: cell_pu1 = (rel_y3 >= 3'd1);
+                                    3'd5: cell_pu1 = (rel_y3 >= 3'd3);
+                                    3'd6: cell_pu1 = (rel_x3 >= 3'd1);
+                                    3'd7: cell_pu1 = (rel_x3 >= 3'd3);
+                                    default: cell_pu1 = 1'b0;
+                                endcase
+                            end
+                            cell_dir   = cell_pu1 ? spu_best_pu1_dir   : md_cu_eff_inter_dir;
+                            cell_mv0_x = cell_pu1 ? spu_best_pu1_mv0_x : md_cu_eff_mv_l0_x;
+                            cell_mv0_y = cell_pu1 ? spu_best_pu1_mv0_y : md_cu_eff_mv_l0_y;
+                            cell_mv1_x = cell_pu1 ? spu_best_pu1_mv1_x : md_cu_eff_mv_l1_x;
+                            cell_mv1_y = cell_pu1 ? spu_best_pu1_mv1_y : md_cu_eff_mv_l1_y;
+
                             ctu_nbr_coded[ui][uj]   <= 1'b1;
-                            ctu_nbr_pred_l0[ui][uj] <= !md_eff_is_intra && (md_cu_eff_inter_dir != 2'd1);
-                            ctu_nbr_pred_l1[ui][uj] <= !md_eff_is_intra && (md_cu_eff_inter_dir != 2'd0);
-                            ctu_nbr_mv_x[ui][uj]    <= md_cu_eff_mv_l0_x;
-                            ctu_nbr_mv_y[ui][uj]    <= md_cu_eff_mv_l0_y;
-                            ctu_nbr_mv_l1_x[ui][uj] <= md_cu_eff_mv_l1_x;
-                            ctu_nbr_mv_l1_y[ui][uj] <= md_cu_eff_mv_l1_y;
+                            ctu_nbr_pred_l0[ui][uj] <= !md_eff_is_intra && (cell_dir != 2'd1);
+                            ctu_nbr_pred_l1[ui][uj] <= !md_eff_is_intra && (cell_dir != 2'd0);
+                            ctu_nbr_mv_x[ui][uj]    <= cell_mv0_x;
+                            ctu_nbr_mv_y[ui][uj]    <= cell_mv0_y;
+                            ctu_nbr_mv_l1_x[ui][uj] <= cell_mv1_x;
+                            ctu_nbr_mv_l1_y[ui][uj] <= cell_mv1_y;
 
                             if (uj == 3'd7) begin
                                 cur_right_col_valid[ui]   <= 1'b1;
-                                cur_right_col_pred_l0[ui] <= !md_eff_is_intra && (md_cu_eff_inter_dir != 2'd1);
-                                cur_right_col_pred_l1[ui] <= !md_eff_is_intra && (md_cu_eff_inter_dir != 2'd0);
-                                cur_right_col_mv_x[ui]    <= md_cu_eff_mv_l0_x;
-                                cur_right_col_mv_y[ui]    <= md_cu_eff_mv_l0_y;
-                                cur_right_col_mv_l1_x[ui] <= md_cu_eff_mv_l1_x;
-                                cur_right_col_mv_l1_y[ui] <= md_cu_eff_mv_l1_y;
+                                cur_right_col_pred_l0[ui] <= !md_eff_is_intra && (cell_dir != 2'd1);
+                                cur_right_col_pred_l1[ui] <= !md_eff_is_intra && (cell_dir != 2'd0);
+                                cur_right_col_mv_x[ui]    <= cell_mv0_x;
+                                cur_right_col_mv_y[ui]    <= cell_mv0_y;
+                                cur_right_col_mv_l1_x[ui] <= cell_mv1_x;
+                                cur_right_col_mv_l1_y[ui] <= cell_mv1_y;
                             end
                             if (ui == 3'd7) begin
                                 above_row_valid[{ctu_x, uj[2:0]}]   <= 1'b1;
-                                above_row_pred_l0[{ctu_x, uj[2:0]}] <= !md_eff_is_intra && (md_cu_eff_inter_dir != 2'd1);
-                                above_row_pred_l1[{ctu_x, uj[2:0]}] <= !md_eff_is_intra && (md_cu_eff_inter_dir != 2'd0);
-                                above_row_mv_x[{ctu_x, uj[2:0]}]    <= md_cu_eff_mv_l0_x;
-                                above_row_mv_y[{ctu_x, uj[2:0]}]    <= md_cu_eff_mv_l0_y;
-                                above_row_mv_l1_x[{ctu_x, uj[2:0]}] <= md_cu_eff_mv_l1_x;
-                                above_row_mv_l1_y[{ctu_x, uj[2:0]}] <= md_cu_eff_mv_l1_y;
+                                above_row_pred_l0[{ctu_x, uj[2:0]}] <= !md_eff_is_intra && (cell_dir != 2'd1);
+                                above_row_pred_l1[{ctu_x, uj[2:0]}] <= !md_eff_is_intra && (cell_dir != 2'd0);
+                                above_row_mv_x[{ctu_x, uj[2:0]}]    <= cell_mv0_x;
+                                above_row_mv_y[{ctu_x, uj[2:0]}]    <= cell_mv0_y;
+                                above_row_mv_l1_x[{ctu_x, uj[2:0]}] <= cell_mv1_x;
+                                above_row_mv_l1_y[{ctu_x, uj[2:0]}] <= cell_mv1_y;
                             end
                         end
                     end
@@ -1351,12 +1976,9 @@ module hevc_encoder_top #(
     reg         tq_cu_skip;
     reg         tq_pred_bank;
     reg         tu_has_nonzero;
-    reg         cu_luma_cbf;
-    reg         cu_cb_cbf;
     reg         tu_final_nz_iq;
     wire        quant_cur_nz;
     wire        final_tu_nz;
-    wire        leaf_any_cbf;
 
     // ---- CU map update generation for deblocking filter ----
     reg         map_update_valid_r;
@@ -1371,22 +1993,25 @@ module hevc_encoder_top #(
     reg [15:0]  map_update_mvx_l1_r, map_update_mvy_l1_r;
     reg [2:0]   map_update_ref_l0_r, map_update_ref_l1_r;
     reg         map_update_bi_pred_r;
+    reg         map_update_rect_en_r;
+    reg [4:0]   map_update_w_4x4_r, map_update_h_4x4_r;
+    reg         map_update_no_tu_ver_r, map_update_no_tu_hor_r;
 
-    reg         map_cbf_pending;
-    reg [5:0]   map_cbf_pend_x, map_cbf_pend_y;
-    reg [6:0]   map_cbf_pend_size;
-    reg [1:0]   map_cbf_pend_comp;
-    reg         map_cbf_pend_pred_mode;
-    reg         map_cbf_pend_cbf;
-    reg [5:0]   map_cbf_pend_qp;
-    reg [15:0]  map_cbf_pend_mvx, map_cbf_pend_mvy;
-    reg [15:0]  map_cbf_pend_mvx_l1, map_cbf_pend_mvy_l1;
-    reg [2:0]   map_cbf_pend_ref_l0, map_cbf_pend_ref_l1;
-    reg         map_cbf_pend_bi_pred;
+    // Delayed 1-cycle PU1 rectangular deblock map update (zero collision w/ TQ >=30 cycles later)
+    reg         map_pu1_pend;
+    reg         map_pu1_no_tu_ver_r, map_pu1_no_tu_hor_r;
+    reg [5:0]   map_pu1_x_r, map_pu1_y_r, map_pu1_qp_r;
+    reg [4:0]   map_pu1_w4_r, map_pu1_h4_r;
+    reg [15:0]  map_pu1_mvx_r, map_pu1_mvy_r, map_pu1_mvx_l1_r, map_pu1_mvy_l1_r;
+    reg [2:0]   map_pu1_ref_l0_r, map_pu1_ref_l1_r;
+    reg         map_pu1_bi_pred_r;
 
-    wire [5:0] md_deblock_qp = (eff_dqp_en && !ctu_dqp_coded) ? last_coded_qp : ctu_eff_qp;
-    wire       tq_cu_coded_now = ctu_dqp_coded || (tq_tu_is_last_in_cu && !tq_cu_skip && leaf_any_cbf);
-    wire [5:0] tq_deblock_qp = (eff_dqp_en && !tq_cu_coded_now) ? last_coded_qp : ctu_eff_qp;
+    wire [5:0] trig_deblock_qp = (eff_dqp_en && !ctu_dqp_coded) ? last_coded_qp : ctu_eff_qp;
+    wire       tq_cu_coded_now = ctu_dqp_coded || rqt_cu_any_luma_cbf || rqt_cu_any_cb_cbf || rqt_cu_any_cr_cbf ||
+                                 (commit_out_valid && commit_out_last && !rqt_cu_skip && final_tu_nz);
+    wire [5:0] tq_deblock_qp   = (eff_dqp_en && !tq_cu_coded_now) ? last_coded_qp : rqt_cu_eff_qp;
+    wire       commit_map_fire = commit_out_valid && commit_out_last && !tq_cu_skip &&
+                                 !(rqt_speculative_luma && (tq_tu_comp == 2'd0));
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1406,96 +2031,130 @@ module hevc_encoder_top #(
             map_update_ref_l0_r    <= 3'd0;
             map_update_ref_l1_r    <= 3'd0;
             map_update_bi_pred_r   <= 1'b0;
-            map_cbf_pending        <= 1'b0;
-            map_cbf_pend_x         <= 6'd0;
-            map_cbf_pend_y         <= 6'd0;
-            map_cbf_pend_size      <= 7'd0;
-            map_cbf_pend_comp      <= 2'd0;
-            map_cbf_pend_pred_mode <= 1'b0;
-            map_cbf_pend_cbf       <= 1'b0;
-            map_cbf_pend_qp        <= 6'd0;
-            map_cbf_pend_mvx       <= 16'd0;
-            map_cbf_pend_mvy       <= 16'd0;
-            map_cbf_pend_mvx_l1    <= 16'd0;
-            map_cbf_pend_mvy_l1    <= 16'd0;
-            map_cbf_pend_ref_l0    <= 3'd0;
-            map_cbf_pend_ref_l1    <= 3'd0;
-            map_cbf_pend_bi_pred   <= 1'b0;
+            map_update_rect_en_r   <= 1'b0;
+            map_update_w_4x4_r     <= 5'd0;
+            map_update_h_4x4_r     <= 5'd0;
+            map_update_no_tu_ver_r <= 1'b0;
+            map_update_no_tu_hor_r <= 1'b0;
+            map_pu1_pend           <= 1'b0;
+            map_pu1_no_tu_ver_r    <= 1'b0;
+            map_pu1_no_tu_hor_r    <= 1'b0;
+            map_pu1_x_r            <= 6'd0; map_pu1_y_r <= 6'd0; map_pu1_qp_r <= 6'd0;
+            map_pu1_w4_r           <= 5'd0; map_pu1_h4_r <= 5'd0;
+            map_pu1_mvx_r          <= 16'd0; map_pu1_mvy_r <= 16'd0;
+            map_pu1_mvx_l1_r       <= 16'd0; map_pu1_mvy_l1_r <= 16'd0;
+            map_pu1_ref_l0_r       <= 3'd0; map_pu1_ref_l1_r <= 3'd0;
+            map_pu1_bi_pred_r      <= 1'b0;
         end else if (ctu_frame_start) begin
             map_update_valid_r     <= 1'b0;
-            map_cbf_pending        <= 1'b0;
+            map_update_rect_en_r   <= 1'b0;
+            map_update_no_tu_ver_r <= 1'b0;
+            map_update_no_tu_hor_r <= 1'b0;
+            map_pu1_pend           <= 1'b0;
         end else begin
-            map_update_valid_r <= 1'b0;
-            if (md_mode_valid) begin
+            map_update_valid_r     <= 1'b0;
+            map_update_rect_en_r   <= 1'b0;
+            map_update_no_tu_ver_r <= 1'b0;
+            map_update_no_tu_hor_r <= 1'b0;
+            if (trigger_leaf_cu) begin : map_pu_blk
+                reg [4:0] pu0_w4, pu0_h4, pu1_w4, pu1_h4;
+                reg [5:0] pu1_dx, pu1_dy;
+                pu0_w4 = 5'd0; pu0_h4 = 5'd0; pu1_w4 = 5'd0; pu1_h4 = 5'd0;
+                pu1_dx = 6'd0; pu1_dy = 6'd0;
+                if (md_is_subpu) begin
+                    if (cu_size == 7'd16) begin
+                        if (md_eff_part_mode == 3'd1) begin
+                            pu0_w4 = 5'd4; pu0_h4 = 5'd2; pu1_dx = 6'd0; pu1_dy = 6'd8;  pu1_w4 = 5'd4; pu1_h4 = 5'd2;
+                        end else begin
+                            pu0_w4 = 5'd2; pu0_h4 = 5'd4; pu1_dx = 6'd8; pu1_dy = 6'd0;  pu1_w4 = 5'd2; pu1_h4 = 5'd4;
+                        end
+                    end else begin
+                        case (md_eff_part_mode)
+                            3'd1: begin pu0_w4 = 5'd8; pu0_h4 = 5'd4; pu1_dx = 6'd0;  pu1_dy = 6'd16; pu1_w4 = 5'd8; pu1_h4 = 5'd4; end
+                            3'd2: begin pu0_w4 = 5'd4; pu0_h4 = 5'd8; pu1_dx = 6'd16; pu1_dy = 6'd0;  pu1_w4 = 5'd4; pu1_h4 = 5'd8; end
+                            3'd4: begin pu0_w4 = 5'd8; pu0_h4 = 5'd2; pu1_dx = 6'd0;  pu1_dy = 6'd8;  pu1_w4 = 5'd8; pu1_h4 = 5'd6; end
+                            3'd5: begin pu0_w4 = 5'd8; pu0_h4 = 5'd6; pu1_dx = 6'd0;  pu1_dy = 6'd24; pu1_w4 = 5'd8; pu1_h4 = 5'd2; end
+                            3'd6: begin pu0_w4 = 5'd2; pu0_h4 = 5'd8; pu1_dx = 6'd8;  pu1_dy = 6'd0;  pu1_w4 = 5'd6; pu1_h4 = 5'd8; end
+                            default: begin pu0_w4 = 5'd6; pu0_h4 = 5'd8; pu1_dx = 6'd24; pu1_dy = 6'd0; pu1_w4 = 5'd2; pu1_h4 = 5'd8; end
+                        endcase
+                    end
+                end
                 map_update_valid_r     <= 1'b1;
                 map_update_cbf_only_r  <= 1'b0;
                 map_update_x_r         <= cu_x;
                 map_update_y_r         <= cu_y;
                 map_update_size_r      <= cu_size;
                 map_update_comp_r      <= 2'd0;
-                map_update_pred_mode_r <= md_best_is_intra;
-                map_update_qp_r        <= md_deblock_qp;
+                map_update_pred_mode_r <= md_eff_is_intra;
+                map_update_qp_r        <= trig_deblock_qp;
                 map_update_mvx_r       <= {{4{md_cu_eff_mv_l0_x[11]}}, md_cu_eff_mv_l0_x};
                 map_update_mvy_r       <= {{4{md_cu_eff_mv_l0_y[11]}}, md_cu_eff_mv_l0_y};
                 map_update_mvx_l1_r    <= {{4{md_cu_eff_mv_l1_x[11]}}, md_cu_eff_mv_l1_x};
                 map_update_mvy_l1_r    <= {{4{md_cu_eff_mv_l1_y[11]}}, md_cu_eff_mv_l1_y};
-                map_update_ref_l0_r    <= (md_best_is_intra || (md_cu_eff_inter_dir != 2'd1)) ? ref_l0[2:0] : 3'd7;
-                map_update_ref_l1_r    <= (!md_best_is_intra && (md_cu_eff_inter_dir != 2'd0)) ? ref_l1[2:0] : 3'd7;
-                map_update_bi_pred_r   <= !md_best_is_intra && (md_cu_eff_inter_dir == 2'd2);
+                map_update_ref_l0_r    <= (md_eff_is_intra || (md_cu_eff_inter_dir != 2'd1)) ? ref_l0[2:0] : 3'd7;
+                map_update_ref_l1_r    <= (!md_eff_is_intra && (md_cu_eff_inter_dir != 2'd0)) ? ref_l1[2:0] : 3'd7;
+                map_update_bi_pred_r   <= !md_eff_is_intra && (md_cu_eff_inter_dir == 2'd2);
                 map_update_cbf_r       <= 1'b0;
-                if (commit_out_valid && commit_out_last) begin
-                    map_cbf_pending        <= 1'b1;
-                    map_cbf_pend_x         <= tq_tu_x;
-                    map_cbf_pend_y         <= tq_tu_y;
-                    map_cbf_pend_size      <= {4'd0, 3'd1} << dct_out_tu_size_log2;
-                    map_cbf_pend_comp      <= tq_tu_comp;
-                    map_cbf_pend_pred_mode <= latched_cu_is_intra;
-                    map_cbf_pend_qp        <= tq_deblock_qp;
-                    map_cbf_pend_mvx       <= {{4{latched_cu_mv_x[11]}}, latched_cu_mv_x};
-                    map_cbf_pend_mvy       <= {{4{latched_cu_mv_y[11]}}, latched_cu_mv_y};
-                    map_cbf_pend_mvx_l1    <= {{4{latched_cu_mv_l1_x[11]}}, latched_cu_mv_l1_x};
-                    map_cbf_pend_mvy_l1    <= {{4{latched_cu_mv_l1_y[11]}}, latched_cu_mv_l1_y};
-                    map_cbf_pend_ref_l0    <= (latched_cu_is_intra || (latched_cu_inter_dir != 2'd1)) ? ref_l0[2:0] : 3'd7;
-                    map_cbf_pend_ref_l1    <= (!latched_cu_is_intra && (latched_cu_inter_dir != 2'd0)) ? ref_l1[2:0] : 3'd7;
-                    map_cbf_pend_bi_pred   <= !latched_cu_is_intra && (latched_cu_inter_dir == 2'd2);
-                    map_cbf_pend_cbf       <= final_tu_nz;
-                end
-            end else if (map_cbf_pending) begin
-                map_cbf_pending        <= 1'b0;
+                map_update_rect_en_r   <= md_is_subpu;
+                map_update_w_4x4_r     <= pu0_w4;
+                map_update_h_4x4_r     <= pu0_h4;
+
+                map_pu1_pend           <= md_is_subpu;
+                map_pu1_no_tu_ver_r    <= md_is_subpu && ((md_eff_part_mode == 3'd2) || (md_eff_part_mode == 3'd6) || (md_eff_part_mode == 3'd7));
+                map_pu1_no_tu_hor_r    <= md_is_subpu && ((md_eff_part_mode == 3'd1) || (md_eff_part_mode == 3'd4) || (md_eff_part_mode == 3'd5));
+                map_pu1_x_r            <= cu_x + pu1_dx;
+                map_pu1_y_r            <= cu_y + pu1_dy;
+                map_pu1_w4_r           <= pu1_w4;
+                map_pu1_h4_r           <= pu1_h4;
+                map_pu1_qp_r           <= trig_deblock_qp;
+                map_pu1_mvx_r          <= {{4{spu_best_pu1_mv0_x[11]}}, spu_best_pu1_mv0_x};
+                map_pu1_mvy_r          <= {{4{spu_best_pu1_mv0_y[11]}}, spu_best_pu1_mv0_y};
+                map_pu1_mvx_l1_r       <= {{4{spu_best_pu1_mv1_x[11]}}, spu_best_pu1_mv1_x};
+                map_pu1_mvy_l1_r       <= {{4{spu_best_pu1_mv1_y[11]}}, spu_best_pu1_mv1_y};
+                map_pu1_ref_l0_r       <= (spu_best_pu1_dir != 2'd1) ? ref_l0[2:0] : 3'd7;
+                map_pu1_ref_l1_r       <= (spu_best_pu1_dir != 2'd0) ? ref_l1[2:0] : 3'd7;
+                map_pu1_bi_pred_r      <= (spu_best_pu1_dir == 2'd2);
+            end else if (map_pu1_pend) begin
+                map_pu1_pend           <= 1'b0;
                 map_update_valid_r     <= 1'b1;
-                map_update_cbf_only_r  <= 1'b1;
-                map_update_x_r         <= map_cbf_pend_x;
-                map_update_y_r         <= map_cbf_pend_y;
-                map_update_size_r      <= map_cbf_pend_size;
-                map_update_comp_r      <= map_cbf_pend_comp;
-                map_update_pred_mode_r <= map_cbf_pend_pred_mode;
-                map_update_qp_r        <= map_cbf_pend_qp;
-                map_update_mvx_r       <= map_cbf_pend_mvx;
-                map_update_mvy_r       <= map_cbf_pend_mvy;
-                map_update_mvx_l1_r    <= map_cbf_pend_mvx_l1;
-                map_update_mvy_l1_r    <= map_cbf_pend_mvy_l1;
-                map_update_ref_l0_r    <= map_cbf_pend_ref_l0;
-                map_update_ref_l1_r    <= map_cbf_pend_ref_l1;
-                map_update_bi_pred_r   <= map_cbf_pend_bi_pred;
-                map_update_cbf_r       <= map_cbf_pend_cbf;
-                if (commit_out_valid && commit_out_last) begin
-                    map_cbf_pending        <= 1'b1;
-                    map_cbf_pend_x         <= tq_tu_x;
-                    map_cbf_pend_y         <= tq_tu_y;
-                    map_cbf_pend_size      <= {4'd0, 3'd1} << dct_out_tu_size_log2;
-                    map_cbf_pend_comp      <= tq_tu_comp;
-                    map_cbf_pend_pred_mode <= latched_cu_is_intra;
-                    map_cbf_pend_qp        <= tq_deblock_qp;
-                    map_cbf_pend_mvx       <= {{4{latched_cu_mv_x[11]}}, latched_cu_mv_x};
-                    map_cbf_pend_mvy       <= {{4{latched_cu_mv_y[11]}}, latched_cu_mv_y};
-                    map_cbf_pend_mvx_l1    <= {{4{latched_cu_mv_l1_x[11]}}, latched_cu_mv_l1_x};
-                    map_cbf_pend_mvy_l1    <= {{4{latched_cu_mv_l1_y[11]}}, latched_cu_mv_l1_y};
-                    map_cbf_pend_ref_l0    <= (latched_cu_is_intra || (latched_cu_inter_dir != 2'd1)) ? ref_l0[2:0] : 3'd7;
-                    map_cbf_pend_ref_l1    <= (!latched_cu_is_intra && (latched_cu_inter_dir != 2'd0)) ? ref_l1[2:0] : 3'd7;
-                    map_cbf_pend_bi_pred   <= !latched_cu_is_intra && (latched_cu_inter_dir == 2'd2);
-                    map_cbf_pend_cbf       <= final_tu_nz;
-                end
-            end else if (commit_out_valid && commit_out_last) begin
+                map_update_cbf_only_r  <= 1'b0;
+                map_update_x_r         <= map_pu1_x_r;
+                map_update_y_r         <= map_pu1_y_r;
+                map_update_size_r      <= 7'd32;
+                map_update_comp_r      <= 2'd0;
+                map_update_pred_mode_r <= 1'b0;
+                map_update_qp_r        <= map_pu1_qp_r;
+                map_update_mvx_r       <= map_pu1_mvx_r;
+                map_update_mvy_r       <= map_pu1_mvy_r;
+                map_update_mvx_l1_r    <= map_pu1_mvx_l1_r;
+                map_update_mvy_l1_r    <= map_pu1_mvy_l1_r;
+                map_update_ref_l0_r    <= map_pu1_ref_l0_r;
+                map_update_ref_l1_r    <= map_pu1_ref_l1_r;
+                map_update_bi_pred_r   <= map_pu1_bi_pred_r;
+                map_update_cbf_r       <= 1'b0;
+                map_update_rect_en_r   <= 1'b1;
+                map_update_w_4x4_r     <= map_pu1_w4_r;
+                map_update_h_4x4_r     <= map_pu1_h4_r;
+                map_update_no_tu_ver_r <= map_pu1_no_tu_ver_r;
+                map_update_no_tu_hor_r <= map_pu1_no_tu_hor_r;
+            end else if (rqt_map_update_valid) begin
+                map_update_valid_r     <= 1'b1;
+                map_update_cbf_only_r  <= rqt_map_update_cbf_only;
+                map_update_x_r         <= rqt_map_update_x;
+                map_update_y_r         <= rqt_map_update_y;
+                map_update_size_r      <= rqt_map_update_size;
+                map_update_comp_r      <= rqt_map_update_comp;
+                map_update_pred_mode_r <= latched_cu_is_intra;
+                map_update_qp_r        <= rqt_map_update_qp;
+                map_update_mvx_r       <= {{4{latched_cu_mv_x[11]}}, latched_cu_mv_x};
+                map_update_mvy_r       <= {{4{latched_cu_mv_y[11]}}, latched_cu_mv_y};
+                map_update_mvx_l1_r    <= {{4{latched_cu_mv_l1_x[11]}}, latched_cu_mv_l1_x};
+                map_update_mvy_l1_r    <= {{4{latched_cu_mv_l1_y[11]}}, latched_cu_mv_l1_y};
+                map_update_ref_l0_r    <= (latched_cu_is_intra || (latched_cu_inter_dir != 2'd1)) ? ref_l0[2:0] : 3'd7;
+                map_update_ref_l1_r    <= (!latched_cu_is_intra && (latched_cu_inter_dir != 2'd0)) ? ref_l1[2:0] : 3'd7;
+                map_update_bi_pred_r   <= !latched_cu_is_intra && (latched_cu_inter_dir == 2'd2);
+                map_update_cbf_r       <= rqt_map_update_cbf;
+            end else if (commit_map_fire) begin
                 map_update_valid_r     <= 1'b1;
                 map_update_cbf_only_r  <= 1'b1;
                 map_update_x_r         <= tq_tu_x;
@@ -1512,14 +2171,6 @@ module hevc_encoder_top #(
                 map_update_ref_l1_r    <= (!latched_cu_is_intra && (latched_cu_inter_dir != 2'd0)) ? ref_l1[2:0] : 3'd7;
                 map_update_bi_pred_r   <= !latched_cu_is_intra && (latched_cu_inter_dir == 2'd2);
                 map_update_cbf_r       <= final_tu_nz;
-            end else if (trigger_leaf_cu && md_eff_skip_flag && eff_dqp_en) begin
-                map_update_valid_r     <= 1'b1;
-                map_update_cbf_only_r  <= 1'b1;
-                map_update_x_r         <= cu_x;
-                map_update_y_r         <= cu_y;
-                map_update_size_r      <= cu_size;
-                map_update_comp_r      <= 2'd3;
-                map_update_qp_r        <= ctu_dqp_coded ? ctu_eff_qp : last_coded_qp;
             end
         end
     end
@@ -1528,13 +2179,15 @@ module hevc_encoder_top #(
     wire        rmd_done;
     wire [5:0]  rmd_best_mode;
     wire [31:0] rmd_best_cost;
+    wire        md_intra_cost_valid;
+    wire [31:0] md_intra_rd_cost;
+    wire [5:0]  md_intra_best_mode;
     wire        eval_intra_start;
-    wire        eval_inter_start;
-    wire [17:0] md_lambda_motion_q8;
     reg  [5:0]  cu_mpm_cand0, cu_mpm_cand1, cu_mpm_cand2;
 
     // inter_pred_top returns 20-bit full-CU area-normalized 8-bit SAD; shift << 2 to match 10-bit SATD / split_threshold
-    wire [31:0] md_inter_rd_cost = {10'd0, search_best_sad, 2'b00};
+    wire        spu_wins_md      = (spu_best_part != 3'd0);
+    wire [31:0] md_inter_rd_cost = spu_wins_md ? {10'd0, spu_best_cost, 2'b00} : {10'd0, p2n_amvp_sad, 2'b00};
 
     mode_decision #(
         .FAST_EARLY_CU_SPLIT(FAST_EARLY_CU_SPLIT)
@@ -1550,23 +2203,24 @@ module hevc_encoder_top #(
         .slice_type       (ctu_slice_type),
         .qp               (ctu_eff_qp),
         .poc              (ctu_poc),
-        .intra_cost_valid (rmd_done),
-        .intra_rd_cost    (rmd_best_cost),
-        .intra_best_mode  (rmd_best_mode),
+        .intra_cost_valid (md_intra_cost_valid),
+        .intra_rd_cost    (md_intra_rd_cost),
+        .intra_best_mode  (md_intra_best_mode),
         .mpm_cand0        (cu_mpm_cand0),
         .mpm_cand1        (cu_mpm_cand1),
         .mpm_cand2        (cu_mpm_cand2),
-        .inter_cost_valid (search_done),      // From tz_search
+        .inter_cost_valid (!bup_active && spu_done_pulse),
         .inter_rd_cost    (md_inter_rd_cost),
-        .inter_best_mv_x  (search_best_mv_x), // FME outputs 12-bit quarter-pel directly
-        .inter_best_mv_y  (search_best_mv_y),
+        .inter_best_mv_x  (spu_wins_md ? spu_best_pu0_mv0_x : p2n_amvp_mv0_x),
+        .inter_best_mv_y  (spu_wins_md ? spu_best_pu0_mv0_y : p2n_amvp_mv0_y),
         
         .merge_cand_valid     (merge_valid_bus),
         .merge_cand_mv_x_flat (merge_mv_x_flat),
         .merge_cand_mv_y_flat (merge_mv_y_flat),
-        .mc_merge_valid       (search_best_merge_valid),
-        .mc_merge_idx_in      (search_best_merge_idx),
-        .mc_merge_sad_in      ({10'd0, search_best_merge_sad, 2'b00}),
+        .mc_merge_valid       (!spu_wins_md && p2n_mrg_valid),
+        .mc_merge_idx_in      (p2n_mrg_idx),
+        .mc_merge_sad_in      ({10'd0, p2n_mrg_sad, 2'b00}),
+        .inter_subpu_active   (spu_wins_md),
         
         .rate_cost_valid  (1'b0),
         .est_bit_rate     (32'd0),
@@ -1581,8 +2235,537 @@ module hevc_encoder_top #(
         .best_merge_flag  (md_best_merge_flag),
         .best_merge_idx   (md_best_merge_idx),
         .best_skip_flag   (md_best_skip_flag),
-        .lambda_motion_q8_out (md_lambda_motion_q8)
+        .lambda_motion_q8_out (md_lambda_motion_q8),
+        .tree_mode_en     (eff_bup_rdo_en || bup_cu64_skip_win),
+        .tree_split_flag  (cu_tree_split),
+        .cu64_skip_en_in  (bup_cu64_skip_win),
+        .cu64_merge_idx_in(bup_cu64_best_idx),
+        .lambda_mode_q8_out(md_lambda_mode_q8)
     );
+
+    //-------------------------------------------------------------------------
+    // Phase 4C Two-Pass Bottom-Up Multi-Depth CU RDO & 64x64 Inter Skip FSM
+    //-------------------------------------------------------------------------
+    localparam [4:0]
+        BUP_IDLE        = 5'd0,
+        BUP_AQ_W1       = 5'd1,
+        BUP_AQ_W2       = 5'd2,
+        BUP_64_MVP_W1   = 5'd3,
+        BUP_64_MVP_W2   = 5'd4,
+        BUP_64_LAUNCH   = 5'd5,
+        BUP_64_WAIT     = 5'd6,
+        BUP_64_PICK     = 5'd7,
+        BUP_Q_START     = 5'd8,
+        BUP_S_START     = 5'd9,
+        BUP_K_START     = 5'd10,
+        BUP_Q_DECIDE    = 5'd11,
+        BUP_S_DECIDE    = 5'd12,
+        BUP_NODE_MVP_W1 = 5'd13,
+        BUP_NODE_MVP_W2 = 5'd14,
+        BUP_NODE_LAUNCH = 5'd15,
+        BUP_COMMIT      = 5'd16,
+        BUP_NODE_WAIT   = 5'd17,
+        BUP_NODE_RET    = 5'd18,
+        BUP_D0_DECIDE   = 5'd19,
+        BUP_64_CMP1     = 5'd20,
+        BUP_64_CMP2     = 5'd21,
+        BUP_64_DECIDE   = 5'd22,
+        BUP_NODE_CMP    = 5'd23,
+        BUP_K_NEXT      = 5'd24,
+        BUP_S_NEXT      = 5'd25;
+
+    reg        bup_in_bounds_64, bup_run_rdo_r, bup_run_64_r, bup_is_i_r;
+    reg [6:0]  bup_eff_w_r, bup_eff_h_r;
+    reg [1:0]  bup_q, bup_s, bup_k, bup_64_q, bup_eval_level;
+    reg [21:0] bup_cu64_sad_acc [0:4];
+    reg        bup_cu64_valid;
+    reg [31:0] bup_cu64_best_sad10, bup_cu64_best_cost;
+    reg [31:0] bup_d0_sum, bup_d1_sum, bup_d2_sum, bup_cur32_cost, bup_cur16_cost;
+    reg [31:0] bup_node_win_cost_r, bup_d2_split_cost_r, bup_d1_split_cost_r;
+    reg        bup_rmd_done_flag, bup_inter_done_flag, bup_node_skip_hit_r;
+    reg [31:0] bup_node_intra_r, bup_node_inter_r;
+
+    // Registered lambda & penalty tables latched once per CTU in BUP_AQ_W2 (180 MHz closure)
+    reg [9:0]  bup_lam_1b_r;
+    reg [11:0] bup_lam_4b_r;
+    reg [17:0] bup_split_pen_d2_r, bup_split_pen_d1_r, bup_node32_prune_r, bup_q_prune_cost_r;
+    reg [16:0] bup_split_pen_d0_r, bup_s_prune_cost_r;
+    reg [18:0] bup_cu64_skip_th_r;
+    reg [15:0] bup_node16_prune_r;
+
+    // Pipelined 64x64 Merge candidate selection registers
+    reg [4:0]  bup_64_cand_v;
+    reg [25:0] bup_64_cand_sad  [0:4];
+    reg [25:0] bup_64_cand_cost [0:4];
+    reg        bup_64_g0_v,   bup_64_g1_v;
+    reg [2:0]  bup_64_g0_idx, bup_64_g1_idx;
+    reg [25:0] bup_64_g0_sad, bup_64_g1_sad;
+    reg [25:0] bup_64_g0_cost,bup_64_g1_cost;
+
+    wire [5:0] bup_qx = {bup_q[0], 5'd0};
+    wire [5:0] bup_qy = {bup_q[1], 5'd0};
+    wire [5:0] bup_sx = bup_qx | {1'b0, bup_s[0], 4'd0};
+    wire [5:0] bup_sy = bup_qy | {1'b0, bup_s[1], 4'd0};
+    wire [5:0] bup_kx = bup_sx | {2'd0, bup_k[0], 3'd0};
+    wire [5:0] bup_ky = bup_sy | {2'd0, bup_k[1], 3'd0};
+
+    wire bup_q_all_oob  = ({1'b0, bup_qx} >= bup_eff_w_r) || ({1'b0, bup_qy} >= bup_eff_h_r);
+    wire bup_q_part_oob = (({1'b0, bup_qx} + 7'd32) > bup_eff_w_r) || (({1'b0, bup_qy} + 7'd32) > bup_eff_h_r);
+    wire bup_s_all_oob  = ({1'b0, bup_sx} >= bup_eff_w_r) || ({1'b0, bup_sy} >= bup_eff_h_r);
+    wire bup_s_part_oob = (({1'b0, bup_sx} + 7'd16) > bup_eff_w_r) || (({1'b0, bup_sy} + 7'd16) > bup_eff_h_r);
+    wire bup_k_all_oob  = ({1'b0, bup_kx} >= bup_eff_w_r) || ({1'b0, bup_ky} >= bup_eff_h_r);
+
+    wire [9:0]  bup_lam_1b          = md_lambda_motion_q8[17:8];
+    wire [31:0] bup_cur_prune_th    = (bup_eval_level == 2'd2) ? {14'd0, bup_node32_prune_r} : {16'd0, bup_node16_prune_r};
+
+    wire [19:0] bup_inter_best8_w   = (search_best_merge_valid && (search_best_merge_cost <= search_best_amvp_cost))
+                                    ? search_best_merge_cost : search_best_amvp_cost;
+    wire        bup_inter_skip_w    = ({10'd0, search_best_sad, 2'b00} <= bup_cur_prune_th);
+    wire [31:0] bup_node_win_cost_w = (bup_is_i_r || (bup_node_intra_r <= bup_node_inter_r))
+                                    ? bup_node_intra_r : bup_node_inter_r;
+
+    integer bm;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            bup_state            <= BUP_IDLE;
+            bup_split_tree       <= 21'd0;
+            bup_cu64_skip_win    <= 1'b0;
+            bup_cu64_best_idx    <= 3'd0;
+            bup_cu64_dir         <= 2'd0;
+            bup_cu64_mv0_x       <= 12'sd0; bup_cu64_mv0_y <= 12'sd0;
+            bup_cu64_mv1_x       <= 12'sd0; bup_cu64_mv1_y <= 12'sd0;
+            bup_cu64_valid       <= 1'b0;
+            bup_cu64_best_sad10  <= 32'hFFFFFFFF;
+            bup_cu64_best_cost   <= 32'hFFFFFFFF;
+            bup_node_x           <= 6'd0; bup_node_y <= 6'd0; bup_node_l2 <= 3'd5; bup_nbr_bw_r <= 4'd4;
+            bup_mvp_mode64       <= 1'b0; bup_mvp_valid_in <= 1'b0; bup_node_latch <= 1'b0;
+            bup_rmd_start        <= 1'b0; bup_inter_start <= 1'b0;
+            bup_inter_merge_only <= 1'b0; bup_inter_fast <= 1'b0;
+            bup_in_bounds_64     <= 1'b1; bup_run_rdo_r <= 1'b0; bup_run_64_r <= 1'b0; bup_is_i_r <= 1'b1;
+            bup_eff_w_r          <= 7'd64; bup_eff_h_r <= 7'd64;
+            bup_q                <= 2'd0; bup_s <= 2'd0; bup_k <= 2'd0; bup_64_q <= 2'd0; bup_eval_level <= 2'd0;
+            bup_d0_sum           <= 32'd0; bup_d1_sum <= 32'd0; bup_d2_sum <= 32'd0; bup_cur32_cost <= 32'd0; bup_cur16_cost <= 32'd0;
+            bup_node_win_cost_r  <= 32'hFFFFFFFF; bup_d2_split_cost_r <= 32'd0; bup_d1_split_cost_r <= 32'd0;
+            bup_rmd_done_flag    <= 1'b0; bup_inter_done_flag <= 1'b0; bup_node_skip_hit_r <= 1'b0;
+            bup_node_intra_r     <= 32'hFFFFFFFF; bup_node_inter_r <= 32'hFFFFFFFF;
+            bup_lam_1b_r         <= 10'd30; bup_lam_4b_r <= 12'd120;
+            bup_split_pen_d2_r   <= 18'd0; bup_split_pen_d1_r <= 18'd0; bup_split_pen_d0_r <= 17'd0;
+            bup_node32_prune_r   <= 18'd0; bup_node16_prune_r <= 16'd0; bup_cu64_skip_th_r <= 19'd0;
+            bup_q_prune_cost_r   <= 18'd0; bup_s_prune_cost_r <= 17'd0;
+            bup_64_cand_v        <= 5'd0;
+            bup_64_g0_v          <= 1'b0; bup_64_g1_v <= 1'b0;
+            bup_64_g0_idx        <= 3'd0; bup_64_g1_idx <= 3'd0;
+            bup_64_g0_sad        <= 26'd0; bup_64_g1_sad <= 26'd0;
+            bup_64_g0_cost       <= 26'd0; bup_64_g1_cost <= 26'd0;
+            for (bm = 0; bm < 5; bm = bm + 1) begin
+                bup_cu64_sad_acc[bm] <= 22'd0;
+                bup_64_cand_sad[bm]  <= 26'd0;
+                bup_64_cand_cost[bm] <= 26'd0;
+            end
+        end else if (ctu_frame_start) begin
+            bup_state            <= BUP_IDLE;
+            bup_split_tree       <= 21'd0;
+            bup_cu64_skip_win    <= 1'b0;
+            bup_cu64_valid       <= 1'b0;
+            bup_mvp_mode64       <= 1'b0; bup_mvp_valid_in <= 1'b0; bup_node_latch <= 1'b0;
+            bup_rmd_start        <= 1'b0; bup_inter_start <= 1'b0;
+            bup_inter_merge_only <= 1'b0; bup_inter_fast <= 1'b0;
+            bup_rmd_done_flag    <= 1'b0; bup_inter_done_flag <= 1'b0; bup_node_skip_hit_r <= 1'b0;
+        end else begin
+            bup_mvp_valid_in <= 1'b0;
+            bup_node_latch   <= 1'b0;
+            bup_rmd_start    <= 1'b0;
+            bup_inter_start  <= 1'b0;
+
+            case (bup_state)
+                BUP_IDLE: begin
+                    if (bup_start_pulse) begin
+                        bup_split_tree    <= 21'd0;
+                        bup_cu64_skip_win <= 1'b0;
+                        bup_cu64_valid    <= 1'b0;
+                        bup_in_bounds_64  <= ctu_in_bounds_64;
+                        bup_eff_w_r       <= ctu_eff_w_top;
+                        bup_eff_h_r       <= ctu_eff_h_top;
+                        bup_run_rdo_r     <= eff_bup_rdo_en;
+                        bup_run_64_r      <= eff_cu64_skip_en && (ctu_slice_type != SLICE_I) && ctu_in_bounds_64;
+                        bup_is_i_r        <= (ctu_slice_type == SLICE_I);
+                        bup_mvp_mode64    <= 1'b0;
+                        bup_d0_sum        <= 32'd0;
+                        bup_state         <= BUP_AQ_W1;
+                    end
+                end
+
+                BUP_AQ_W1: bup_state <= BUP_AQ_W2;
+
+                BUP_AQ_W2: begin : bup_aq_w2_blk
+                    reg [31:0] aq_p2, aq_p1;
+                    aq_p2 = bup_is_i_r
+                            ? (({22'd0, bup_lam_1b} << 6) + ({22'd0, bup_lam_1b} << 4))
+                            : (({22'd0, bup_lam_1b} << 4) + ({22'd0, bup_lam_1b} << 3));
+                    aq_p1 = bup_is_i_r
+                            ? ({22'd0, bup_lam_1b} << 7)
+                            : ({22'd0, bup_lam_1b} << 5);
+                    bup_lam_1b_r       <= bup_lam_1b;
+                    bup_lam_4b_r       <= {bup_lam_1b, 2'b00};
+                    bup_split_pen_d2_r <= aq_p2[17:0];
+                    bup_split_pen_d1_r <= aq_p1[17:0];
+                    bup_split_pen_d0_r <= {bup_lam_1b, 5'd0};
+                    bup_cu64_skip_th_r <= {1'b0, md_lambda_motion_q8} + {2'b00, md_lambda_motion_q8[17:1]};
+                    bup_node32_prune_r <= md_lambda_motion_q8;
+                    bup_node16_prune_r <= md_lambda_motion_q8[17:2];
+                    bup_q_prune_cost_r <= bup_is_i_r ? (aq_p1[17:0] + {1'b0, aq_p1[17:1]}) : aq_p1[17:0];
+                    bup_s_prune_cost_r <= bup_is_i_r ? (aq_p2[16:0] + {1'b0, aq_p2[16:1]}) : aq_p2[16:0];
+                    if (bup_run_64_r) begin
+                        bup_mvp_mode64   <= 1'b1;
+                        bup_mvp_valid_in <= 1'b1;
+                        bup_64_q         <= 2'd0;
+                        for (bm = 0; bm < 5; bm = bm + 1) bup_cu64_sad_acc[bm] <= 22'd0;
+                        bup_state        <= BUP_64_MVP_W1;
+                    end else begin
+                        bup_q      <= 2'd0;
+                        bup_d0_sum <= 32'd0;
+                        bup_state  <= BUP_Q_START;
+                    end
+                end
+
+                BUP_64_MVP_W1: bup_state <= BUP_64_MVP_W2;
+
+                BUP_64_MVP_W2: begin
+                    bup_node_x           <= 6'd0;
+                    bup_node_y           <= 6'd0;
+                    bup_node_l2          <= 3'd5;
+                    bup_nbr_bw_r         <= 4'd4;
+                    bup_inter_merge_only <= 1'b1;
+                    bup_inter_fast       <= eff_rt_fast_mode;
+                    bup_state            <= BUP_64_LAUNCH;
+                end
+
+                BUP_64_LAUNCH: begin
+                    if (merge_valid_s2_bus == 5'd0) begin
+                        bup_cu64_valid <= 1'b0;
+                        bup_mvp_mode64 <= 1'b0;
+                        if (bup_run_rdo_r) begin
+                            bup_q      <= 2'd0;
+                            bup_d0_sum <= 32'd0;
+                            bup_state  <= BUP_Q_START;
+                        end else begin
+                            bup_cu64_skip_win <= 1'b0;
+                            bup_split_tree    <= 21'd1;
+                            bup_state         <= BUP_COMMIT;
+                        end
+                    end else begin
+                        bup_inter_start <= 1'b1;
+                        bup_state       <= BUP_64_WAIT;
+                    end
+                end
+
+                BUP_64_WAIT: begin
+                    if (!bup_inter_start && search_done) begin : bup_64_acc_blk
+                        reg [1:0] nxt_64_q;
+                        for (bm = 0; bm < 5; bm = bm + 1) begin
+                            if (merge_valid_s2_bus[bm])
+                                bup_cu64_sad_acc[bm] <= bup_cu64_sad_acc[bm] + {2'd0, inter_mrg_cand_sad_flat[bm*20 +: 20]};
+                        end
+                        if (bup_64_q < 2'd3) begin
+                            nxt_64_q   = bup_64_q + 2'd1;
+                            bup_64_q   <= nxt_64_q;
+                            bup_node_x <= {nxt_64_q[0], 5'd0};
+                            bup_node_y <= {nxt_64_q[1], 5'd0};
+                            bup_state  <= BUP_64_LAUNCH;
+                        end else begin
+                            bup_state  <= BUP_64_PICK;
+                        end
+                    end
+                end
+
+                BUP_64_PICK: begin : bup_64_pick_s1_blk
+                    reg [2:0]  max_m;
+                    reg [12:0] c_bits13;
+                    reg [25:0] s10;
+                    max_m = eff_rt_fast_mode ? 3'd2 : 3'd5;
+                    for (bm = 0; bm < 5; bm = bm + 1) begin
+                        bup_64_cand_v[bm]   <= (bm < max_m) && merge_valid_s2_bus[bm];
+                        s10                  = {2'd0, bup_cu64_sad_acc[bm], 2'b00};
+                        bup_64_cand_sad[bm] <= s10;
+                        case (bm)
+                            0: c_bits13 = {2'd0, bup_lam_1b_r, 1'b0};
+                            1: c_bits13 = {2'd0, bup_lam_1b_r, 1'b0} + {3'd0, bup_lam_1b_r};
+                            2: c_bits13 = {1'b0, bup_lam_1b_r, 2'b00};
+                            default: c_bits13 = {1'b0, bup_lam_1b_r, 2'b00} + {3'd0, bup_lam_1b_r};
+                        endcase
+                        bup_64_cand_cost[bm] <= s10 + {13'd0, c_bits13};
+                    end
+                    bup_state <= BUP_64_CMP1;
+                end
+
+                BUP_64_CMP1: begin : bup_64_cmp1_blk
+                    reg pick0, pick2;
+                    pick0 = bup_64_cand_v[0] && (!bup_64_cand_v[1] || (bup_64_cand_cost[0] <= bup_64_cand_cost[1]));
+                    pick2 = bup_64_cand_v[2] && (!bup_64_cand_v[3] || (bup_64_cand_cost[2] <= bup_64_cand_cost[3]));
+                    bup_64_g0_v    <= bup_64_cand_v[0] || bup_64_cand_v[1];
+                    bup_64_g0_idx  <= pick0 ? 3'd0 : 3'd1;
+                    bup_64_g0_sad  <= pick0 ? bup_64_cand_sad[0]  : bup_64_cand_sad[1];
+                    bup_64_g0_cost <= pick0 ? bup_64_cand_cost[0] : bup_64_cand_cost[1];
+                    bup_64_g1_v    <= bup_64_cand_v[2] || bup_64_cand_v[3];
+                    bup_64_g1_idx  <= pick2 ? 3'd2 : 3'd3;
+                    bup_64_g1_sad  <= pick2 ? bup_64_cand_sad[2]  : bup_64_cand_sad[3];
+                    bup_64_g1_cost <= pick2 ? bup_64_cand_cost[2] : bup_64_cand_cost[3];
+                    bup_state      <= BUP_64_CMP2;
+                end
+
+                BUP_64_CMP2: begin : bup_64_cmp2_blk
+                    reg ab_ok, ac_ok, bc_ok, w_any, sel_g0, sel_g1;
+                    ab_ok  = bup_64_g0_v && (!bup_64_g1_v      || (bup_64_g0_cost <= bup_64_g1_cost));
+                    ac_ok  = bup_64_g0_v && (!bup_64_cand_v[4] || (bup_64_g0_cost <= bup_64_cand_cost[4]));
+                    bc_ok  = bup_64_g1_v && (!bup_64_cand_v[4] || (bup_64_g1_cost <= bup_64_cand_cost[4]));
+                    sel_g0 = ab_ok && ac_ok;
+                    sel_g1 = !sel_g0 && bc_ok;
+                    w_any  = bup_64_g0_v || bup_64_g1_v || bup_64_cand_v[4];
+                    bup_cu64_valid      <= w_any;
+                    bup_cu64_best_idx   <= !w_any ? 3'd0 : (sel_g0 ? bup_64_g0_idx : (sel_g1 ? bup_64_g1_idx : 3'd4));
+                    bup_cu64_best_sad10 <= !w_any ? 32'hFFFFFFFF : (sel_g0 ? {6'd0, bup_64_g0_sad}  : (sel_g1 ? {6'd0, bup_64_g1_sad}  : {6'd0, bup_64_cand_sad[4]}));
+                    bup_cu64_best_cost  <= !w_any ? 32'hFFFFFFFF : (sel_g0 ? {6'd0, bup_64_g0_cost} : (sel_g1 ? {6'd0, bup_64_g1_cost} : {6'd0, bup_64_cand_cost[4]}));
+                    bup_state           <= BUP_64_DECIDE;
+                end
+
+                BUP_64_DECIDE: begin
+                    bup_mvp_mode64 <= 1'b0;
+                    bup_cu64_dir   <= merge_dir_s2_flat     [bup_cu64_best_idx*2  +: 2];
+                    bup_cu64_mv0_x <= merge_mv_l0_x_s2_flat [bup_cu64_best_idx*12 +: 12];
+                    bup_cu64_mv0_y <= merge_mv_l0_y_s2_flat [bup_cu64_best_idx*12 +: 12];
+                    bup_cu64_mv1_x <= merge_mv_l1_x_s2_flat [bup_cu64_best_idx*12 +: 12];
+                    bup_cu64_mv1_y <= merge_mv_l1_y_s2_flat [bup_cu64_best_idx*12 +: 12];
+                    if (!bup_run_rdo_r) begin
+                        if (bup_cu64_valid && (bup_cu64_best_sad10 <= {13'd0, bup_cu64_skip_th_r})) begin
+                            bup_cu64_skip_win <= 1'b1;
+                            bup_split_tree    <= 21'd0;
+                        end else begin
+                            bup_cu64_skip_win <= 1'b0;
+                            bup_split_tree    <= 21'd1;
+                        end
+                        bup_state <= BUP_COMMIT;
+                    end else if (bup_cu64_valid && (bup_cu64_best_sad10 <= {14'd0, bup_cu64_skip_th_r[18:1]})) begin
+                        bup_cu64_skip_win <= 1'b1;
+                        bup_split_tree    <= 21'd0;
+                        bup_state         <= BUP_COMMIT;
+                    end else begin
+                        bup_q      <= 2'd0;
+                        bup_d0_sum <= 32'd0;
+                        bup_state  <= BUP_Q_START;
+                    end
+                end
+
+                BUP_Q_START: begin
+                    if (bup_q_all_oob) begin
+                        if (bup_q < 2'd3) bup_q <= bup_q + 2'd1;
+                        else              bup_state <= BUP_D0_DECIDE;
+                    end else if (bup_q_part_oob) begin
+                        bup_split_tree[1 + bup_q] <= 1'b1;
+                        bup_s      <= 2'd0;
+                        bup_d1_sum <= 32'd0;
+                        bup_state  <= BUP_S_START;
+                    end else begin
+                        bup_eval_level   <= 2'd2;
+                        bup_node_x       <= bup_qx;
+                        bup_node_y       <= bup_qy;
+                        bup_node_l2      <= 3'd5;
+                        bup_nbr_bw_r     <= 4'd4;
+                        bup_node_latch   <= 1'b1;
+                        bup_mvp_valid_in <= !bup_is_i_r;
+                        bup_state        <= bup_is_i_r ? BUP_NODE_MVP_W2 : BUP_NODE_MVP_W1;
+                    end
+                end
+
+                BUP_S_START: begin
+                    if (bup_s_all_oob) begin
+                        if (bup_s < 2'd3) begin
+                            bup_s <= bup_s + 2'd1;
+                        end else begin
+                            bup_d1_split_cost_r <= bup_d1_sum + {14'd0, bup_split_pen_d1_r};
+                            bup_state           <= BUP_Q_DECIDE;
+                        end
+                    end else if (bup_s_part_oob) begin
+                        bup_split_tree[5 + {bup_q, bup_s}] <= 1'b1;
+                        bup_k      <= 2'd0;
+                        bup_d2_sum <= 32'd0;
+                        bup_state  <= BUP_K_START;
+                    end else begin
+                        bup_eval_level   <= 2'd1;
+                        bup_node_x       <= bup_sx;
+                        bup_node_y       <= bup_sy;
+                        bup_node_l2      <= 3'd4;
+                        bup_nbr_bw_r     <= 4'd2;
+                        bup_node_latch   <= 1'b1;
+                        bup_mvp_valid_in <= !bup_is_i_r;
+                        bup_state        <= bup_is_i_r ? BUP_NODE_MVP_W2 : BUP_NODE_MVP_W1;
+                    end
+                end
+
+                BUP_K_START: begin
+                    if (bup_k_all_oob) begin
+                        if (bup_k < 2'd3) begin
+                            bup_k <= bup_k + 2'd1;
+                        end else begin
+                            bup_d2_split_cost_r <= bup_d2_sum + {14'd0, bup_split_pen_d2_r};
+                            bup_state           <= BUP_S_DECIDE;
+                        end
+                    end else begin
+                        bup_eval_level   <= 2'd0;
+                        bup_node_x       <= bup_kx;
+                        bup_node_y       <= bup_ky;
+                        bup_node_l2      <= 3'd3;
+                        bup_nbr_bw_r     <= 4'd1;
+                        bup_node_latch   <= 1'b1;
+                        bup_mvp_valid_in <= !bup_is_i_r;
+                        bup_state        <= bup_is_i_r ? BUP_NODE_MVP_W2 : BUP_NODE_MVP_W1;
+                    end
+                end
+
+                BUP_Q_DECIDE: begin : bup_d1_bellman_blk
+                    reg        d1_split_win;
+                    reg [31:0] q_win_cost;
+                    d1_split_win = bup_q_part_oob || (bup_d1_split_cost_r < bup_cur32_cost);
+                    q_win_cost   = bup_q_part_oob ? bup_d1_sum : (d1_split_win ? bup_d1_split_cost_r : bup_cur32_cost);
+                    bup_split_tree[1 + bup_q] <= d1_split_win;
+                    bup_d0_sum <= bup_d0_sum + q_win_cost;
+                    if (bup_q < 2'd3) begin
+                        bup_q     <= bup_q + 2'd1;
+                        bup_state <= BUP_Q_START;
+                    end else begin
+                        bup_state <= BUP_D0_DECIDE;
+                    end
+                end
+
+                BUP_NODE_MVP_W1: bup_state <= BUP_NODE_MVP_W2;
+                BUP_NODE_MVP_W2: bup_state <= BUP_NODE_LAUNCH;
+
+                BUP_NODE_LAUNCH: begin
+                    bup_rmd_start        <= 1'b1;
+                    bup_inter_start      <= !bup_is_i_r;
+                    bup_inter_merge_only <= 1'b0;
+                    bup_inter_fast       <= 1'b1;
+                    bup_rmd_done_flag    <= 1'b0;
+                    bup_inter_done_flag  <= bup_is_i_r;
+                    bup_node_skip_hit_r  <= 1'b0;
+                    bup_node_intra_r     <= 32'hFFFFFFFF;
+                    bup_node_inter_r     <= 32'hFFFFFFFF;
+                    bup_state            <= BUP_NODE_WAIT;
+                end
+
+                BUP_NODE_WAIT: begin : bup_node_wait_blk
+                    reg next_rmd_done, next_int_done;
+                    next_rmd_done = bup_rmd_done_flag;
+                    next_int_done = bup_inter_done_flag;
+                    if (!bup_rmd_start && rmd_done && !bup_rmd_done_flag) begin
+                        next_rmd_done     = 1'b1;
+                        bup_rmd_done_flag <= 1'b1;
+                        bup_node_intra_r  <= rmd_best_cost + {20'd0, bup_lam_4b_r};
+                    end
+                    if (!bup_inter_start && search_done && !bup_inter_done_flag) begin
+                        next_int_done       = 1'b1;
+                        bup_inter_done_flag <= 1'b1;
+                        bup_node_inter_r    <= {10'd0, bup_inter_best8_w, 2'b00};
+                        bup_node_skip_hit_r <= bup_inter_skip_w;
+                    end
+                    if (next_rmd_done && next_int_done)
+                        bup_state <= BUP_NODE_CMP;
+                end
+
+                BUP_NODE_CMP: begin
+                    bup_node_win_cost_r <= bup_node_win_cost_w;
+                    bup_state           <= BUP_NODE_RET;
+                end
+
+                BUP_NODE_RET: begin
+                    case (bup_eval_level)
+                        2'd0: begin
+                            bup_d2_sum <= bup_d2_sum + bup_node_win_cost_r;
+                            bup_state  <= BUP_K_NEXT;
+                        end
+                        2'd1: begin
+                            if ((bup_node_win_cost_r <= {15'd0, bup_s_prune_cost_r}) || (!bup_is_i_r && bup_node_skip_hit_r)) begin
+                                bup_split_tree[5 + {bup_q, bup_s}] <= 1'b0;
+                                bup_d1_sum <= bup_d1_sum + bup_node_win_cost_r;
+                                bup_state  <= BUP_S_NEXT;
+                            end else begin
+                                bup_cur16_cost <= bup_node_win_cost_r;
+                                bup_k          <= 2'd0;
+                                bup_d2_sum     <= 32'd0;
+                                bup_state      <= BUP_K_START;
+                            end
+                        end
+                        default: begin
+                            if ((bup_node_win_cost_r <= {14'd0, bup_q_prune_cost_r}) || (!bup_is_i_r && bup_node_skip_hit_r)) begin
+                                bup_split_tree[1 + bup_q] <= 1'b0;
+                                bup_d0_sum <= bup_d0_sum + bup_node_win_cost_r;
+                                if (bup_q < 2'd3) begin
+                                    bup_q     <= bup_q + 2'd1;
+                                    bup_state <= BUP_Q_START;
+                                end else begin
+                                    bup_state <= BUP_D0_DECIDE;
+                                end
+                            end else begin
+                                bup_cur32_cost <= bup_node_win_cost_r;
+                                bup_s          <= 2'd0;
+                                bup_d1_sum     <= 32'd0;
+                                bup_state      <= BUP_S_START;
+                            end
+                        end
+                    endcase
+                end
+
+                BUP_K_NEXT: begin : bup_k_next_blk
+                    reg [31:0] d2_cost_w;
+                    d2_cost_w = bup_d2_sum + {14'd0, bup_split_pen_d2_r};
+                    bup_d2_split_cost_r <= d2_cost_w;
+                    if ((bup_k < 2'd3) && (bup_s_part_oob || (d2_cost_w < bup_cur16_cost))) begin
+                        bup_k     <= bup_k + 2'd1;
+                        bup_state <= BUP_K_START;
+                    end else begin
+                        bup_state <= BUP_S_DECIDE;
+                    end
+                end
+
+                BUP_S_DECIDE: begin : bup_d2_bellman_blk
+                    reg        d2_split_win;
+                    reg [31:0] s_win_cost;
+                    d2_split_win = bup_s_part_oob || (bup_d2_split_cost_r < bup_cur16_cost);
+                    s_win_cost   = bup_s_part_oob ? bup_d2_sum : (d2_split_win ? bup_d2_split_cost_r : bup_cur16_cost);
+                    bup_split_tree[5 + {bup_q, bup_s}] <= d2_split_win;
+                    bup_d1_sum <= bup_d1_sum + s_win_cost;
+                    bup_state  <= BUP_S_NEXT;
+                end
+
+                BUP_S_NEXT: begin : bup_s_next_blk
+                    reg [31:0] d1_cost_w;
+                    d1_cost_w = bup_d1_sum + {14'd0, bup_split_pen_d1_r};
+                    bup_d1_split_cost_r <= d1_cost_w;
+                    if ((bup_s < 2'd3) && (bup_q_part_oob || (d1_cost_w < bup_cur32_cost))) begin
+                        bup_s     <= bup_s + 2'd1;
+                        bup_state <= BUP_S_START;
+                    end else begin
+                        bup_state <= BUP_Q_DECIDE;
+                    end
+                end
+
+                BUP_D0_DECIDE: begin : bup_d0_bellman_blk
+                    reg cu64_win;
+                    cu64_win = bup_run_64_r && bup_cu64_valid &&
+                               (bup_cu64_best_sad10 <= {13'd0, bup_cu64_skip_th_r}) &&
+                               (bup_cu64_best_cost  <= (bup_d0_sum + {15'd0, bup_split_pen_d0_r}));
+                    bup_cu64_skip_win <= cu64_win;
+                    bup_split_tree[0] <= ~cu64_win;
+                    bup_state         <= BUP_COMMIT;
+                end
+
+                BUP_COMMIT: begin
+                    bup_state <= BUP_IDLE;
+                end
+
+                default: bup_state <= BUP_IDLE;
+            endcase
+        end
+    end
 
     //-------------------------------------------------------------------------
     // Intra Rough Mode Decision (RMD)
@@ -1591,11 +2774,12 @@ module hevc_encoder_top #(
     wire [9:0]  rmd_orig_c_rd_addr;
 
     // Convert cu_size (pixel width: 8/16/32/64) to log2, capped at 5
-    // Latched on cu_valid since cu_size goes X after cu_valid deasserts
-    reg [2:0] rmd_pu_size_log2;
+    // Latched on cu_valid since cu_size goes X after cu_valid deasserts (declared above)
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rmd_pu_size_log2 <= 3'd5;
+        end else if (bup_node_latch) begin
+            rmd_pu_size_log2 <= bup_node_l2;
         end else if (cu_valid) begin
             case (cu_size)
                 7'd8:    rmd_pu_size_log2 <= 3'd3;
@@ -1650,7 +2834,10 @@ module hevc_encoder_top #(
 
     assign rc_ctu_luma_var_w = ctu_luma_var_bank[orig_rd_bank];
 
-    wire [11:0] rmd_ram_rd_addr = rmd_orig_rd_addr;
+    wire        rmd_ref_active_w;
+    wire        rmd_use_orig_ref_w;
+    wire [11:0] rmd_recon_rd_addr_w;
+    wire [11:0] rmd_ram_rd_addr = (rmd_ref_active_w && rmd_use_orig_ref_w) ? rmd_recon_rd_addr_w : rmd_orig_rd_addr;
     wire [9:0]  me_orig_rd_addr;
     reg  [`PIXEL_WIDTH-1:0]     rmd_orig_data;
     reg  [(`PIXEL_WIDTH*4)-1:0] me_orig_rd_data;
@@ -1792,7 +2979,7 @@ module hevc_encoder_top #(
             ctu_aq_valid_d1      <= 1'b0;
         end else begin
             fe_ctu_recon_done_d1 <= 1'b0;
-            ctu_aq_valid_d1      <= ctu_partitioner_accepted;
+            ctu_aq_valid_d1      <= ctu_begin_pulse;
 
             if (orig_ctu_load_done) begin
                 orig_wr_bank     <= ~orig_wr_bank;
@@ -1807,12 +2994,12 @@ module hevc_encoder_top #(
                 ctu_luma_var_bank[var_done_bank_d3] <= (var_mean_y2_d3 > var_mean_sq_d3) ? (var_mean_y2_d3 - var_mean_sq_d3) : 20'd0;
             end
 
-            if (ctu_partitioner_accepted) begin
+            if (ctu_begin_pulse) begin
                 fe_ctu_active       <= 1'b1;
                 fe_ctu_total_pix_m1 <= next_fe_total_pix_m1;
             end
 
-            if (recon_out_valid) begin
+            if (inloop_in_valid) begin
                 if (fe_recon_pix_cnt == fe_ctu_total_pix_m1) begin
                     fe_recon_pix_cnt     <= 13'd0;
                     fe_ctu_recon_done_d1 <= 1'b1;
@@ -1828,7 +3015,7 @@ module hevc_encoder_top #(
                 fe_ctu_active <= 1'b0;
             end
 
-            case ({ctu_partitioner_accepted, ctu_trm_pulse_w})
+            case ({ctu_begin_pulse, ctu_trm_pulse_w})
                 2'b10:   fe_ctus_before_trm <= fe_ctus_before_trm + 2'd1;
                 2'b01:   fe_ctus_before_trm <= fe_ctus_before_trm - 2'd1;
                 default: fe_ctus_before_trm <= fe_ctus_before_trm;
@@ -1880,12 +3067,14 @@ module hevc_encoder_top #(
     wire [5:0] orig_res_rd_x = reg_tu_x + active_pred_x[5:0];
     wire [5:0] orig_res_rd_y = reg_tu_y + active_pred_y[5:0];
 
-    // Per-plane read address mux so Stage-2 recon_out_valid (in-loop orig capture) never collides with Stage-1 Inter pred orig reads
-    wire       recon_rd_y = recon_out_valid && (recon_out_comp == 2'd0);
+    // Per-plane read address mux so Stage-2 recon_out_valid / RQT flush / speculative SSE never collides with Stage-1 reads
+    wire       recon_rd_y = (recon_out_valid && (recon_out_comp == 2'd0)) || rqt_flush_out_valid;
     wire       recon_rd_u = recon_out_valid && (recon_out_comp == 2'd1);
     wire       recon_rd_v = recon_out_valid && (recon_out_comp == 2'd2);
-    wire [5:0] orig_y_rd_x = recon_rd_y ? recon_out_x[5:0] : orig_res_rd_x;
-    wire [5:0] orig_y_rd_y = recon_rd_y ? recon_out_y[5:0] : orig_res_rd_y;
+    wire [5:0] orig_y_rd_x = rqt_flush_out_valid ? rqt_flush_out_x :
+                             (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_x[5:0] : orig_res_rd_x;
+    wire [5:0] orig_y_rd_y = rqt_flush_out_valid ? rqt_flush_out_y :
+                             (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_y[5:0] : orig_res_rd_y;
     wire [4:0] orig_u_rd_x = recon_rd_u ? recon_out_x[4:0] : orig_res_rd_x[4:0];
     wire [4:0] orig_u_rd_y = recon_rd_u ? recon_out_y[4:0] : orig_res_rd_y[4:0];
     wire [4:0] orig_v_rd_x = recon_rd_v ? recon_out_x[4:0] : orig_res_rd_x[4:0];
@@ -2031,7 +3220,7 @@ module hevc_encoder_top #(
             mc_data_ready <= 1'b0;
         else if (trigger_leaf_cu)
             mc_data_ready <= !md_eff_is_intra;
-        else if (recon_out_valid && recon_out_last && tq_tu_is_last_in_cu)
+        else if (rqt_cu_done_pulse)
             mc_data_ready <= 1'b0;
     end
     
@@ -2072,10 +3261,32 @@ module hevc_encoder_top #(
     reg [5:0] recon_ctu_x;
     reg [5:0] recon_ctu_y;
 
-    wire [11:0] abs_recon_x     = {6'd0, recon_ctu_x, 6'd0} + {6'd0, recon_out_x[5:0]};
-    wire [11:0] abs_recon_x_chr = {7'd0, recon_ctu_x, 5'd0} + {7'd0, recon_out_x[4:0]};
-    wire [11:0] abs_recon_y     = {6'd0, recon_ctu_y, 6'd0} + {6'd0, recon_out_y[5:0]};
-    wire [11:0] abs_recon_y_chr = {7'd0, recon_ctu_y, 5'd0} + {7'd0, recon_out_y[4:0]};
+    // Mask raw speculative Luma recon_out_valid from CTU border buffers, pixel counter & deblock;
+    // RQT_LUMA_FLUSH streams winning Luma samples once via rqt_flush_out_*.
+    assign inloop_in_valid = (recon_out_valid && !(rqt_speculative_luma && (recon_out_comp == 2'd0))) || rqt_flush_out_valid;
+    assign inloop_in_pixel = rqt_flush_out_valid ? rqt_flush_out_pixel : recon_out_pixel;
+    assign inloop_in_x     = rqt_flush_out_valid ? rqt_flush_out_x     : recon_out_x;
+    assign inloop_in_y     = rqt_flush_out_valid ? rqt_flush_out_y     : recon_out_y;
+    assign inloop_in_comp  = rqt_flush_out_valid ? 2'd0                : recon_out_comp;
+
+    reg  [5:0] rqt_cu_ctu_x_r;
+    reg  [5:0] rqt_cu_ctu_y_r;
+    wire [5:0] active_inloop_ctu_x = rqt_flush_out_valid ? rqt_cu_ctu_x_r : recon_ctu_x;
+    wire [5:0] active_inloop_ctu_y = rqt_flush_out_valid ? rqt_cu_ctu_y_r : recon_ctu_y;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rqt_cu_ctu_x_r <= 6'd0;
+            rqt_cu_ctu_y_r <= 6'd0;
+        end else if (trigger_leaf_cu) begin
+            rqt_cu_ctu_x_r <= ctu_x;
+            rqt_cu_ctu_y_r <= ctu_y;
+        end
+    end
+
+    wire [11:0] abs_recon_x     = {6'd0, active_inloop_ctu_x, 6'd0} + {6'd0, inloop_in_x[5:0]};
+    wire [11:0] abs_recon_x_chr = {7'd0, active_inloop_ctu_x, 5'd0} + {7'd0, inloop_in_x[4:0]};
+    wire [11:0] abs_recon_y     = {6'd0, active_inloop_ctu_y, 6'd0} + {6'd0, inloop_in_y[5:0]};
+    wire [11:0] abs_recon_y_chr = {7'd0, active_inloop_ctu_y, 5'd0} + {7'd0, inloop_in_y[4:0]};
 
     integer l_i;
     integer cc_x, cc_y;
@@ -2120,32 +3331,35 @@ module hevc_encoder_top #(
                     ctu_corner_v[cc_x][cc_y] <= `MID_GRAY_SAMPLE;
                 end
             end
-        end else if (recon_out_valid) begin
-            if (recon_out_comp == 2'd0) begin
-                if (recon_out_y[5:0] == 6'd63) line_buf_y[abs_recon_x] <= recon_out_pixel;
-                if (recon_out_x[5:0] == 6'd63) col_buf_y[recon_ctu_x[1:0]][recon_out_y[5:0]] <= recon_out_pixel;
-                if (recon_out_x[5:0] == 6'd63 && recon_out_y[5:0] == 6'd63)
-                    ctu_corner_y[recon_ctu_x][recon_ctu_y[0]] <= recon_out_pixel;
-            end else if (recon_out_comp == 2'd1) begin
-                if (recon_out_y[4:0] == 5'd31) line_buf_u[abs_recon_x_chr] <= recon_out_pixel;
-                if (recon_out_x[4:0] == 5'd31) col_buf_u[recon_ctu_x[1:0]][recon_out_y[4:0]] <= recon_out_pixel;
-                if (recon_out_x[4:0] == 5'd31 && recon_out_y[4:0] == 5'd31)
-                    ctu_corner_u[recon_ctu_x][recon_ctu_y[0]] <= recon_out_pixel;
-            end else if (recon_out_comp == 2'd2) begin
-                if (recon_out_y[4:0] == 5'd31) line_buf_v[abs_recon_x_chr] <= recon_out_pixel;
-                if (recon_out_x[4:0] == 5'd31) col_buf_v[recon_ctu_x[1:0]][recon_out_y[4:0]] <= recon_out_pixel;
-                if (recon_out_x[4:0] == 5'd31 && recon_out_y[4:0] == 5'd31)
-                    ctu_corner_v[recon_ctu_x][recon_ctu_y[0]] <= recon_out_pixel;
+        end else if (inloop_in_valid) begin
+            if (inloop_in_comp == 2'd0) begin
+                if (inloop_in_y[5:0] == 6'd63) line_buf_y[abs_recon_x] <= inloop_in_pixel;
+                if (inloop_in_x[5:0] == 6'd63) col_buf_y[active_inloop_ctu_x[1:0]][inloop_in_y[5:0]] <= inloop_in_pixel;
+                if (inloop_in_x[5:0] == 6'd63 && inloop_in_y[5:0] == 6'd63)
+                    ctu_corner_y[active_inloop_ctu_x][active_inloop_ctu_y[0]] <= inloop_in_pixel;
+            end else if (inloop_in_comp == 2'd1) begin
+                if (inloop_in_y[4:0] == 5'd31) line_buf_u[abs_recon_x_chr] <= inloop_in_pixel;
+                if (inloop_in_x[4:0] == 5'd31) col_buf_u[active_inloop_ctu_x[1:0]][inloop_in_y[4:0]] <= inloop_in_pixel;
+                if (inloop_in_x[4:0] == 5'd31 && inloop_in_y[4:0] == 5'd31)
+                    ctu_corner_u[active_inloop_ctu_x][active_inloop_ctu_y[0]] <= inloop_in_pixel;
+            end else if (inloop_in_comp == 2'd2) begin
+                if (inloop_in_y[4:0] == 5'd31) line_buf_v[abs_recon_x_chr] <= inloop_in_pixel;
+                if (inloop_in_x[4:0] == 5'd31) col_buf_v[active_inloop_ctu_x[1:0]][inloop_in_y[4:0]] <= inloop_in_pixel;
+                if (inloop_in_x[4:0] == 5'd31 && inloop_in_y[4:0] == 5'd31)
+                    ctu_corner_v[active_inloop_ctu_x][active_inloop_ctu_y[0]] <= inloop_in_pixel;
             end
         end
     end
 
-    // Pure synchronous write for CTU Reconstruction Block RAMs
+    // Pure synchronous write for CTU Reconstruction RAMs (with RQT parent restore mux on Y)
     always @(posedge clk) begin
+        if (rqt_restore_recon_we) begin
+            recon_y_ram[{rqt_restore_recon_y, rqt_restore_recon_x}] <= rqt_restore_recon_pix;
+        end else if (recon_out_valid && (recon_out_comp == 2'd0)) begin
+            recon_y_ram[{recon_out_y[5:0], recon_out_x[5:0]}] <= recon_out_pixel;
+        end
         if (recon_out_valid) begin
-            if (recon_out_comp == 2'd0) begin
-                recon_y_ram[{recon_out_y[5:0], recon_out_x[5:0]}] <= recon_out_pixel;
-            end else if (recon_out_comp == 2'd1) begin
+            if (recon_out_comp == 2'd1) begin
                 recon_u_ram[{recon_out_y[4:0], recon_out_x[4:0]}] <= recon_out_pixel;
             end else if (recon_out_comp == 2'd2) begin
                 recon_v_ram[{recon_out_y[4:0], recon_out_x[4:0]}] <= recon_out_pixel;
@@ -2254,14 +3468,12 @@ module hevc_encoder_top #(
     wire tu_stage1_free = !res_buf_busy && !res_buf_ready && !inter_p2s_active &&
                           !intra_ref_active && !intra_ref_s1_active && !intra_ref_active_q &&
                           !dct_start_pre && !dct_start;
-    wire tu_stage2_ok   = !tq_stage_busy || (!latched_cu_is_intra && (tu_comp != tq_tu_comp) && !quant_pipe_busy && !rdoq_busy && !ts_rdo_busy && !p2s_prep && !p2s_active);
-    wire tu_fifo_ok     = tq_stage_busy ? (tu_fifo_count < 3'd3) : (tu_fifo_count < 3'd4);
 
     assign tq_cu_idle      = !res_buf_busy && !res_buf_ready && !tq_stage_busy && !quant_pipe_busy && !rdoq_busy && !ts_rdo_busy &&
                              !inter_p2s_active && !intra_ref_active && !intra_ref_s1_active && !intra_ref_active_q && !p2s_prep && !p2s_active &&
                              !idct_p2s_prep && !idct_p2s_active && !idct_active && !idct_start && !idct_start_pre &&
                              !dct_start && !dct_start_pre;
-    assign tu_ready_signal = tu_stage1_free && tu_stage2_ok && tu_fifo_ok &&
+    assign tu_ready_signal = tu_stage1_free && tq_cu_idle &&
                              (latched_cu_is_intra || mc_data_ready);
     
     //-------------------------------------------------------------------------
@@ -2610,11 +3822,20 @@ module hevc_encoder_top #(
     // RMD Reference Sample Feeder
     // Runs independently from TU ref loading, triggered by eval_intra_start
     //-------------------------------------------------------------------------
+    wire [5:0] cu_left_intra_mode_w;
+    wire [5:0] cu_above_intra_mode_w;
+    wire [5:0] cu_left2_intra_mode_w;
+    wire [5:0] cu_above1_intra_mode_w;
+
     reg        rmd_ref_active;
     reg [7:0]  rmd_ref_idx;
-    wire [7:0] rmd_ref_max = (8'd1 << (rmd_pu_size_log2 + 2)); // 4N
-    wire [7:0] rmd_ref_half = (8'd1 << (rmd_pu_size_log2 + 1)); // 2N
-    wire [5:0] rmd_N = 6'd1 << rmd_pu_size_log2;
+    reg [2:0]  nxn_state;
+    reg [1:0]  nxn_k;
+    wire       rmd_nxn_sub_active = (nxn_state == 3'd2) || (nxn_state == 3'd3);
+    wire [2:0] rmd_eff_size_log2  = rmd_nxn_sub_active ? 3'd2 : rmd_pu_size_log2;
+    wire [7:0] rmd_ref_max        = (8'd1 << (rmd_eff_size_log2 + 2)); // 4N
+    wire [7:0] rmd_ref_half       = (8'd1 << (rmd_eff_size_log2 + 1)); // 2N
+    wire [5:0] rmd_N              = 6'd1 << rmd_eff_size_log2;
 
     reg [5:0]  rmd_N_r;
     reg [7:0]  rmd_ref_max_r;
@@ -2623,21 +3844,24 @@ module hevc_encoder_top #(
     reg        rmd_bottom_left_avail_r;
 
     // RMD ref feeding uses same coordinate logic as TU ref feeding
-    // but with pu_x/pu_y (CU position) instead of reg_tu_x/reg_tu_y
+    // but with pu_x/pu_y (CU or 4x4 sub-PU position) instead of reg_tu_x/reg_tu_y
     reg [11:0] rmd_recon_rd_addr;
     reg        rmd_recon_rd_valid;
+    reg        rmd_ref_src_is_recon;
+    reg        rmd_sub_start;
     reg [9:0]  rmd_recon_ram_q;
     reg        rmd_recon_rd_valid_q;
     reg        rmd_ref_active_q;
     reg [7:0]  rmd_ref_idx_q;
     reg        rmd_ref_last_q;
+    reg        rmd_use_orig_ref_q;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rmd_ref_active <= 0;
             rmd_ref_idx <= 0;
         end else begin
-            if (eval_intra_start) begin
+            if (eval_intra_start || rmd_sub_start || bup_rmd_start) begin
                 rmd_ref_active <= 1'b1;
                 rmd_ref_idx <= 8'd0;
             end else if (rmd_ref_active) begin
@@ -2650,31 +3874,52 @@ module hevc_encoder_top #(
         end
     end
 
-    // Latch pu_x/pu_y and ctu_x/ctu_y at cu_valid time (guaranteed valid from partitioner)
+    // Latch pu_x/pu_y, ctu_x/ctu_y and 4x4 neighbor modes at cu_valid time (guaranteed valid from partitioner)
     reg [5:0] rmd_latched_pu_x, rmd_latched_pu_y;
     reg [5:0] rmd_latched_ctu_x, rmd_latched_ctu_y;
+    reg [5:0] rmd_lat_left0, rmd_lat_above0, rmd_lat_left2, rmd_lat_above1;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rmd_latched_pu_x  <= 6'd0;
             rmd_latched_pu_y  <= 6'd0;
             rmd_latched_ctu_x <= 6'd0;
             rmd_latched_ctu_y <= 6'd0;
+            rmd_lat_left0     <= 6'd1;
+            rmd_lat_above0    <= 6'd1;
+            rmd_lat_left2     <= 6'd1;
+            rmd_lat_above1    <= 6'd1;
+        end else if (bup_node_latch) begin
+            rmd_latched_pu_x  <= bup_node_x;
+            rmd_latched_pu_y  <= bup_node_y;
+            rmd_latched_ctu_x <= ctu_x;
+            rmd_latched_ctu_y <= ctu_y;
+            rmd_lat_left0     <= cu_left_intra_mode_w;
+            rmd_lat_above0    <= cu_above_intra_mode_w;
+            rmd_lat_left2     <= cu_left2_intra_mode_w;
+            rmd_lat_above1    <= cu_above1_intra_mode_w;
         end else if (cu_valid) begin
             rmd_latched_pu_x  <= cu_x;
             rmd_latched_pu_y  <= cu_y;
             rmd_latched_ctu_x <= ctu_x;
             rmd_latched_ctu_y <= ctu_y;
+            rmd_lat_left0     <= cu_left_intra_mode_w;
+            rmd_lat_above0    <= cu_above_intra_mode_w;
+            rmd_lat_left2     <= cu_left2_intra_mode_w;
+            rmd_lat_above1    <= cu_above1_intra_mode_w;
         end
     end
+
+    wire [5:0] rmd_eff_pu_x = rmd_latched_pu_x + (rmd_nxn_sub_active ? {3'd0, nxn_k[0], 2'd0} : 6'd0);
+    wire [5:0] rmd_eff_pu_y = rmd_latched_pu_y + (rmd_nxn_sub_active ? {3'd0, nxn_k[1], 2'd0} : 6'd0);
 
     wire [7:0] rmd_top_idx_rel = (rmd_ref_idx >= 8'd1) ? (rmd_ref_idx - 8'd1) : 8'd0;
     wire [7:0] rmd_left_idx_rel = (rmd_ref_idx > rmd_ref_half_r) ? (rmd_ref_idx - rmd_ref_half_r - 8'd1) : 8'd0;
 
-    wire [11:0] rmd_avail_pic_x = ({6'd0, rmd_latched_ctu_x, 6'd0}) + {6'd0, rmd_latched_pu_x};
-    wire [11:0] rmd_avail_pic_y = ({6'd0, rmd_latched_ctu_y, 6'd0}) + {6'd0, rmd_latched_pu_y};
+    wire [11:0] rmd_avail_pic_x = ({6'd0, rmd_latched_ctu_x, 6'd0}) + {6'd0, rmd_eff_pu_x};
+    wire [11:0] rmd_avail_pic_y = ({6'd0, rmd_latched_ctu_y, 6'd0}) + {6'd0, rmd_eff_pu_y};
 
-    wire rmd_top_right_avail = check_top_right_avail(rmd_latched_pu_x, rmd_latched_pu_y, rmd_N, rmd_avail_pic_x, rmd_latched_ctu_y);
-    wire rmd_bottom_left_avail = check_bottom_left_avail(rmd_latched_pu_x, rmd_latched_pu_y, rmd_N, rmd_avail_pic_y, rmd_latched_ctu_x);
+    wire rmd_top_right_avail = check_top_right_avail(rmd_eff_pu_x, rmd_eff_pu_y, rmd_N, rmd_avail_pic_x, rmd_latched_ctu_y);
+    wire rmd_bottom_left_avail = check_bottom_left_avail(rmd_eff_pu_x, rmd_eff_pu_y, rmd_N, rmd_avail_pic_y, rmd_latched_ctu_x);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -2692,25 +3937,25 @@ module hevc_encoder_top #(
         end
     end
 
-    wire [6:0] rmd_top_col_unclamped = {1'b0, rmd_latched_pu_x} + {1'b0, rmd_top_idx_rel[5:0]};
+    wire [6:0] rmd_top_col_unclamped = {1'b0, rmd_eff_pu_x} + {1'b0, rmd_top_idx_rel[5:0]};
     wire rmd_top_col_use_unclamped = (rmd_top_idx_rel < {2'b0, rmd_N_r}) || rmd_top_right_avail_r;
-    wire [6:0] rmd_top_col_effective = rmd_top_col_use_unclamped ? rmd_top_col_unclamped : ({1'b0, rmd_latched_pu_x} + {1'b0, rmd_N_r} - 7'd1);
-    wire [5:0] rmd_top_col_clamped = (rmd_top_col_effective <= 7'd63) ? rmd_top_col_effective[5:0] : (rmd_latched_pu_x + rmd_N_r - 6'd1);
+    wire [6:0] rmd_top_col_effective = rmd_top_col_use_unclamped ? rmd_top_col_unclamped : ({1'b0, rmd_eff_pu_x} + {1'b0, rmd_N_r} - 7'd1);
+    wire [5:0] rmd_top_col_clamped = (rmd_top_col_effective <= 7'd63) ? rmd_top_col_effective[5:0] : (rmd_eff_pu_x + rmd_N_r - 6'd1);
 
-    wire [6:0] rmd_left_row_unclamped = {1'b0, rmd_latched_pu_y} + {1'b0, rmd_left_idx_rel[5:0]};
+    wire [6:0] rmd_left_row_unclamped = {1'b0, rmd_eff_pu_y} + {1'b0, rmd_left_idx_rel[5:0]};
     wire rmd_left_row_use_unclamped = (rmd_left_idx_rel < {2'b0, rmd_N_r}) || rmd_bottom_left_avail_r;
-    wire [6:0] rmd_left_row_effective = rmd_left_row_use_unclamped ? rmd_left_row_unclamped : ({1'b0, rmd_latched_pu_y} + {1'b0, rmd_N_r} - 7'd1);
-    wire [5:0] rmd_left_row_clamped = (rmd_left_row_effective <= 7'd63) ? rmd_left_row_effective[5:0] : (rmd_latched_pu_y + rmd_N_r - 6'd1);
+    wire [6:0] rmd_left_row_effective = rmd_left_row_use_unclamped ? rmd_left_row_unclamped : ({1'b0, rmd_eff_pu_y} + {1'b0, rmd_N_r} - 7'd1);
+    wire [5:0] rmd_left_row_clamped = (rmd_left_row_effective <= 7'd63) ? rmd_left_row_effective[5:0] : (rmd_eff_pu_y + rmd_N_r - 6'd1);
 
     wire [11:0] rmd_abs_top_x_raw = {6'd0, rmd_latched_ctu_x, 6'd0} + {5'd0, rmd_top_col_effective};
     wire [11:0] rmd_abs_ref_top_x = (rmd_abs_top_x_raw < FRAME_WIDTH) ? rmd_abs_top_x_raw : (FRAME_WIDTH - 12'd1);
-    wire [11:0] rmd_abs_ref_corner_x = {6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_latched_pu_x} - 12'd1;
+    wire [11:0] rmd_abs_ref_corner_x = {6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_eff_pu_x} - 12'd1;
     wire [11:0] rmd_abs_ctu_corner_x = {6'd0, rmd_latched_ctu_x, 6'd0} - 12'd1;
 
     // Chroma RMD coordinate derivation (4:2:0 format)
     wire [5:0] rmd_N_c = rmd_N_r >> 1;
-    wire [4:0] rmd_latched_pu_x_c = rmd_latched_pu_x[5:1];
-    wire [4:0] rmd_latched_pu_y_c = rmd_latched_pu_y[5:1];
+    wire [4:0] rmd_latched_pu_x_c = rmd_eff_pu_x[5:1];
+    wire [4:0] rmd_latched_pu_y_c = rmd_eff_pu_y[5:1];
 
     wire [5:0] rmd_top_idx_c_rel = (rmd_ref_idx >= 8'd1) ? (rmd_ref_idx[5:0] - 6'd1) : 6'd0;
     wire [5:0] rmd_left_idx_c_rel = (rmd_ref_idx > rmd_N_r) ? (rmd_ref_idx[5:0] - rmd_N_r - 6'd1) : 6'd0;
@@ -2730,36 +3975,36 @@ module hevc_encoder_top #(
     wire [11:0] rmd_abs_ref_corner_x_c = {7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c} - 12'd1;
     wire [11:0] rmd_abs_ctu_corner_x_c = {7'd0, rmd_latched_ctu_x, 5'd0} - 12'd1;
 
-    wire rmd_top_available    = (rmd_latched_pu_y > 0) || (rmd_latched_ctu_y > 0);
-    wire rmd_left_available   = (rmd_latched_pu_x > 0) || (rmd_latched_ctu_x > 0);
+    wire rmd_top_available    = (rmd_eff_pu_y > 0) || (rmd_latched_ctu_y > 0);
+    wire rmd_left_available   = (rmd_eff_pu_x > 0) || (rmd_latched_ctu_x > 0);
     wire rmd_corner_available = rmd_top_available && rmd_left_available;
     wire rmd_any_available    = rmd_top_available || rmd_left_available;
 
     wire [9:0] rmd_first_top_sample = 
-        (rmd_latched_pu_y > 0) ? recon_y_ram[{rmd_latched_pu_y - 6'd1, rmd_latched_pu_x}] :
-        (rmd_latched_ctu_y > 0) ? line_buf_y[{6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_latched_pu_x}] :
+        (rmd_eff_pu_y > 0) ? recon_y_ram[{rmd_eff_pu_y - 6'd1, rmd_eff_pu_x}] :
+        (rmd_latched_ctu_y > 0) ? line_buf_y[{6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_eff_pu_x}] :
         10'd512;
 
     wire [9:0] rmd_first_left_sample = 
-        (rmd_latched_pu_x > 0) ? recon_y_ram[{rmd_latched_pu_y, rmd_latched_pu_x - 6'd1}] :
-        (rmd_latched_ctu_x > 0) ? col_buf_y[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y] :
+        (rmd_eff_pu_x > 0) ? recon_y_ram[{rmd_eff_pu_y, rmd_eff_pu_x - 6'd1}] :
+        (rmd_latched_ctu_x > 0) ? col_buf_y[rmd_latched_ctu_x[1:0] - 2'd1][rmd_eff_pu_y] :
         10'd512;
 
     wire [9:0] rmd_first_top_sample_u = 
-        (rmd_latched_pu_y > 0) ? recon_u_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c}] :
+        (rmd_eff_pu_y > 0) ? recon_u_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c}] :
         (rmd_latched_ctu_y > 0) ? line_buf_u[{7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c}] :
         10'd512;
     wire [9:0] rmd_first_left_sample_u = 
-        (rmd_latched_pu_x > 0) ? recon_u_ram[{rmd_latched_pu_y_c, rmd_latched_pu_x_c - 5'd1}] :
+        (rmd_eff_pu_x > 0) ? recon_u_ram[{rmd_latched_pu_y_c, rmd_latched_pu_x_c - 5'd1}] :
         (rmd_latched_ctu_x > 0) ? col_buf_u[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y_c] :
         10'd512;
 
     wire [9:0] rmd_first_top_sample_v = 
-        (rmd_latched_pu_y > 0) ? recon_v_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c}] :
+        (rmd_eff_pu_y > 0) ? recon_v_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c}] :
         (rmd_latched_ctu_y > 0) ? line_buf_v[{7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c}] :
         10'd512;
     wire [9:0] rmd_first_left_sample_v = 
-        (rmd_latched_pu_x > 0) ? recon_v_ram[{rmd_latched_pu_y_c, rmd_latched_pu_x_c - 5'd1}] :
+        (rmd_eff_pu_x > 0) ? recon_v_ram[{rmd_latched_pu_y_c, rmd_latched_pu_x_c - 5'd1}] :
         (rmd_latched_ctu_x > 0) ? col_buf_v[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y_c] :
         10'd512;
 
@@ -2767,25 +4012,27 @@ module hevc_encoder_top #(
     reg [9:0] rmd_recon_val_u_wire;
     reg [9:0] rmd_recon_val_v_wire;
     always @(*) begin
-        rmd_recon_rd_addr = 12'd0;
-        rmd_recon_rd_valid = rmd_any_available;
-        rmd_recon_val_wire = 10'd512;
+        rmd_recon_rd_addr    = 12'd0;
+        rmd_recon_rd_valid   = rmd_any_available;
+        rmd_ref_src_is_recon = 1'b0;
+        rmd_recon_val_wire   = 10'd512;
         rmd_recon_val_u_wire = 10'd512;
         rmd_recon_val_v_wire = 10'd512;
         if (rmd_ref_active) begin
             if (rmd_ref_idx == 8'd0) begin
                 // Corner
                 if (rmd_corner_available) begin
-                    if (rmd_latched_pu_x > 0 && rmd_latched_pu_y > 0) begin
-                        rmd_recon_rd_addr = {rmd_latched_pu_y - 6'd1, rmd_latched_pu_x - 6'd1};
-                        rmd_recon_val_wire = recon_y_ram[rmd_recon_rd_addr];
+                    if (rmd_eff_pu_x > 0 && rmd_eff_pu_y > 0) begin
+                        rmd_recon_rd_addr    = {rmd_eff_pu_y - 6'd1, rmd_eff_pu_x - 6'd1};
+                        rmd_ref_src_is_recon = 1'b1;
+                        rmd_recon_val_wire   = recon_y_ram[rmd_recon_rd_addr];
                         rmd_recon_val_u_wire = recon_u_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c - 5'd1}];
                         rmd_recon_val_v_wire = recon_v_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c - 5'd1}];
-                    end else if (rmd_latched_pu_y > 0 && rmd_latched_ctu_x > 0) begin
-                        rmd_recon_val_wire = col_buf_y[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y - 6'd1];
+                    end else if (rmd_eff_pu_y > 0 && rmd_latched_ctu_x > 0) begin
+                        rmd_recon_val_wire = col_buf_y[rmd_latched_ctu_x[1:0] - 2'd1][rmd_eff_pu_y - 6'd1];
                         rmd_recon_val_u_wire = col_buf_u[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y_c - 5'd1];
                         rmd_recon_val_v_wire = col_buf_v[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y_c - 5'd1];
-                    end else if (rmd_latched_pu_x > 0 && rmd_latched_ctu_y > 0) begin
+                    end else if (rmd_eff_pu_x > 0 && rmd_latched_ctu_y > 0) begin
                         rmd_recon_val_wire = line_buf_y[rmd_abs_ref_corner_x];
                         rmd_recon_val_u_wire = line_buf_u[rmd_abs_ref_corner_x_c];
                         rmd_recon_val_v_wire = line_buf_v[rmd_abs_ref_corner_x_c];
@@ -2799,11 +4046,19 @@ module hevc_encoder_top #(
                         rmd_recon_val_v_wire = line_buf_v[rmd_abs_ctu_corner_x_c];
                     end
                 end else if (rmd_top_available) begin
-                    rmd_recon_val_wire = rmd_first_top_sample;
+                    if (rmd_eff_pu_y > 0) begin
+                        rmd_recon_rd_addr    = {rmd_eff_pu_y - 6'd1, rmd_eff_pu_x};
+                        rmd_ref_src_is_recon = 1'b1;
+                    end
+                    rmd_recon_val_wire   = rmd_first_top_sample;
                     rmd_recon_val_u_wire = rmd_first_top_sample_u;
                     rmd_recon_val_v_wire = rmd_first_top_sample_v;
                 end else if (rmd_left_available) begin
-                    rmd_recon_val_wire = rmd_first_left_sample;
+                    if (rmd_eff_pu_x > 0) begin
+                        rmd_recon_rd_addr    = {rmd_eff_pu_y, rmd_eff_pu_x - 6'd1};
+                        rmd_ref_src_is_recon = 1'b1;
+                    end
+                    rmd_recon_val_wire   = rmd_first_left_sample;
                     rmd_recon_val_u_wire = rmd_first_left_sample_u;
                     rmd_recon_val_v_wire = rmd_first_left_sample_v;
                 end else begin
@@ -2814,9 +4069,10 @@ module hevc_encoder_top #(
             end else if (rmd_ref_idx <= rmd_ref_half_r) begin
                 // Top row
                 if (rmd_top_available) begin
-                    if (rmd_latched_pu_y > 0) begin
-                        rmd_recon_rd_addr = {rmd_latched_pu_y - 6'd1, rmd_top_col_clamped};
-                        rmd_recon_val_wire = recon_y_ram[rmd_recon_rd_addr];
+                    if (rmd_eff_pu_y > 0) begin
+                        rmd_recon_rd_addr    = {rmd_eff_pu_y - 6'd1, rmd_top_col_clamped};
+                        rmd_ref_src_is_recon = 1'b1;
+                        rmd_recon_val_wire   = recon_y_ram[rmd_recon_rd_addr];
                         if (rmd_ref_idx <= rmd_N_r) begin
                             rmd_recon_val_u_wire = recon_u_ram[{rmd_latched_pu_y_c - 5'd1, rmd_top_col_c_clamped}];
                             rmd_recon_val_v_wire = recon_v_ram[{rmd_latched_pu_y_c - 5'd1, rmd_top_col_c_clamped}];
@@ -2829,6 +4085,10 @@ module hevc_encoder_top #(
                         end
                     end
                 end else if (rmd_left_available) begin
+                    if (rmd_eff_pu_x > 0) begin
+                        rmd_recon_rd_addr    = {rmd_eff_pu_y, rmd_eff_pu_x - 6'd1};
+                        rmd_ref_src_is_recon = 1'b1;
+                    end
                     rmd_recon_val_wire = rmd_first_left_sample;
                     if (rmd_ref_idx <= rmd_N_r) begin
                         rmd_recon_val_u_wire = rmd_first_left_sample_u;
@@ -2842,9 +4102,10 @@ module hevc_encoder_top #(
             end else begin
                 // Left column
                 if (rmd_left_available) begin
-                    if (rmd_latched_pu_x > 0) begin
-                        rmd_recon_rd_addr = {rmd_left_row_clamped, rmd_latched_pu_x - 6'd1};
-                        rmd_recon_val_wire = recon_y_ram[rmd_recon_rd_addr];
+                    if (rmd_eff_pu_x > 0) begin
+                        rmd_recon_rd_addr    = {rmd_left_row_clamped, rmd_eff_pu_x - 6'd1};
+                        rmd_ref_src_is_recon = 1'b1;
+                        rmd_recon_val_wire   = recon_y_ram[rmd_recon_rd_addr];
                         if (rmd_ref_idx <= (rmd_N_r << 1)) begin
                             rmd_recon_val_u_wire = recon_u_ram[{rmd_left_row_c_clamped, rmd_latched_pu_x_c - 5'd1}];
                             rmd_recon_val_v_wire = recon_v_ram[{rmd_left_row_c_clamped, rmd_latched_pu_x_c - 5'd1}];
@@ -2857,6 +4118,10 @@ module hevc_encoder_top #(
                         end
                     end
                 end else if (rmd_top_available) begin
+                    if (rmd_eff_pu_y > 0) begin
+                        rmd_recon_rd_addr    = {rmd_eff_pu_y - 6'd1, rmd_eff_pu_x};
+                        rmd_ref_src_is_recon = 1'b1;
+                    end
                     rmd_recon_val_wire = rmd_first_top_sample;
                     if (rmd_ref_idx <= (rmd_N_r << 1)) begin
                         rmd_recon_val_u_wire = rmd_first_top_sample_u;
@@ -2871,19 +4136,211 @@ module hevc_encoder_top #(
         end
     end
 
+    wire rmd_addr_in_cu   = (rmd_recon_rd_addr[11:9] == rmd_latched_pu_y[5:3]) &&
+                            (rmd_recon_rd_addr[5:3]  == rmd_latched_pu_x[5:3]);
+    wire rmd_use_orig_ref = rmd_ref_src_is_recon && (bup_active || (rmd_nxn_sub_active && rmd_addr_in_cu));
+
+    assign rmd_ref_active_w    = rmd_ref_active;
+    assign rmd_use_orig_ref_w  = rmd_use_orig_ref;
+    assign rmd_recon_rd_addr_w = rmd_recon_rd_addr;
+
+    // 4B.1 Intra 8x8 PART_NxN RMD sequencer + sequential MPM & HEVC Table 8-2 Chroma mapper
+    localparam [2:0]
+        NXN_IDLE       = 3'd0,
+        NXN_WAIT_2NX2N = 3'd1,
+        NXN_SUB_LAUNCH = 3'd2,
+        NXN_SUB_WAIT   = 3'd3,
+        NXN_DECIDE     = 3'd4;
+
+    reg        nxn_use_latched_chroma;
+    reg [31:0] nxn_2nx2n_cost;
+    reg [5:0]  nxn_2nx2n_mode;
+    reg [2:0]  nxn_2nx2n_chroma_pm;
+    reg [5:0]  nxn_2nx2n_chroma_dir;
+    reg [31:0] nxn_cost_sum;
+    reg [5:0]  nxn_mode [0:3];
+    reg        nxn_win_r;
+    reg [31:0] nxn_out_cost_r;
+    reg [5:0]  nxn_out_mode_r;
+    reg [2:0]  nxn_out_chroma_pm_r;
+    reg [5:0]  nxn_out_chroma_dir_r;
+    reg        nxn_done_pulse;
+
+    wire [5:0] nxn_sub_left  = (nxn_k == 2'd0) ? rmd_lat_left0  :
+                               (nxn_k == 2'd1) ? nxn_mode[0]    :
+                               (nxn_k == 2'd2) ? rmd_lat_left2  : nxn_mode[2];
+    wire [5:0] nxn_sub_above = (nxn_k == 2'd0) ? rmd_lat_above0 :
+                               (nxn_k == 2'd1) ? rmd_lat_above1 :
+                               (nxn_k == 2'd2) ? nxn_mode[0]    : nxn_mode[1];
+    wire [4:0] nxn_sub_ang_off = nxn_sub_left[4:0] - 5'd2;
+    reg  [5:0] nxn_sub_mpm0, nxn_sub_mpm1, nxn_sub_mpm2;
+    always @(*) begin
+        if (nxn_sub_left == nxn_sub_above) begin
+            if (nxn_sub_left > 6'd1) begin
+                nxn_sub_mpm0 = nxn_sub_left;
+                nxn_sub_mpm1 = 6'd2 + {1'b0, (nxn_sub_ang_off + 5'd31)};
+                nxn_sub_mpm2 = 6'd2 + {1'b0, (nxn_sub_ang_off + 5'd1)};
+            end else begin
+                nxn_sub_mpm0 = 6'd0;
+                nxn_sub_mpm1 = 6'd1;
+                nxn_sub_mpm2 = 6'd26;
+            end
+        end else begin
+            nxn_sub_mpm0 = nxn_sub_left;
+            nxn_sub_mpm1 = nxn_sub_above;
+            if (nxn_sub_left != 6'd0 && nxn_sub_above != 6'd0)
+                nxn_sub_mpm2 = 6'd0;
+            else if (nxn_sub_left != 6'd1 && nxn_sub_above != 6'd1)
+                nxn_sub_mpm2 = 6'd1;
+            else
+                nxn_sub_mpm2 = 6'd26;
+        end
+    end
+
+    wire [5:0] nxn_m0 = nxn_mode[0];
+    reg  [2:0] nxn_chroma_pm_w;
+    reg  [5:0] nxn_chroma_dir_w;
+    always @(*) begin
+        if (nxn_2nx2n_chroma_dir == nxn_m0) begin
+            nxn_chroma_pm_w  = 3'd4;
+            nxn_chroma_dir_w = nxn_m0;
+        end else if (nxn_2nx2n_chroma_dir == 6'd0) begin
+            nxn_chroma_pm_w  = 3'd0;
+            nxn_chroma_dir_w = 6'd0;
+        end else if (nxn_2nx2n_chroma_dir == 6'd26) begin
+            nxn_chroma_pm_w  = 3'd1;
+            nxn_chroma_dir_w = 6'd26;
+        end else if (nxn_2nx2n_chroma_dir == 6'd10) begin
+            nxn_chroma_pm_w  = 3'd2;
+            nxn_chroma_dir_w = 6'd10;
+        end else if (nxn_2nx2n_chroma_dir == 6'd1) begin
+            nxn_chroma_pm_w  = 3'd3;
+            nxn_chroma_dir_w = 6'd1;
+        end else if ((nxn_2nx2n_chroma_dir == 6'd34) &&
+                     ((nxn_m0 == 6'd0) || (nxn_m0 == 6'd26) || (nxn_m0 == 6'd10) || (nxn_m0 == 6'd1))) begin
+            nxn_chroma_pm_w  = (nxn_m0 == 6'd0)  ? 3'd0 :
+                               (nxn_m0 == 6'd26) ? 3'd1 :
+                               (nxn_m0 == 6'd10) ? 3'd2 : 3'd3;
+            nxn_chroma_dir_w = 6'd34;
+        end else begin
+            nxn_chroma_pm_w  = 3'd4;
+            nxn_chroma_dir_w = nxn_m0;
+        end
+    end
+
+    wire [32:0] nxn_sum_next_w = {1'b0, nxn_cost_sum} + {1'b0, rmd_best_cost};
+    wire [32:0] nxn_total_w    = {1'b0, nxn_cost_sum} + {22'd0, md_lambda_motion_q8[17:7]};
+    wire [31:0] nxn_total_sat  = nxn_total_w[32] ? 32'hFFFF0000 :
+                                 (nxn_total_w[31:0] >= 32'hFFFF0000) ? 32'hFFFF0000 : nxn_total_w[31:0];
+    wire        nxn_win_w      = (nxn_total_sat < nxn_2nx2n_cost);
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            nxn_state              <= NXN_IDLE;
+            nxn_k                  <= 2'd0;
+            nxn_use_latched_chroma <= 1'b0;
+            nxn_2nx2n_cost         <= 32'hFFFFFFFF;
+            nxn_2nx2n_mode         <= 6'd0;
+            nxn_2nx2n_chroma_pm    <= 3'd4;
+            nxn_2nx2n_chroma_dir   <= 6'd0;
+            nxn_cost_sum           <= 32'd0;
+            nxn_mode[0]            <= 6'd0;
+            nxn_mode[1]            <= 6'd0;
+            nxn_mode[2]            <= 6'd0;
+            nxn_mode[3]            <= 6'd0;
+            nxn_win_r              <= 1'b0;
+            nxn_out_cost_r         <= 32'd0;
+            nxn_out_mode_r         <= 6'd0;
+            nxn_out_chroma_pm_r    <= 3'd4;
+            nxn_out_chroma_dir_r   <= 6'd0;
+            nxn_done_pulse         <= 1'b0;
+            rmd_sub_start          <= 1'b0;
+        end else if (ctu_frame_start) begin
+            nxn_state              <= NXN_IDLE;
+            nxn_k                  <= 2'd0;
+            nxn_use_latched_chroma <= 1'b0;
+            nxn_win_r              <= 1'b0;
+            nxn_done_pulse         <= 1'b0;
+            rmd_sub_start          <= 1'b0;
+        end else begin
+            nxn_done_pulse <= 1'b0;
+            rmd_sub_start  <= 1'b0;
+            case (nxn_state)
+                NXN_IDLE: begin
+                    if (!bup_active && eval_intra_start) begin
+                        if (eff_intra_nxn_en && (rmd_pu_size_log2 == 3'd3)) begin
+                            nxn_use_latched_chroma <= 1'b1;
+                            nxn_win_r              <= 1'b0;
+                            nxn_state              <= NXN_WAIT_2NX2N;
+                        end else begin
+                            nxn_use_latched_chroma <= 1'b0;
+                            nxn_win_r              <= 1'b0;
+                        end
+                    end
+                end
+                NXN_WAIT_2NX2N: begin
+                    if (rmd_done) begin
+                        nxn_2nx2n_cost       <= rmd_best_cost;
+                        nxn_2nx2n_mode       <= rmd_best_mode;
+                        nxn_2nx2n_chroma_pm  <= rmd_best_chroma_pred_mode;
+                        nxn_2nx2n_chroma_dir <= rmd_best_chroma_dir;
+                        nxn_k                <= 2'd0;
+                        nxn_cost_sum         <= 32'd0;
+                        nxn_state            <= NXN_SUB_LAUNCH;
+                    end
+                end
+                NXN_SUB_LAUNCH: begin
+                    rmd_sub_start <= 1'b1;
+                    nxn_state     <= NXN_SUB_WAIT;
+                end
+                NXN_SUB_WAIT: begin
+                    if (rmd_done) begin
+                        nxn_mode[nxn_k] <= rmd_best_mode;
+                        nxn_cost_sum    <= nxn_sum_next_w[32] ? 32'hFFFF0000 : nxn_sum_next_w[31:0];
+                        if (nxn_k < 2'd3) begin
+                            nxn_k     <= nxn_k + 2'd1;
+                            nxn_state <= NXN_SUB_LAUNCH;
+                        end else begin
+                            nxn_state <= NXN_DECIDE;
+                        end
+                    end
+                end
+                NXN_DECIDE: begin
+                    nxn_win_r            <= nxn_win_w;
+                    nxn_out_cost_r       <= nxn_win_w ? nxn_total_sat : nxn_2nx2n_cost;
+                    nxn_out_mode_r       <= nxn_win_w ? nxn_mode[0]   : nxn_2nx2n_mode;
+                    nxn_out_chroma_pm_r  <= nxn_win_w ? nxn_chroma_pm_w  : nxn_2nx2n_chroma_pm;
+                    nxn_out_chroma_dir_r <= nxn_win_w ? nxn_chroma_dir_w : nxn_2nx2n_chroma_dir;
+                    nxn_done_pulse       <= 1'b1;
+                    nxn_state            <= NXN_IDLE;
+                end
+                default: nxn_state <= NXN_IDLE;
+            endcase
+        end
+    end
+
+    assign md_intra_cost_valid      = (!bup_active && (nxn_state == NXN_IDLE)) ? (nxn_done_pulse || (rmd_done && !nxn_use_latched_chroma)) : 1'b0;
+    assign md_intra_rd_cost         = nxn_use_latched_chroma ? nxn_out_cost_r : rmd_best_cost;
+    assign md_intra_best_mode       = nxn_use_latched_chroma ? nxn_out_mode_r : rmd_best_mode;
+    assign rmd_eff_is_nxn           = nxn_use_latched_chroma && nxn_win_r;
+    assign rmd_eff_intra_modes_nxn  = {nxn_mode[3], nxn_mode[2], nxn_mode[1], nxn_mode[0]};
+    assign rmd_eff_chroma_pred_mode = nxn_use_latched_chroma ? nxn_out_chroma_pm_r  : rmd_best_chroma_pred_mode;
+    assign rmd_eff_chroma_dir       = nxn_use_latched_chroma ? nxn_out_chroma_dir_r : rmd_best_chroma_dir;
+
     // Pipeline for RMD ref samples (1-cycle SRAM latency)
     reg [9:0] rmd_recon_u_ram_q, rmd_recon_v_ram_q;
     always @(posedge clk) begin
         rmd_recon_ram_q       <= rmd_recon_val_wire;
         rmd_recon_u_ram_q     <= rmd_recon_val_u_wire;
         rmd_recon_v_ram_q     <= rmd_recon_val_v_wire;
-        rmd_recon_rd_valid_q <= rmd_recon_rd_valid;
-        rmd_ref_active_q     <= rmd_ref_active;
-        rmd_ref_idx_q        <= rmd_ref_idx;
-        rmd_ref_last_q       <= (rmd_ref_idx == rmd_ref_max_r);
+        rmd_recon_rd_valid_q  <= rmd_recon_rd_valid;
+        rmd_ref_active_q      <= rmd_ref_active;
+        rmd_ref_idx_q         <= rmd_ref_idx;
+        rmd_ref_last_q        <= (rmd_ref_idx == rmd_ref_max_r);
+        rmd_use_orig_ref_q    <= rmd_use_orig_ref;
     end
 
-    wire [9:0] rmd_ref_sample   = rmd_recon_rd_valid_q ? rmd_recon_ram_q   : 10'd512;
+    wire [9:0] rmd_ref_sample   = rmd_recon_rd_valid_q ? (rmd_use_orig_ref_q ? rmd_orig_data : rmd_recon_ram_q) : 10'd512;
     wire [9:0] rmd_ref_sample_u = rmd_recon_rd_valid_q ? rmd_recon_u_ram_q : 10'd512;
     wire [9:0] rmd_ref_sample_v = rmd_recon_rd_valid_q ? rmd_recon_v_ram_q : 10'd512;
 
@@ -2891,10 +4348,10 @@ module hevc_encoder_top #(
     intra_rmd u_intra_rmd (
         .clk                   (clk),
         .rst_n                 (rst_n),
-        .start                 (eval_intra_start),
-        .pu_x                  (rmd_latched_pu_x),
-        .pu_y                  (rmd_latched_pu_y),
-        .pu_size_log2          (rmd_pu_size_log2),
+        .start                 (eval_intra_start || rmd_sub_start || bup_rmd_start),
+        .pu_x                  (rmd_eff_pu_x),
+        .pu_y                  (rmd_eff_pu_y),
+        .pu_size_log2          (rmd_eff_size_log2),
         .orig_rd_addr          (rmd_orig_rd_addr),
         .rmd_active            (),
         .orig_rd_data          (rmd_orig_data),
@@ -2907,11 +4364,12 @@ module hevc_encoder_top #(
         .ref_last              (rmd_ref_last_q),
         .ref_sample_u          (rmd_ref_sample_u),
         .ref_sample_v          (rmd_ref_sample_v),
-        .mpm_cand0             (cu_mpm_cand0),
-        .mpm_cand1             (cu_mpm_cand1),
-        .mpm_cand2             (cu_mpm_cand2),
+        .mpm_cand0             (rmd_nxn_sub_active ? nxn_sub_mpm0 : cu_mpm_cand0),
+        .mpm_cand1             (rmd_nxn_sub_active ? nxn_sub_mpm1 : cu_mpm_cand1),
+        .mpm_cand2             (rmd_nxn_sub_active ? nxn_sub_mpm2 : cu_mpm_cand2),
         .lambda_motion_q8      (md_lambda_motion_q8),
-        .cfg_full_35_en        (!eff_rt_fast_mode),
+        .cfg_full_35_en        (!eff_rt_fast_mode && !bup_active),
+        .skip_chroma           (rmd_nxn_sub_active || bup_active),
         .rmd_done              (rmd_done),
         .best_mode             (rmd_best_mode),
         .best_cost             (rmd_best_cost),
@@ -2962,11 +4420,11 @@ module hevc_encoder_top #(
         .ref_slot_in      (ref_l0[2:0]),   // DPB slot for ref frame L0[0]
         .ref_slot_l1      (ref_l1[2:0]),   // DPB slot for ref frame L1[0]
         .inter_pred_idc   (ctu_slice_type == 2'd0 ? 2'd2 : 2'd0), // B-slice: Bi-prediction
-        .search_start     (eval_inter_start),
+        .search_start     (bup_inter_start || ((spu_state == SPU_IDLE) && !bup_active && eval_inter_start) || (spu_state == SPU_PU_LAUNCH)),
         .search_ready     (),
         .cu_orig_flat     (160'd0),
-        .cu_x             (({6'd0, rmd_latched_ctu_x} << 6) + {6'd0, rmd_latched_pu_x}),
-        .cu_y             (({6'd0, rmd_latched_ctu_y} << 6) + {6'd0, rmd_latched_pu_y}),
+        .cu_x             (bup_active ? (({6'd0, ctu_x} << 6) + {6'd0, bup_node_x}) : (spu_active ? (({6'd0, spu_ctu_x_r} << 6) + {6'd0, spu_cu_x_r + {spu_bx_off, 3'b000}}) : (({6'd0, rmd_latched_ctu_x} << 6) + {6'd0, rmd_latched_pu_x}))),
+        .cu_y             (bup_active ? (({6'd0, ctu_y} << 6) + {6'd0, bup_node_y}) : (spu_active ? (({6'd0, spu_ctu_y_r} << 6) + {6'd0, spu_cu_y_r + {spu_by_off, 3'b000}}) : (({6'd0, rmd_latched_ctu_y} << 6) + {6'd0, rmd_latched_pu_y}))),
         .mvp_x            (mvp_x),
         .mvp_y            (mvp_y),
         .search_done      (search_done),
@@ -2979,11 +4437,11 @@ module hevc_encoder_top #(
         .best_mvp_flag_l0 (search_best_mvp_flag_l0),
         .best_mvp_flag_l1 (search_best_mvp_flag_l1),
 
-        .cu_size_log2     (rmd_pu_size_log2),
+        .cu_size_log2     (bup_active ? bup_node_l2 : (spu_active ? spu_cu_l2_r : rmd_pu_size_log2)),
         .mvp_x_qp         (mvp_x_qp),
         .mvp_y_qp         (mvp_y_qp),
         .lambda_motion_q8 ({3'd0, md_lambda_motion_q8[17:3]}),
-        .rt_fast_mode     (eff_rt_fast_mode),
+        .rt_fast_mode     (eff_rt_fast_mode || (bup_active && bup_inter_fast)),
         .orig_me_rd_addr  (me_orig_rd_addr),
         .orig_me_rd_data  (me_orig_rd_data),
         .slice_is_b       (ctu_slice_type == SLICE_B),
@@ -3005,6 +4463,15 @@ module hevc_encoder_top #(
         .best_merge_valid      (search_best_merge_valid),
         .best_merge_idx        (search_best_merge_idx),
         .best_merge_sad        (search_best_merge_sad),
+        .pu_rect_en            (!bup_active && spu_active),
+        .pu_grid_w             (spu_grid_w),
+        .pu_grid_h             (spu_grid_h),
+        .pu_stride_8           (spu_cu_l2_r == 3'd5),
+        .best_amvp_cost        (search_best_amvp_cost),
+        .best_merge_cost       (search_best_merge_cost),
+        .merge_only_en         (bup_active && bup_inter_merge_only),
+        .tz_only_en            (bup_active && !bup_inter_merge_only),
+        .mrg_cand_sad_flat     (inter_mrg_cand_sad_flat),
         
         .mc_start         (1'b0), // Pillar 1 TDP u_mc_window_fetch handles TU prediction; keep u_mc_unit idle at top level
         .mc_ready         (),
@@ -3086,14 +4553,27 @@ module hevc_encoder_top #(
     wire [2:0] ref_slot_1 = ref_l1[2:0];
 
     // Single-window 1-pass (uni / identical bi-pred) vs 2-pass (distinct L0+L1 bi-pred) MC control
-    wire mc_bi_same_pass = (latched_cu_inter_dir == 2'd2) && (ref_slot_0[0] == ref_slot_1[0]) &&
-                           (latched_cu_mv_x == latched_cu_mv_l1_x) && (latched_cu_mv_y == latched_cu_mv_l1_y);
-    wire mc_needs_two_pass = (latched_cu_inter_dir == 2'd2) && !mc_bi_same_pass;
+    // Extended for Phase 4B.2 Sub-PU straddling TUs (sequential PU0 -> PU1 rectangular windows)
+    reg mc_pu_sel;
+    reg mc_sub_rect_en;
+    reg mc_has_sub1_pending;
+    reg [5:0] mc_sub_off_x, mc_sub_off_y, mc_sub_win_w, mc_sub_win_h;
+    reg [5:0] mc_sub1_off_x, mc_sub1_off_y, mc_sub1_win_w, mc_sub1_win_h;
+
+    wire [1:0]         mc_cur_dir     = mc_pu_sel ? latched_cu_pu1_inter_dir : latched_cu_inter_dir;
+    wire signed [11:0] mc_cur_mv_x    = mc_pu_sel ? latched_cu_pu1_mv_x      : latched_cu_mv_x;
+    wire signed [11:0] mc_cur_mv_y    = mc_pu_sel ? latched_cu_pu1_mv_y      : latched_cu_mv_y;
+    wire signed [11:0] mc_cur_mv_l1_x = mc_pu_sel ? latched_cu_pu1_mv_l1_x   : latched_cu_mv_l1_x;
+    wire signed [11:0] mc_cur_mv_l1_y = mc_pu_sel ? latched_cu_pu1_mv_l1_y   : latched_cu_mv_l1_y;
+
+    wire mc_bi_same_pass = (mc_cur_dir == 2'd2) && (ref_slot_0[0] == ref_slot_1[0]) &&
+                           (mc_cur_mv_x == mc_cur_mv_l1_x) && (mc_cur_mv_y == mc_cur_mv_l1_y);
+    wire mc_needs_two_pass = (mc_cur_dir == 2'd2) && !mc_bi_same_pass;
     reg  mc_pass;
-    wire mc_use_l1 = (latched_cu_inter_dir == 2'd1) || (mc_needs_two_pass && mc_pass);
+    wire mc_use_l1 = (mc_cur_dir == 2'd1) || (mc_needs_two_pass && mc_pass);
     wire mc_active_slot = mc_use_l1 ? ref_slot_1[0] : ref_slot_0[0];
-    wire signed [11:0] mc_active_mv_x = mc_use_l1 ? latched_cu_mv_l1_x : latched_cu_mv_x;
-    wire signed [11:0] mc_active_mv_y = mc_use_l1 ? latched_cu_mv_l1_y : latched_cu_mv_y;
+    wire signed [11:0] mc_active_mv_x = mc_use_l1 ? mc_cur_mv_l1_x : mc_cur_mv_x;
+    wire signed [11:0] mc_active_mv_y = mc_use_l1 ? mc_cur_mv_l1_y : mc_cur_mv_y;
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg signed [15:0] mc_bi_l0_ram [0:1023];
     reg signed [15:0] mc_bi_l0_q;
 
@@ -3203,10 +4683,10 @@ module hevc_encoder_top #(
     wire [2:0] chroma_frac_y = mc_active_mv_y[2:0];
 
     // TU origin coordinates in picture (general FRAME_WIDTH x FRAME_HEIGHT)
-    wire [11:0] tu_abs_origin_x  = {latched_cu_ctu_x, 6'd0} + {6'd0, reg_tu_x};
-    wire [11:0] tu_abs_origin_y  = {latched_cu_ctu_y, 6'd0} + {6'd0, reg_tu_y};
-    wire [11:0] tu_abs_origin_cx = {1'b0, latched_cu_ctu_x, 5'd0} + {7'd0, reg_tu_x[4:0]};
-    wire [11:0] tu_abs_origin_cy = {1'b0, latched_cu_ctu_y, 5'd0} + {7'd0, reg_tu_y[4:0]};
+    wire [11:0] tu_abs_origin_x  = {latched_cu_ctu_x, 6'd0} + {6'd0, reg_tu_x}      + {6'd0, mc_sub_off_x};
+    wire [11:0] tu_abs_origin_y  = {latched_cu_ctu_y, 6'd0} + {6'd0, reg_tu_y}      + {6'd0, mc_sub_off_y};
+    wire [11:0] tu_abs_origin_cx = {1'b0, latched_cu_ctu_x, 5'd0} + {7'd0, reg_tu_x[4:0]} + {6'd0, mc_sub_off_x};
+    wire [11:0] tu_abs_origin_cy = {1'b0, latched_cu_ctu_y, 5'd0} + {7'd0, reg_tu_y[4:0]} + {6'd0, mc_sub_off_y};
 
     wire signed [12:0] luma_base_x   = $signed({1'b0, tu_abs_origin_x})  + mv_x_int;
     wire signed [12:0] luma_base_y   = $signed({1'b0, tu_abs_origin_y})  + mv_y_int;
@@ -3253,6 +4733,9 @@ module hevc_encoder_top #(
         .start       (mc_fetch_start),
         .comp        (reg_tu_comp),
         .tu_size_log2(reg_tu_size_log2),
+        .rect_en     (mc_sub_rect_en),
+        .win_w       (mc_sub_win_w),
+        .win_h       (mc_sub_win_h),
         .base_x      (mc_base_x_r),
         .base_y      (mc_base_y_r),
         .frac_x      (mc_frac_x_r),
@@ -3328,19 +4811,46 @@ module hevc_encoder_top #(
 
     assign inter_pred_valid = subpel_valid_l0 && !(mc_needs_two_pass && !mc_pass);
     assign inter_pred_pixel = pred_inter_val;
-    assign inter_out_x      = {4'd0, win_x_s2};
-    assign inter_out_y      = {4'd0, win_y_s2};
-    assign inter_out_last   = win_last_s2;
+    assign inter_out_x      = {4'd0, win_x_s2 + mc_sub_off_x};
+    assign inter_out_y      = {4'd0, win_y_s2 + mc_sub_off_y};
+    assign inter_out_last   = win_last_s2 && !mc_has_sub1_pending;
+
+    // Combinatorial sub-PU partition split check on incoming tu_x/tu_y/tu_comp/tu_size_log2
+    wire [6:0] mc_tu_n_w     = (7'd1 << tu_size_log2);
+    wire [5:0] mc_tu_rel_x_w = (tu_comp == 2'd0) ? (tu_x - latched_cu_x) : (tu_x - {1'b0, latched_cu_x[5:1]});
+    wire [5:0] mc_tu_rel_y_w = (tu_comp == 2'd0) ? (tu_y - latched_cu_y) : (tu_y - {1'b0, latched_cu_y[5:1]});
+    wire       mc_is_h_split = (latched_cu_part_mode == 3'd1) || (latched_cu_part_mode == 3'd4) || (latched_cu_part_mode == 3'd5);
+    wire [5:0] mc_split_luma = (latched_cu_part_mode == 3'd4 || latched_cu_part_mode == 3'd6) ? 6'd8 :
+                               (latched_cu_part_mode == 3'd5 || latched_cu_part_mode == 3'd7) ? 6'd24 : latched_cu_size[6:1];
+    wire [6:0] mc_split_comp = {1'b0, (tu_comp == 2'd0) ? mc_split_luma : {1'b0, mc_split_luma[5:1]}};
+    wire [6:0] mc_tu_rel_p_w = {1'b0, mc_is_h_split ? mc_tu_rel_y_w : mc_tu_rel_x_w};
+    wire [6:0] mc_tu_end_p_w = mc_tu_rel_p_w + mc_tu_n_w;
+    wire       mc_in_pu0_w   = (latched_cu_part_mode == 3'd0) || (mc_tu_end_p_w <= mc_split_comp);
+    wire       mc_in_pu1_w   = (latched_cu_part_mode != 3'd0) && (mc_tu_rel_p_w >= mc_split_comp);
+    wire [5:0] mc_sub0_span  = mc_split_comp[5:0] - (mc_is_h_split ? mc_tu_rel_y_w : mc_tu_rel_x_w);
+    wire [5:0] mc_sub1_span  = mc_tu_end_p_w[5:0] - mc_split_comp[5:0];
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            mc_pass          <= 1'b0;
-            mc_fetch_prep    <= 1'b0;
-            mc_fetch_start   <= 1'b0;
-            mc_base_x_r      <= 13'sd0;
-            mc_base_y_r      <= 13'sd0;
-            mc_frac_x_r      <= 3'd0;
-            mc_frac_y_r      <= 3'd0;
-            inter_p2s_active <= 1'b0;
+            mc_pass             <= 1'b0;
+            mc_fetch_prep       <= 1'b0;
+            mc_fetch_start      <= 1'b0;
+            mc_base_x_r         <= 13'sd0;
+            mc_base_y_r         <= 13'sd0;
+            mc_frac_x_r         <= 3'd0;
+            mc_frac_y_r         <= 3'd0;
+            inter_p2s_active    <= 1'b0;
+            mc_pu_sel           <= 1'b0;
+            mc_sub_rect_en      <= 1'b0;
+            mc_has_sub1_pending <= 1'b0;
+            mc_sub_off_x        <= 6'd0;
+            mc_sub_off_y        <= 6'd0;
+            mc_sub_win_w        <= 6'd0;
+            mc_sub_win_h        <= 6'd0;
+            mc_sub1_off_x       <= 6'd0;
+            mc_sub1_off_y       <= 6'd0;
+            mc_sub1_win_w       <= 6'd0;
+            mc_sub1_win_h       <= 6'd0;
         end else begin
             mc_fetch_prep  <= 1'b0;
             mc_fetch_start <= mc_fetch_prep;
@@ -3354,11 +4864,49 @@ module hevc_encoder_top #(
                 mc_pass          <= 1'b0;
                 mc_fetch_prep    <= 1'b1;
                 inter_p2s_active <= 1'b1;
+                if (mc_in_pu0_w) begin
+                    mc_pu_sel           <= 1'b0;
+                    mc_sub_rect_en      <= 1'b0;
+                    mc_has_sub1_pending <= 1'b0;
+                    mc_sub_off_x        <= 6'd0;
+                    mc_sub_off_y        <= 6'd0;
+                    mc_sub_win_w        <= 6'd0;
+                    mc_sub_win_h        <= 6'd0;
+                end else if (mc_in_pu1_w) begin
+                    mc_pu_sel           <= 1'b1;
+                    mc_sub_rect_en      <= 1'b0;
+                    mc_has_sub1_pending <= 1'b0;
+                    mc_sub_off_x        <= 6'd0;
+                    mc_sub_off_y        <= 6'd0;
+                    mc_sub_win_w        <= 6'd0;
+                    mc_sub_win_h        <= 6'd0;
+                end else begin
+                    mc_pu_sel           <= 1'b0;
+                    mc_sub_rect_en      <= 1'b1;
+                    mc_has_sub1_pending <= 1'b1;
+                    mc_sub_off_x        <= 6'd0;
+                    mc_sub_off_y        <= 6'd0;
+                    mc_sub_win_w        <= mc_is_h_split ? mc_tu_n_w[5:0] : mc_sub0_span;
+                    mc_sub_win_h        <= mc_is_h_split ? mc_sub0_span   : mc_tu_n_w[5:0];
+                    mc_sub1_off_x       <= mc_is_h_split ? 6'd0           : mc_sub0_span;
+                    mc_sub1_off_y       <= mc_is_h_split ? mc_sub0_span   : 6'd0;
+                    mc_sub1_win_w       <= mc_is_h_split ? mc_tu_n_w[5:0] : mc_sub1_span;
+                    mc_sub1_win_h       <= mc_is_h_split ? mc_sub1_span   : mc_tu_n_w[5:0];
+                end
             end else if (subpel_valid_l0 && win_last_s2 && mc_needs_two_pass && !mc_pass) begin
                 mc_pass        <= 1'b1;
                 mc_fetch_prep  <= 1'b1;
+            end else if (subpel_valid_l0 && win_last_s2 && !(mc_needs_two_pass && !mc_pass) && mc_has_sub1_pending) begin
+                mc_pu_sel           <= 1'b1;
+                mc_pass             <= 1'b0;
+                mc_sub_off_x        <= mc_sub1_off_x;
+                mc_sub_off_y        <= mc_sub1_off_y;
+                mc_sub_win_w        <= mc_sub1_win_w;
+                mc_sub_win_h        <= mc_sub1_win_h;
+                mc_has_sub1_pending <= 1'b0;
+                mc_fetch_prep       <= 1'b1;
             end else if (!mc_fetch_prep && !mc_fetch_start && !mc_fetch_busy && !win_valid && !win_valid_s1 && !subpel_valid_l0 &&
-                         !(mc_needs_two_pass && !mc_pass)) begin
+                         !(mc_needs_two_pass && !mc_pass) && !mc_has_sub1_pending) begin
                 inter_p2s_active <= 1'b0;
             end
         end
@@ -3369,7 +4917,10 @@ module hevc_encoder_top #(
     // intra_out_x, etc moved to top
     wire        intra_out_ready;
 
-    wire [5:0] active_tu_intra_mode = (reg_tu_comp == 2'd0) ? latched_cu_intra_mode : latched_cu_chroma_dir;
+    wire [1:0] active_tu_nxn_k = {reg_tu_y[2], reg_tu_x[2]};
+    wire [5:0] active_tu_intra_mode = (reg_tu_comp != 2'd0) ? latched_cu_chroma_dir :
+                                      latched_cu_is_nxn   ? latched_cu_intra_modes_nxn[active_tu_nxn_k*6 +: 6] :
+                                                            latched_cu_intra_mode;
 
     intra_pred_top u_intra_pred (
         .clk              (clk),
@@ -3454,10 +5005,14 @@ module hevc_encoder_top #(
                             ((tq_tu_comp == 2'd0 && dct_out_tu_size_log2 <= 3'd3) ||
                              (tq_tu_comp != 2'd0 && dct_out_tu_size_log2 == 3'd2));
 
-    wire [5:0] mdcs_pred_mode_intra = (tq_tu_comp == 2'd0) ? latched_cu_intra_mode : latched_cu_chroma_dir;
+    wire [1:0] mdcs_nxn_k = {tq_tu_y[2], tq_tu_x[2]};
+    wire [5:0] mdcs_pred_mode_intra = (tq_tu_comp != 2'd0) ? latched_cu_chroma_dir :
+                                      latched_cu_is_nxn   ? latched_cu_intra_modes_nxn[mdcs_nxn_k*6 +: 6] :
+                                                            latched_cu_intra_mode;
 
     wire [1:0] scan_mode = (tu_mdcs_eligible && mdcs_pred_mode_intra >= 6'd6  && mdcs_pred_mode_intra <= 6'd14) ? 2'd2 :
                            (tu_mdcs_eligible && mdcs_pred_mode_intra >= 6'd22 && mdcs_pred_mode_intra <= 6'd30) ? 2'd1 : 2'd0;
+    assign tq_scan_mode_w = scan_mode;
 
     wire [5:0] p2s_max_cg_w = (dct_out_tu_size_log2 == 3'd2) ? 6'd0  :
                               (dct_out_tu_size_log2 == 3'd3) ? 6'd3  :
@@ -3522,7 +5077,7 @@ module hevc_encoder_top #(
     fwd_quant u_fwd_quant_0 (
         .clk              (clk),
         .rst_n            (rst_n),
-        .qp               (ctu_eff_qp_r),
+        .qp               (rqt_cu_eff_qp),
         .tu_comp          (tq_tu_comp),
         .cb_qp_offset     (eff_total_cb_off_r),
         .cr_qp_offset     (eff_total_cr_off_r),
@@ -3547,7 +5102,7 @@ module hevc_encoder_top #(
     fwd_quant u_fwd_quant_1 (
         .clk              (clk),
         .rst_n            (rst_n),
-        .qp               (ctu_eff_qp_r),
+        .qp               (rqt_cu_eff_qp),
         .tu_comp          (tq_tu_comp),
         .cb_qp_offset     (eff_total_cb_off_r),
         .cr_qp_offset     (eff_total_cr_off_r),
@@ -3579,7 +5134,7 @@ module hevc_encoder_top #(
         .slice_type       (ctu_slice_type),
         .tu_comp          (tq_tu_comp),
         .tu_size_log2     (dct_out_tu_size_log2),
-        .qp               (ctu_eff_qp_r),
+        .qp               (rqt_cu_eff_qp),
         .cb_qp_offset     (eff_total_cb_off_r),
         .cr_qp_offset     (eff_total_cr_off_r),
         .is_intra         (latched_cu_is_intra),
@@ -3606,6 +5161,7 @@ module hevc_encoder_top #(
         .out_level_1      (rdoq_out_level_1),
         .out_tu_force_zero(rdoq_out_tu_force_zero),
         .out_tu_rd_cost   (rdoq_out_tu_rd_cost),
+        .out_tu_est_bits_q2(rdoq_out_tu_est_bits_q2),
         .busy             (rdoq_busy)
     );
 
@@ -3625,6 +5181,8 @@ module hevc_encoder_top #(
     reg               ts_pass0_nz;
     reg               ts_pass0_force_zero;
     reg        [31:0] ts_pass0_cost;
+    reg        [15:0] ts_pass0_bits_q2;
+    reg        [15:0] ts_pass1_bits_q2;
     reg               ts_win_force_zero;
     reg        [2:0]  ts_commit_ptr;
 
@@ -3645,6 +5203,7 @@ module hevc_encoder_top #(
     assign commit_out_level_0       = (ts_rdo_state == TS_IDLE) ? rdoq_out_level_0       : (ts_win_is_ts ? ts_pass1_lvl[{ts_commit_ptr, 1'b0}] : ts_pass0_lvl[{ts_commit_ptr, 1'b0}]);
     assign commit_out_level_1       = (ts_rdo_state == TS_IDLE) ? rdoq_out_level_1       : (ts_win_is_ts ? ts_pass1_lvl[{ts_commit_ptr, 1'b1}] : ts_pass0_lvl[{ts_commit_ptr, 1'b1}]);
     assign commit_out_tu_force_zero = (ts_rdo_state == TS_IDLE) ? rdoq_out_tu_force_zero : ((ts_commit_ptr == 3'd7) && ts_win_force_zero);
+    assign commit_tu_est_bits_q2    = (ts_rdo_state == TS_IDLE) ? rdoq_out_tu_est_bits_q2 : (ts_win_is_ts ? (ts_pass1_bits_q2 + 16'd4) : (ts_pass0_bits_q2 + 16'd4));
 
     integer ts_i;
     always @(posedge clk or negedge rst_n) begin
@@ -3657,6 +5216,8 @@ module hevc_encoder_top #(
             ts_pass0_nz         <= 1'b0;
             ts_pass0_force_zero <= 1'b0;
             ts_pass0_cost       <= 32'h8000_0000;
+            ts_pass0_bits_q2    <= 16'd0;
+            ts_pass1_bits_q2    <= 16'd0;
             ts_win_force_zero   <= 1'b0;
             ts_commit_ptr       <= 3'd0;
             for (ts_i = 0; ts_i < 16; ts_i = ts_i + 1) begin
@@ -3669,6 +5230,8 @@ module hevc_encoder_top #(
             ts_win_is_ts       <= 1'b0;
             ts_pass0_has_nz    <= 1'b0;
             ts_pass1_has_nz    <= 1'b0;
+            ts_pass0_bits_q2   <= 16'd0;
+            ts_pass1_bits_q2   <= 16'd0;
             ts_commit_ptr      <= 3'd0;
         end else begin
             ts_pass1_dct_start <= 1'b0;
@@ -3693,6 +5256,7 @@ module hevc_encoder_top #(
                             ts_pass0_force_zero <= rdoq_out_tu_force_zero;
                             ts_pass0_nz         <= (ts_pass0_has_nz || ts_cur_nz) && !rdoq_out_tu_force_zero;
                             ts_pass0_cost       <= rdoq_out_tu_rd_cost;
+                            ts_pass0_bits_q2    <= rdoq_out_tu_est_bits_q2;
                             ts_pass1_has_nz     <= 1'b0;
                             ts_pass1_dct_start  <= 1'b1;
                             ts_rdo_state        <= TS_PASS1_TS;
@@ -3707,6 +5271,7 @@ module hevc_encoder_top #(
                         if (rdoq_out_last) begin
                             ts_win_is_ts      <= ts_choose_p1;
                             ts_win_force_zero <= ts_choose_p1 ? rdoq_out_tu_force_zero : ts_pass0_force_zero;
+                            ts_pass1_bits_q2  <= rdoq_out_tu_est_bits_q2;
                             ts_commit_ptr     <= 3'd0;
                             ts_rdo_state      <= TS_COMMIT;
                         end
@@ -4147,10 +5712,10 @@ module hevc_encoder_top #(
     end
     // synthesis translate_on
 
-    reg recon_out_valid_d;
+    reg inloop_in_valid_d;
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) recon_out_valid_d <= 1'b0;
-        else recon_out_valid_d <= recon_out_valid;
+        if (!rst_n) inloop_in_valid_d <= 1'b0;
+        else inloop_in_valid_d <= inloop_in_valid;
     end
 
     // Compute CU size_log2 from cu_size for map_update
@@ -4170,12 +5735,12 @@ module hevc_encoder_top #(
         .ctu_addr         (ctu_addr),
         .frame_width_px   (frame_width_px),
         .frame_height_px  (frame_height_px),
-        .in_valid         (recon_out_valid),
-        .in_pixel         (recon_out_pixel),
-        .in_x             (recon_out_x),
-        .in_y             (recon_out_y),
-        .in_comp          (recon_out_comp),
-        .orig_in_valid    (recon_out_valid_d),
+        .in_valid         (inloop_in_valid),
+        .in_pixel         (inloop_in_pixel),
+        .in_x             (inloop_in_x),
+        .in_y             (inloop_in_y),
+        .in_comp          (inloop_in_comp),
+        .orig_in_valid    (inloop_in_valid_d),
         .orig_in_y        (orig_y_data_q),
         .orig_in_u        (orig_u_data_q),
         .orig_in_v        (orig_v_data_q),
@@ -4198,6 +5763,11 @@ module hevc_encoder_top #(
         .map_update_ref_l0   (map_update_ref_l0_r),
         .map_update_ref_l1   (map_update_ref_l1_r),
         .map_update_bi_pred  (map_update_bi_pred_r),
+        .map_update_rect_en   (map_update_rect_en_r),
+        .map_update_w_4x4     (map_update_w_4x4_r),
+        .map_update_h_4x4     (map_update_h_4x4_r),
+        .map_update_no_tu_ver (map_update_no_tu_ver_r),
+        .map_update_no_tu_hor (map_update_no_tu_hor_r),
         .beta_offset_div2    (eff_db_ctrl_en ? eff_db_beta_offset_div2 : 4'sd0),
         .tc_offset_div2      (eff_db_ctrl_en ? eff_db_tc_offset_div2   : 4'sd0),
         .pps_cb_qp_offset    (eff_pps_cb_off_r),
@@ -4333,42 +5903,103 @@ module hevc_encoder_top #(
     // Entropy & Output
     //-------------------------------------------------------------------------
     //-------------------------------------------------------------------------
-    // CABAC Sequencer & Coefficient Buffer (4x4)
+    // Phase 4A: Zero-Extra-BRAM 2-Bank Packed Coefficient Buffer + RQT Engine
     //-------------------------------------------------------------------------
+    // Within each 2048-entry CU bank b (bit[11] = b):
+    //   - Luma  (bit[10] = 0): {b, 1'b0, calc_rqt_y_offset(slot, cu_l2) | scan_idx[9:0]}
+    //   - Cb    (bits[10:8] = 3'b100): {b, 3'b100, calc_rqt_c_offset(slot, cu_l2) | scan_idx[7:0]}
+    //   - Cr    (bits[10:8] = 3'b101): {b, 3'b101, calc_rqt_c_offset(slot, cu_l2) | scan_idx[7:0]}
+    function automatic [9:0] calc_rqt_y_offset;
+        input [3:0] slot;
+        input [2:0] cu_l2;
+        begin
+            case (cu_l2)
+                3'd5:    calc_rqt_y_offset = {slot, 6'd0};               // 32x32: d0=0, d1 stride 256, d2 stride 64
+                3'd4:    calc_rqt_y_offset = {2'd0, slot, 4'd0};         // 16x16: d0=0, d1 stride 64, d2 stride 16
+                default: calc_rqt_y_offset = {4'd0, slot[3:2], 4'd0};    // 8x8:   d0=0, d1 stride 16
+            endcase
+        end
+    endfunction
+
+    function automatic [7:0] calc_rqt_c_offset;
+        input [3:0] slot;
+        input [2:0] cu_l2;
+        begin
+            case (cu_l2)
+                3'd5:    calc_rqt_c_offset = {slot, 4'd0};               // 16x16 C: d0=0, d1 stride 64, d2 stride 16
+                3'd4:    calc_rqt_c_offset = {2'd0, slot[3:2], 4'd0};    // 8x8 C:   d0=0, d1 stride 16 (d2 shares d1)
+                default: calc_rqt_c_offset = 8'd0;                       // 4x4 C:   always at 0
+            endcase
+        end
+    endfunction
+
+    // Main10 I-slice pixel-domain SSE lambda: round(16 * 0.57 * 2^((qp - 12)/3))
+    function automatic [16:0] get_lambda_sse_10b;
+        input [5:0] q;
+        reg [16:0] lut [0:51];
+        begin
+            lut[ 0]=17'd1;     lut[ 1]=17'd1;     lut[ 2]=17'd1;     lut[ 3]=17'd1;
+            lut[ 4]=17'd1;     lut[ 5]=17'd2;     lut[ 6]=17'd2;     lut[ 7]=17'd3;
+            lut[ 8]=17'd4;     lut[ 9]=17'd5;     lut[10]=17'd6;     lut[11]=17'd7;
+            lut[12]=17'd9;     lut[13]=17'd11;    lut[14]=17'd14;    lut[15]=17'd18;
+            lut[16]=17'd23;    lut[17]=17'd29;    lut[18]=17'd36;    lut[19]=17'd46;
+            lut[20]=17'd58;    lut[21]=17'd73;    lut[22]=17'd92;    lut[23]=17'd116;
+            lut[24]=17'd146;   lut[25]=17'd184;   lut[26]=17'd232;   lut[27]=17'd292;
+            lut[28]=17'd368;   lut[29]=17'd463;   lut[30]=17'd584;   lut[31]=17'd735;
+            lut[32]=17'd927;   lut[33]=17'd1167;  lut[34]=17'd1471;  lut[35]=17'd1853;
+            lut[36]=17'd2335;  lut[37]=17'd2942;  lut[38]=17'd3706;  lut[39]=17'd4669;
+            lut[40]=17'd5883;  lut[41]=17'd7412;  lut[42]=17'd9339;  lut[43]=17'd11766;
+            lut[44]=17'd14825; lut[45]=17'd18678; lut[46]=17'd23533; lut[47]=17'd29649;
+            lut[48]=17'd37356; lut[49]=17'd47065; lut[50]=17'd59298; lut[51]=17'd74711;
+            get_lambda_sse_10b = (q > 6'd51) ? lut[51] : lut[q];
+        end
+    endfunction
+
     wire        coeff_buf_re;
     wire [11:0] coeff_buf_raddr;
     wire signed [15:0] coeff_buf_rdata;
-    
+
+    wire [9:0]  tq_y_off_w = calc_rqt_y_offset(rqt_cur_slot, rqt_cu_l2);
+    wire [7:0]  tq_c_off_w = calc_rqt_c_offset(rqt_cur_slot, rqt_cu_l2);
+    wire [9:0]  tq_y_waddr_lo = {1'b0, (tq_y_off_w[9:1] | commit_out_scan_idx_0[9:1])};
+    wire [9:0]  tq_c_waddr_lo = {(tq_tu_comp == 2'd1) ? 3'b100 : 3'b101, (tq_c_off_w[7:1] | commit_out_scan_idx_0[7:1])};
+    wire [10:0] commit_coeff_waddr = {tq_cu_bank, ((tq_tu_comp == 2'd0) ? tq_y_waddr_lo : tq_c_waddr_lo)};
+
+    wire        coeff_buf_we0    = (commit_out_valid && !tq_cu_skip && !rqt_cu_skip) || rqt_restore_coeff_we;
+    wire [10:0] coeff_buf_waddr0 = rqt_restore_coeff_we ? rqt_restore_coeff_waddr : commit_coeff_waddr;
+    wire signed [15:0] coeff_buf_wdata0 = rqt_restore_coeff_we ? rqt_restore_coeff_data0 : commit_out_level_0;
+    wire signed [15:0] coeff_buf_wdata1 = rqt_restore_coeff_we ? rqt_restore_coeff_data1 : commit_out_level_1;
+
+    // CABAC_FE packed coefficient read address (forward-declared wires)
+    reg         cabac_cu_coeff_bank;
+    reg  [2:0]  cabac_cu_l2;
+    reg  [1:0]  cabac_cur_comp;
+    reg  [3:0]  cabac_cur_slot;
+    wire [9:0]  cabac_y_off_w = calc_rqt_y_offset(cabac_cur_slot, cabac_cu_l2);
+    wire [7:0]  cabac_c_off_w = calc_rqt_c_offset(cabac_cur_slot, cabac_cu_l2);
+    wire [10:0] cabac_coeff_raddr_lo = (cabac_cur_comp == 2'd0)
+                                     ? {1'b0, (cabac_y_off_w | coeff_buf_raddr[9:0])}
+                                     : {(cabac_cur_comp == 2'd1) ? 3'b100 : 3'b101, (cabac_c_off_w | coeff_buf_raddr[7:0])};
+
     coeff_buffer #(
         .DATA_W (16),
         .DEPTH  (4096),
         .ADDR_W (12)
     ) u_coeff_buffer (
         .clk    (clk),
-        .we0    (commit_out_valid),
-        .waddr0 ({tu_fifo_wr_ptr, commit_out_scan_idx_0[9:1]}),
-        .wdata0 (commit_out_level_0),
-        .we1    (commit_out_valid),
-        .waddr1 ({tu_fifo_wr_ptr, commit_out_scan_idx_1[9:1]}),
-        .wdata1 (commit_out_level_1),
+        .we0    (coeff_buf_we0),
+        .waddr0 (coeff_buf_waddr0),
+        .wdata0 (coeff_buf_wdata0),
+        .we1    (coeff_buf_we0),
+        .waddr1 (coeff_buf_waddr0),
+        .wdata1 (coeff_buf_wdata1),
         .re     (coeff_buf_re),
-        .raddr  ({tu_fifo_rd_ptr, coeff_buf_raddr[9:0]}),
+        .raddr  ({cabac_cu_coeff_bank, cabac_coeff_raddr_lo}),
         .rdata  (coeff_buf_rdata)
     );
 
-    reg         cu_cbf_latched;
     reg [9:0]   tu_last_sig_idx;
     reg [63:0]  tq_cg_nonzero_mask;
-
-    // 4-entry TU Metadata FIFO decouples TQ/Recon from CABAC coeff entropy coding
-    reg [1:0]   tu_fifo_comp      [0:3];
-    reg [2:0]   tu_fifo_size_log2 [0:3];
-    reg         tu_fifo_cbf       [0:3];
-    reg [9:0]   tu_fifo_last_pos  [0:3];
-    reg [1:0]   tu_fifo_scan_mode [0:3];
-    reg [63:0]  tu_fifo_cg_mask   [0:3];
-    reg         tu_fifo_is_intra  [0:3];
-    reg         tu_fifo_ts_flag   [0:3];
 
     wire [5:0]  quant_cg_bit      = (tq_tu_comp == 2'd0) ? commit_out_scan_idx_0[9:4] : {2'b00, commit_out_scan_idx_0[7:4]};
     wire        quant_cur_nz_0    = (commit_out_level_0 != 16'sd0);
@@ -4384,72 +6015,515 @@ module hevc_encoder_top #(
                                   ? (tq_cg_nonzero_mask | (quant_cur_nz ? (64'd1 << quant_cg_bit) : 64'd0))
                                   : 64'd0;
 
-    wire        leaf_cu_tq_fin     = commit_out_valid && commit_out_last && tq_tu_is_last_in_cu && !tq_cu_skip;
-    assign      leaf_any_cbf       = cu_luma_cbf | cu_cb_cbf | final_tu_nz;
-    wire        leaf_promoted_skip = !latched_cu_is_intra && latched_cu_merge && !leaf_any_cbf;
-    wire        leaf_emit_dqp      = eff_dqp_en && !ctu_dqp_coded && leaf_any_cbf;
-    wire signed [6:0] leaf_dqp_val = $signed({1'b0, ctu_eff_qp}) - $signed({1'b0, last_coded_qp});
+    // 2-bank distributed LUTRAMs for leaf metadata: {cbf(1), ts(1), scan(2), last_pos(10), cg_mask(64)} = 78 bits
+    // Indexed by {comp[1:0], slot[3:0]} (64 entries per bank, 0 BRAMs, 0 TQ/CABAC contention)
+    (* ram_style = "distributed" *) reg [77:0] rqt_leaf_meta_ram_0 [0:63];
+    (* ram_style = "distributed" *) reg [77:0] rqt_leaf_meta_ram_1 [0:63];
+
+    // 2-level non-aliasing BRAM scratch for Luma RQT parent save/restore (d0 <= 32x32, d1 <= 16x16)
+    (* ram_style = "block" *) reg signed [15:0] d0_scr_coeff_e [0:511];
+    (* ram_style = "block" *) reg signed [15:0] d0_scr_coeff_o [0:511];
+    (* ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] d0_scr_recon [0:1023];
+    (* ram_style = "block" *) reg signed [15:0] d1_scr_coeff_e [0:127];
+    (* ram_style = "block" *) reg signed [15:0] d1_scr_coeff_o [0:127];
+    (* ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] d1_scr_recon [0:255];
+
+    reg [77:0] d0_saved_meta;
+    reg [77:0] d1_saved_meta;
+
+    // RQT Controller FSM States
+    localparam [4:0]
+        RQT_IDLE               = 5'd0,
+        RQT_SKIP_LAUNCH        = 5'd1,
+        RQT_SKIP_WAIT          = 5'd2,
+        RQT_FAST_LAUNCH        = 5'd3,
+        RQT_FAST_WAIT          = 5'd4,
+        RQT_LUMA_LAUNCH        = 5'd5,
+        RQT_LUMA_WAIT          = 5'd6,
+        RQT_LUMA_DECIDE        = 5'd7,
+        RQT_RESTORE_PREP       = 5'd17,
+        RQT_RESTORE_RUN        = 5'd8,
+        RQT_RESTORE_TAIL       = 5'd9,
+        RQT_LUMA_FLUSH_MAP_RD  = 5'd10,
+        RQT_LUMA_FLUSH_MAP_EM  = 5'd11,
+        RQT_LUMA_FLUSH_PIX     = 5'd12,
+        RQT_LUMA_FLUSH_TAIL    = 5'd13,
+        RQT_CHROMA_LAUNCH      = 5'd14,
+        RQT_CHROMA_WAIT        = 5'd15,
+        RQT_CU_FIN             = 5'd16,
+        RQT_NXN_LAUNCH         = 5'd18,
+        RQT_NXN_WAIT           = 5'd19,
+        RQT_LUMA_D0_CMP        = 5'd20;
+
+    reg [4:0]  rqt_state;
+    reg [1:0]  rqt_cu_max_depth;
+    reg        rqt_cu_dqp_en;
+    reg [1:0]  rqt_sub_step;       // 0=Y, 1=Cb, 2=Cr in SKIP / FAST
+    reg [1:0]  rqt_skip64_q;       // 64x64 Inter Skip 4x 32x32 Y + 4x 16x16 Cb/Cr quadrant index
+    reg [1:0]  rqt_d1_idx;
+    reg [1:0]  rqt_d2_idx;
+    reg [3:0]  rqt_walk_idx;
+    reg [1:0]  rqt_chroma_comp;
+    reg [4:0]  rqt_cur_node;
+
+    // RQT cost & rate/SSE accumulators
+    reg [35:0] d0_cost;
+    reg        d0_cbf;
+    reg [35:0] d1_cost;
+    reg        d1_cbf;
+    reg [35:0] d1_cost_sum;
+    reg [35:0] d2_cost_sum;
+    reg [35:0] cur_tu_rd_cost;
+    reg        cur_tu_cbf;
+
+    // 2-stage pipelined 1-DSP 10-bit SSE accumulator + 1-DSP lambda*bits multiplier
+    reg        sse_v1, sse_v2, sse_v3;
+    reg        sse_last_d1, sse_last_d2, sse_last_d3;
+    reg [`PIXEL_WIDTH-1:0] sse_rec_d1;
+    reg signed [10:0]      sse_diff_d2;
+    reg [21:0]             sse_sq_d3;
+    reg [35:0]             tu_sse_acc;
+    reg [32:0]             cur_rate_prod;
+    reg [17:0]             rqt_lambda_scaled_r;
+    reg [19:0]             rqt_d0_split_pen_r;
+    reg [17:0]             rqt_d1_split_pen_r;
+
+    wire [16:0] rqt_lambda_base = get_lambda_sse_10b(rqt_cu_eff_qp);
+    wire [17:0] rqt_lambda_scaled = (rqt_cu_slice_type == SLICE_I) ? {1'b0, rqt_lambda_base} :
+                                    (rqt_cu_slice_type == SLICE_P) ? ({1'b0, rqt_lambda_base} + {4'd0, rqt_lambda_base[16:3]} + {5'd0, rqt_lambda_base[16:4]} + {8'd0, rqt_lambda_base[16:7]}) :
+                                                                     ({1'b0, rqt_lambda_base} + {2'd0, rqt_lambda_base[16:1]});
+    wire        d0_child_has_split_w = (rqt_cu_max_depth >= 2'd2) && (rqt_cu_l2 >= 3'd4);
+    wire        sse_done_pulse = sse_v3 && sse_last_d3;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            last_coded_qp <= 6'd26;
-            ctu_dqp_coded <= 1'b0;
-        end else if (gop_frame_start || ctu_frame_start) begin
-            last_coded_qp <= rc_frame_qp;
-            ctu_dqp_coded <= 1'b0;
-        end else if (ctu_partitioner_accepted) begin
-            ctu_dqp_coded <= 1'b0;
-        end else if (leaf_cu_tq_fin && leaf_emit_dqp) begin
-            ctu_dqp_coded <= 1'b1;
-            last_coded_qp <= ctu_eff_qp;
+            sse_v1              <= 1'b0;
+            sse_v2              <= 1'b0;
+            sse_v3              <= 1'b0;
+            sse_last_d1         <= 1'b0;
+            sse_last_d2         <= 1'b0;
+            sse_last_d3         <= 1'b0;
+            sse_rec_d1          <= {`PIXEL_WIDTH{1'b0}};
+            sse_diff_d2         <= 11'sd0;
+            sse_sq_d3           <= 22'd0;
+            tu_sse_acc          <= 36'd0;
+            cur_rate_prod       <= 33'd0;
+            rqt_lambda_scaled_r <= 18'd0;
+            rqt_d0_split_pen_r  <= 20'd0;
+            rqt_d1_split_pen_r  <= 18'd0;
+        end else if (ctu_frame_start) begin
+            sse_v1              <= 1'b0;
+            sse_v2              <= 1'b0;
+            sse_v3              <= 1'b0;
+            sse_last_d1         <= 1'b0;
+            sse_last_d2         <= 1'b0;
+            sse_last_d3         <= 1'b0;
+            tu_sse_acc          <= 36'd0;
+            cur_rate_prod       <= 33'd0;
+        end else begin
+            sse_v1      <= (rqt_state == RQT_LUMA_WAIT) && recon_out_valid && (recon_out_comp == 2'd0);
+            sse_last_d1 <= (rqt_state == RQT_LUMA_WAIT) && recon_out_valid && (recon_out_comp == 2'd0) && recon_out_last;
+            sse_rec_d1  <= recon_out_pixel;
+
+            sse_v2      <= sse_v1;
+            sse_last_d2 <= sse_last_d1;
+            sse_diff_d2 <= $signed({1'b0, sse_rec_d1}) - $signed({1'b0, orig_y_data_q});
+
+            sse_v3      <= sse_v2;
+            sse_last_d3 <= sse_last_d2;
+            sse_sq_d3   <= $signed(sse_diff_d2) * $signed(sse_diff_d2);
+
+            if (rqt_state == RQT_LUMA_LAUNCH) begin
+                tu_sse_acc          <= 36'd0;
+                rqt_lambda_scaled_r <= rqt_lambda_scaled;
+                rqt_d0_split_pen_r  <= d0_child_has_split_w ? {rqt_lambda_scaled, 2'd0} : {2'd0, rqt_lambda_scaled};
+                rqt_d1_split_pen_r  <= rqt_lambda_scaled;
+            end else if (sse_v3) begin
+                tu_sse_acc <= tu_sse_acc + {14'd0, sse_sq_d3};
+            end
+
+            if ((rqt_state == RQT_LUMA_WAIT) && commit_out_valid && commit_out_last) begin
+                cur_rate_prod <= rqt_lambda_scaled_r * commit_tu_est_bits_q2;
+            end
         end
     end
 
-    wire        tu_fifo_push      = commit_out_valid && commit_out_last && !tq_cu_skip && !(leaf_cu_tq_fin && leaf_promoted_skip);
-    wire        tu_fifo_pop       = (cabac_state == CABAC_WAIT_COEFF_DONE) && cabac_coeff_done;
-    wire        tu_fifo_empty     = (tu_fifo_count == 3'd0);
+    // Live BRAM scratch write capture during speculative d0 / d1 trials (0 extra save cycles!)
+    wire [4:0]  d1_off_x_w = rqt_d1_idx[0] ? ((rqt_cu_l2 == 3'd5) ? 5'd16 : (rqt_cu_l2 == 3'd4) ? 5'd8 : 5'd4) : 5'd0;
+    wire [4:0]  d1_off_y_w = rqt_d1_idx[1] ? ((rqt_cu_l2 == 3'd5) ? 5'd16 : (rqt_cu_l2 == 3'd4) ? 5'd8 : 5'd4) : 5'd0;
+    wire [5:0]  d0_rel_x_w = recon_out_x - rqt_cu_x;
+    wire [5:0]  d0_rel_y_w = recon_out_y - rqt_cu_y;
+    wire [5:0]  d1_rel_x_w = recon_out_x - (rqt_cu_x + {1'b0, d1_off_x_w});
+    wire [5:0]  d1_rel_y_w = recon_out_y - (rqt_cu_y + {1'b0, d1_off_y_w});
 
-    integer tf_i;
+    always @(posedge clk) begin
+        if (rqt_speculative_luma && commit_out_valid && (tq_tu_comp == 2'd0)) begin
+            if (rqt_trial_level == 2'd0) begin
+                d0_scr_coeff_e[commit_out_scan_idx_0[9:1]] <= commit_out_level_0;
+                d0_scr_coeff_o[commit_out_scan_idx_1[9:1]] <= commit_out_level_1;
+            end else if (rqt_trial_level == 2'd1) begin
+                d1_scr_coeff_e[commit_out_scan_idx_0[7:1]] <= commit_out_level_0;
+                d1_scr_coeff_o[commit_out_scan_idx_1[7:1]] <= commit_out_level_1;
+            end
+        end
+        if (rqt_speculative_luma && recon_out_valid && (recon_out_comp == 2'd0)) begin
+            if (rqt_trial_level == 2'd0) begin
+                d0_scr_recon[{d0_rel_y_w[4:0], d0_rel_x_w[4:0]}] <= recon_out_pixel;
+            end else if (rqt_trial_level == 2'd1) begin
+                d1_scr_recon[{d1_rel_y_w[3:0], d1_rel_x_w[3:0]}] <= recon_out_pixel;
+            end
+        end
+    end
+
+    // Synchronous restore reads from scratch BRAMs
+    reg         rqt_restore_lvl; // 0 = d0, 1 = d1
+    reg [10:0]  rqt_restore_idx;
+    reg [10:0]  rqt_restore_max_m1;
+    reg [2:0]   rqt_restore_log2;
+    reg [3:0]   rqt_restore_slot_r;
+    reg [5:0]   rqt_restore_base_x, rqt_restore_base_y;
+
+    wire [4:0]  rest_rel_x = (rqt_restore_log2 == 3'd5) ? rqt_restore_idx[4:0] :
+                             (rqt_restore_log2 == 3'd4) ? {1'b0, rqt_restore_idx[3:0]} :
+                                                          {2'd0, rqt_restore_idx[2:0]};
+    wire [4:0]  rest_rel_y = (rqt_restore_log2 == 3'd5) ? rqt_restore_idx[9:5] :
+                             (rqt_restore_log2 == 3'd4) ? {1'b0, rqt_restore_idx[7:4]} :
+                                                          {2'd0, rqt_restore_idx[5:3]};
+    reg [`PIXEL_WIDTH-1:0] scr_d0_recon_q, scr_d1_recon_q;
+    reg signed [15:0]      scr_d0_coeff_eq, scr_d0_coeff_oq;
+    reg signed [15:0]      scr_d1_coeff_eq, scr_d1_coeff_oq;
+    reg         rqt_restore_coeff_we_r;
+    reg [8:0]   rqt_restore_coeff_idx_r;
+    reg [9:0]   rqt_flush_idx;
+    reg [9:0]   rqt_flush_max_m1;
+
+    always @(posedge clk) begin
+        scr_d0_recon_q  <= d0_scr_recon[{rest_rel_y, rest_rel_x}];
+        scr_d1_recon_q  <= d1_scr_recon[{rest_rel_y[3:0], rest_rel_x[3:0]}];
+        scr_d0_coeff_eq <= d0_scr_coeff_e[rqt_restore_idx[8:0]];
+        scr_d0_coeff_oq <= d0_scr_coeff_o[rqt_restore_idx[8:0]];
+        scr_d1_coeff_eq <= d1_scr_coeff_e[rqt_restore_idx[6:0]];
+        scr_d1_coeff_oq <= d1_scr_coeff_o[rqt_restore_idx[6:0]];
+    end
+
+    assign rqt_restore_recon_pix   = rqt_restore_lvl ? scr_d1_recon_q  : scr_d0_recon_q;
+    assign rqt_restore_coeff_we    = rqt_restore_coeff_we_r;
+    assign rqt_restore_coeff_data0 = rqt_restore_lvl ? scr_d1_coeff_eq : scr_d0_coeff_eq;
+    assign rqt_restore_coeff_data1 = rqt_restore_lvl ? scr_d1_coeff_oq : scr_d0_coeff_oq;
+    wire [9:0] rqt_restore_y_off   = calc_rqt_y_offset(rqt_restore_slot_r, rqt_cu_l2);
+    assign rqt_restore_coeff_waddr = {tq_cu_bank, 1'b0, (rqt_restore_y_off[9:1] | rqt_restore_coeff_idx_r)};
+
+    // Flush pixel coordinates
+    wire [4:0] flush_rel_x = (rqt_cu_l2 == 3'd5) ? rqt_flush_idx[4:0] :
+                             (rqt_cu_l2 == 3'd4) ? {1'b0, rqt_flush_idx[3:0]} :
+                                                   {2'd0, rqt_flush_idx[2:0]};
+    wire [4:0] flush_rel_y = (rqt_cu_l2 == 3'd5) ? rqt_flush_idx[9:5] :
+                             (rqt_cu_l2 == 3'd4) ? {1'b0, rqt_flush_idx[7:4]} :
+                                                   {2'd0, rqt_flush_idx[5:3]};
+    wire [5:0] flush_abs_x = rqt_cu_x + {1'b0, flush_rel_x};
+    wire [5:0] flush_abs_y = rqt_cu_y + {1'b0, flush_rel_y};
+
+    // Winning Luma Flush & Chroma Walk shared coordinate decoders
+    reg [3:0] fl_slot;
+    reg [2:0] fl_l2;
+    reg [5:0] fl_x, fl_y;
+    reg [3:0] fl_next_walk;
+    reg       fl_last_leaf;
+    always @(*) begin
+        fl_slot      = 4'd0;
+        fl_l2        = rqt_cu_l2;
+        fl_x         = rqt_cu_x;
+        fl_y         = rqt_cu_y;
+        fl_next_walk = 4'd0;
+        fl_last_leaf = 1'b1;
+        if (!rqt_split_mask[0]) begin
+            fl_slot      = 4'd0;
+            fl_l2        = rqt_cu_l2;
+            fl_x         = rqt_cu_x;
+            fl_y         = rqt_cu_y;
+            fl_last_leaf = 1'b1;
+        end else if (rqt_cu_l2 == 3'd3) begin
+            fl_slot      = {rqt_walk_idx[3:2], 2'd0};
+            fl_l2        = 3'd2;
+            fl_x         = rqt_cu_x + (rqt_walk_idx[2] ? 6'd4 : 6'd0);
+            fl_y         = rqt_cu_y + (rqt_walk_idx[3] ? 6'd4 : 6'd0);
+            fl_next_walk = rqt_walk_idx + 4'd4;
+            fl_last_leaf = (rqt_walk_idx[3:2] == 2'd3);
+        end else if (!rqt_split_mask[1 + rqt_walk_idx[3:2]]) begin
+            fl_slot      = {rqt_walk_idx[3:2], 2'd0};
+            fl_l2        = rqt_cu_l2 - 3'd1;
+            fl_x         = rqt_cu_x + (rqt_walk_idx[2] ? ((rqt_cu_l2 == 3'd5) ? 6'd16 : 6'd8) : 6'd0);
+            fl_y         = rqt_cu_y + (rqt_walk_idx[3] ? ((rqt_cu_l2 == 3'd5) ? 6'd16 : 6'd8) : 6'd0);
+            fl_next_walk = rqt_walk_idx + 4'd4;
+            fl_last_leaf = (rqt_walk_idx[3:2] == 2'd3);
+        end else begin
+            fl_slot      = rqt_walk_idx;
+            fl_l2        = rqt_cu_l2 - 3'd2;
+            fl_x         = rqt_cu_x + (rqt_walk_idx[2] ? ((rqt_cu_l2 == 3'd5) ? 6'd16 : 6'd8) : 6'd0)
+                                    + (rqt_walk_idx[0] ? ((rqt_cu_l2 == 3'd5) ? 6'd8  : 6'd4) : 6'd0);
+            fl_y         = rqt_cu_y + (rqt_walk_idx[3] ? ((rqt_cu_l2 == 3'd5) ? 6'd16 : 6'd8) : 6'd0)
+                                    + (rqt_walk_idx[1] ? ((rqt_cu_l2 == 3'd5) ? 6'd8  : 6'd4) : 6'd0);
+            fl_next_walk = rqt_walk_idx + 4'd1;
+            fl_last_leaf = (rqt_walk_idx == 4'd15);
+        end
+    end
+
+    reg [4:0] cw_node;
+    reg [3:0] cw_slot;
+    reg [2:0] cw_l2;
+    reg [5:0] cw_x, cw_y;
+    reg [3:0] cw_next_walk;
+    reg       cw_last_leaf;
+    always @(*) begin
+        cw_node      = 5'd0;
+        cw_slot      = 4'd0;
+        cw_l2        = 3'd2;
+        cw_x         = {1'b0, rqt_cu_x[5:1]};
+        cw_y         = {1'b0, rqt_cu_y[5:1]};
+        cw_next_walk = 4'd0;
+        cw_last_leaf = 1'b1;
+        if ((rqt_cu_l2 == 3'd3) || !rqt_split_mask[0]) begin
+            cw_node      = 5'd0;
+            cw_slot      = 4'd0;
+            cw_l2        = rqt_cu_l2 - 3'd1;
+            cw_x         = {1'b0, rqt_cu_x[5:1]};
+            cw_y         = {1'b0, rqt_cu_y[5:1]};
+            cw_last_leaf = 1'b1;
+        end else if ((rqt_cu_l2 == 3'd4) || !rqt_split_mask[1 + rqt_walk_idx[3:2]]) begin
+            cw_node      = 5'd1 + {3'd0, rqt_walk_idx[3:2]};
+            cw_slot      = {rqt_walk_idx[3:2], 2'd0};
+            cw_l2        = rqt_cu_l2 - 3'd2;
+            cw_x         = {1'b0, rqt_cu_x[5:1]} + (rqt_walk_idx[2] ? ((rqt_cu_l2 == 3'd5) ? 6'd8 : 6'd4) : 6'd0);
+            cw_y         = {1'b0, rqt_cu_y[5:1]} + (rqt_walk_idx[3] ? ((rqt_cu_l2 == 3'd5) ? 6'd8 : 6'd4) : 6'd0);
+            cw_next_walk = rqt_walk_idx + 4'd4;
+            cw_last_leaf = (rqt_walk_idx[3:2] == 2'd3);
+        end else begin
+            cw_node      = 5'd5 + {1'b0, rqt_walk_idx};
+            cw_slot      = rqt_walk_idx;
+            cw_l2        = 3'd2;
+            cw_x         = {1'b0, rqt_cu_x[5:1]} + (rqt_walk_idx[2] ? 6'd8 : 6'd0) + (rqt_walk_idx[0] ? 6'd4 : 6'd0);
+            cw_y         = {1'b0, rqt_cu_y[5:1]} + (rqt_walk_idx[3] ? 6'd8 : 6'd0) + (rqt_walk_idx[1] ? 6'd4 : 6'd0);
+            cw_next_walk = rqt_walk_idx + 4'd1;
+            cw_last_leaf = (rqt_walk_idx == 4'd15);
+        end
+    end
+
+    // Leaf meta LUTRAM write / read port sharing (TQ vs CABAC operate on disjoint banks!)
+    wire [77:0] tq_commit_meta_word = {final_tu_nz, (ts_win_is_ts && final_tu_nz), tq_scan_mode_w, final_tu_last_idx, final_tu_cg_mask};
+    wire        rqt_rest_meta_we    = (rqt_state == RQT_RESTORE_TAIL);
+    wire        rqt_commit_meta_we  = commit_out_valid && commit_out_last && !tq_cu_skip && !rqt_cu_skip;
+    wire        meta_we_0 = !tq_cu_bank && (rqt_rest_meta_we || rqt_commit_meta_we);
+    wire        meta_we_1 =  tq_cu_bank && (rqt_rest_meta_we || rqt_commit_meta_we);
+    wire [5:0]  meta_waddr = rqt_rest_meta_we ? {2'd0, rqt_restore_slot_r} : {tq_tu_comp, rqt_cur_slot};
+    wire [77:0] meta_wdata = rqt_rest_meta_we ? (rqt_restore_lvl ? d1_saved_meta : d0_saved_meta) : tq_commit_meta_word;
+
+    reg [5:0]   cabac_meta_rd_addr;
+    wire [5:0]  meta_rd_addr_0 = (!tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ? {2'd0, fl_slot} : cabac_meta_rd_addr;
+    wire [5:0]  meta_rd_addr_1 = ( tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ? {2'd0, fl_slot} : cabac_meta_rd_addr;
+    wire [77:0] meta_rdata_0   = rqt_leaf_meta_ram_0[meta_rd_addr_0];
+    wire [77:0] meta_rdata_1   = rqt_leaf_meta_ram_1[meta_rd_addr_1];
+    reg  [77:0] rqt_flush_meta_q;
+
+    always @(posedge clk) begin
+        if (meta_we_0) rqt_leaf_meta_ram_0[meta_waddr] <= meta_wdata;
+        if (meta_we_1) rqt_leaf_meta_ram_1[meta_waddr] <= meta_wdata;
+        if (rqt_state == RQT_LUMA_FLUSH_MAP_RD) begin
+            rqt_flush_meta_q <= tq_cu_bank ? meta_rdata_1 : meta_rdata_0;
+        end
+    end
+
+    // Bottom-up 21-node Chroma CBF OR-tree finalized at RQT_CU_FIN
+    reg [20:0] rqt_cbf_cb_final_w, rqt_cbf_cr_final_w;
+    integer cb_d1_k;
+    always @(*) begin
+        rqt_cbf_cb_final_w = rqt_cbf_cb_node;
+        rqt_cbf_cr_final_w = rqt_cbf_cr_node;
+        if ((rqt_cu_l2 == 3'd5) && rqt_split_mask[0]) begin
+            for (cb_d1_k = 0; cb_d1_k < 4; cb_d1_k = cb_d1_k + 1) begin
+                if (rqt_split_mask[1 + cb_d1_k]) begin
+                    rqt_cbf_cb_final_w[1 + cb_d1_k] = |rqt_cbf_cb_node[(5 + (cb_d1_k*4)) +: 4];
+                    rqt_cbf_cr_final_w[1 + cb_d1_k] = |rqt_cbf_cr_node[(5 + (cb_d1_k*4)) +: 4];
+                end
+            end
+        end
+        if ((rqt_cu_l2 >= 3'd4) && rqt_split_mask[0]) begin
+            rqt_cbf_cb_final_w[0] = rqt_cbf_cb_final_w[1] | rqt_cbf_cb_final_w[2] | rqt_cbf_cb_final_w[3] | rqt_cbf_cb_final_w[4];
+            rqt_cbf_cr_final_w[0] = rqt_cbf_cr_final_w[1] | rqt_cbf_cr_final_w[2] | rqt_cbf_cr_final_w[3] | rqt_cbf_cr_final_w[4];
+        end
+    end
+
+    // CU finish / dQP / promoted skip control signals (single-cycle in RQT_CU_FIN)
+    wire        rqt_leaf_any_cbf     = rqt_cu_any_luma_cbf | rqt_cu_any_cb_cbf | rqt_cu_any_cr_cbf;
+    wire        rqt_leaf_promoted_skip = !rqt_cu_is_intra && (rqt_cu_part_mode == 3'd0) && rqt_cu_merge && !rqt_leaf_any_cbf;
+    wire        rqt_leaf_emit_dqp    = rqt_cu_dqp_en && !ctu_dqp_coded && rqt_leaf_any_cbf;
+    wire signed [6:0] rqt_leaf_dqp_val = $signed({1'b0, rqt_cu_eff_qp}) - $signed({1'b0, last_coded_qp});
+    wire [5:0]  rqt_fin_deblock_qp   = (rqt_cu_dqp_en && !(ctu_dqp_coded || rqt_leaf_any_cbf)) ? last_coded_qp : rqt_cu_eff_qp;
+
+    assign rqt_cu_fin_push    = (rqt_state == RQT_CU_FIN);
+    assign rqt_cu_done_pulse  = (rqt_state == RQT_CU_FIN) ||
+                                ((rqt_state == RQT_SKIP_WAIT) && recon_out_valid && recon_out_last && (rqt_sub_step == 2'd2) && ((rqt_cu_size != 7'd64) || (rqt_skip64_q == 2'd3)));
+    assign rqt_cu_ready       = (rqt_state == RQT_IDLE) && tq_cu_idle && (md_eff_skip_flag || !cu_bank_in_use[tq_cu_bank]);
+
+    assign rqt_map_update_valid    = (rqt_state == RQT_LUMA_FLUSH_MAP_EM) || ((rqt_state == RQT_CU_FIN) && eff_dqp_en);
+    assign rqt_map_update_cbf_only = 1'b1;
+    assign rqt_map_update_x        = (rqt_state == RQT_LUMA_FLUSH_MAP_EM) ? fl_x : rqt_cu_x;
+    assign rqt_map_update_y        = (rqt_state == RQT_LUMA_FLUSH_MAP_EM) ? fl_y : rqt_cu_y;
+    assign rqt_map_update_size     = (rqt_state == RQT_LUMA_FLUSH_MAP_EM) ? ({4'd0, 3'd1} << fl_l2) : rqt_cu_size;
+    assign rqt_map_update_comp     = (rqt_state == RQT_LUMA_FLUSH_MAP_EM) ? 2'd0 : 2'd3;
+    assign rqt_map_update_cbf      = rqt_flush_meta_q[77];
+    assign rqt_map_update_qp       = rqt_fin_deblock_qp;
+
+    // RQT Split Rate Penalty & Next-Trial Launch Helpers (registered lambda cuts 180 MHz paths)
+    wire [35:0] sse_plus_rate_w    = tu_sse_acc + {5'd0, cur_rate_prod[32:2]};
+
+    wire [2:0]  next_trigger_cu_l2 = (cu_size >= 7'd32) ? 3'd5 : (cu_size >= 7'd16) ? 3'd4 : 3'd3;
+    wire [35:0] d1_sum_plus_cur_w  = d1_cost_sum + cur_tu_rd_cost;
+    wire [35:0] d2_sum_plus_cur_w  = d2_cost_sum + cur_tu_rd_cost;
+    wire        d2_beats_d1_w      = (d2_sum_plus_cur_w + {18'd0, rqt_d1_split_pen_r}) < d1_cost;
+    wire [35:0] d1_eff_cost_w      = d2_beats_d1_w ? (d2_sum_plus_cur_w + {18'd0, rqt_d1_split_pen_r}) : d1_cost;
+    wire [35:0] d1_sum_after_d2_w  = d1_cost_sum + d1_eff_cost_w;
+    wire        d1_beats_d0_w      = (d1_cost_sum + {16'd0, rqt_d0_split_pen_r}) < d0_cost;
+
+    wire [5:0]  rqt_d1_abs_x = rqt_cu_x + {1'b0, d1_off_x_w};
+    wire [5:0]  rqt_d1_abs_y = rqt_cu_y + {1'b0, d1_off_y_w};
+    wire [4:0]  d2_off_x_w   = rqt_d2_idx[0] ? ((rqt_cu_l2 == 3'd5) ? 5'd8 : 5'd4) : 5'd0;
+    wire [4:0]  d2_off_y_w   = rqt_d2_idx[1] ? ((rqt_cu_l2 == 3'd5) ? 5'd8 : 5'd4) : 5'd0;
+
+`ifndef SYNTHESIS
+    reg [31:0] stat_rqt_split_cnt;
+    reg [31:0] stat_dst7_cnt;
+    reg [31:0] stat_luma_ts_cnt;
+    reg [31:0] stat_intra_nxn_cnt;
+    reg [31:0] stat_inter_rect_cnt;
+    reg [31:0] stat_inter_amp_cnt;
+    reg [31:0] stat_cu64_skip_cnt;
+    reg [31:0] stat_cu32_cnt;
+    reg [31:0] stat_cu16_cnt;
+    reg [31:0] stat_cu8_cnt;
+`endif
+
+    // Quantizer metadata accumulators & Unified RQT Controller FSM
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            cu_cbf_latched     <= 1'b0;
-            cu_luma_cbf        <= 1'b0;
-            cu_cb_cbf          <= 1'b0;
-            tu_final_nz_iq     <= 1'b0;
-            tu_last_sig_idx    <= 10'd0;
-            tu_has_nonzero     <= 1'b0;
-            tq_cg_nonzero_mask <= 64'd0;
-            tu_fifo_wr_ptr     <= 2'd0;
-            tu_fifo_rd_ptr     <= 2'd0;
-            tu_fifo_count      <= 3'd0;
-            for (tf_i = 0; tf_i < 4; tf_i = tf_i + 1) begin
-                tu_fifo_comp[tf_i]      <= 2'd0;
-                tu_fifo_size_log2[tf_i] <= 3'd2;
-                tu_fifo_cbf[tf_i]       <= 1'b0;
-                tu_fifo_last_pos[tf_i]  <= 10'd0;
-                tu_fifo_scan_mode[tf_i] <= 2'd0;
-                tu_fifo_cg_mask[tf_i]   <= 64'd0;
-                tu_fifo_is_intra[tf_i]  <= 1'b0;
-                tu_fifo_ts_flag[tf_i]   <= 1'b0;
-                tu_fifo_is_last[tf_i]   <= 1'b0;
-            end
-        end else if (ctu_frame_start) begin
-            cu_cbf_latched     <= 1'b0;
-            cu_luma_cbf        <= 1'b0;
-            cu_cb_cbf          <= 1'b0;
-            tu_final_nz_iq     <= 1'b0;
-            tu_last_sig_idx    <= 10'd0;
-            tu_has_nonzero     <= 1'b0;
-            tq_cg_nonzero_mask <= 64'd0;
-            tu_fifo_wr_ptr     <= 2'd0;
-            tu_fifo_rd_ptr     <= 2'd0;
-            tu_fifo_count      <= 3'd0;
+            last_coded_qp          <= 6'd26;
+            ctu_dqp_coded          <= 1'b0;
+            tu_has_nonzero         <= 1'b0;
+            tu_final_nz_iq         <= 1'b0;
+            tu_last_sig_idx        <= 10'd0;
+            tq_cg_nonzero_mask     <= 64'd0;
+            rqt_state              <= RQT_IDLE;
+            rqt_cur_slot           <= 4'd0;
+            rqt_speculative_luma   <= 1'b0;
+            rqt_trial_level        <= 2'd0;
+            rqt_split_mask         <= 5'd0;
+            rqt_cbf_cb_node        <= 21'd0;
+            rqt_cbf_cr_node        <= 21'd0;
+            rqt_cu_any_luma_cbf    <= 1'b0;
+            rqt_cu_any_cb_cbf      <= 1'b0;
+            rqt_cu_any_cr_cbf      <= 1'b0;
+            rqt_cu_eff_qp          <= 6'd26;
+            rqt_cu_x               <= 6'd0;
+            rqt_cu_y               <= 6'd0;
+            rqt_cu_size            <= 7'd32;
+            rqt_cu_l2              <= 3'd5;
+            rqt_cu_is_intra        <= 1'b1;
+            rqt_cu_skip            <= 1'b0;
+            rqt_cu_merge           <= 1'b0;
+            rqt_cu_part_mode       <= 3'd0;
+            rqt_cu_slice_type      <= SLICE_I;
+            rqt_cu_max_depth       <= 2'd2;
+            rqt_cu_dqp_en          <= 1'b0;
+            rqt_sub_step           <= 2'd0;
+            rqt_skip64_q           <= 2'd0;
+            rqt_d1_idx             <= 2'd0;
+            rqt_d2_idx             <= 2'd0;
+            rqt_walk_idx           <= 4'd0;
+            rqt_chroma_comp        <= 2'd1;
+            rqt_cur_node           <= 5'd0;
+            tq_cu_bank             <= 1'b0;
+            d0_cost                <= 36'd0;
+            d0_cbf                 <= 1'b0;
+            d1_cost                <= 36'd0;
+            d1_cbf                 <= 1'b0;
+            d1_cost_sum            <= 36'd0;
+            d2_cost_sum            <= 36'd0;
+            cur_tu_rd_cost         <= 36'd0;
+            cur_tu_cbf             <= 1'b0;
+            d0_saved_meta          <= 78'd0;
+            d1_saved_meta          <= 78'd0;
+            rqt_restore_lvl        <= 1'b0;
+            rqt_restore_idx        <= 11'd0;
+            rqt_restore_max_m1     <= 11'd0;
+            rqt_restore_log2       <= 3'd5;
+            rqt_restore_slot_r     <= 4'd0;
+            rqt_restore_base_x     <= 6'd0;
+            rqt_restore_base_y     <= 6'd0;
+            rqt_restore_recon_we   <= 1'b0;
+            rqt_restore_recon_x    <= 6'd0;
+            rqt_restore_recon_y    <= 6'd0;
+            rqt_restore_coeff_we_r <= 1'b0;
+            rqt_restore_coeff_idx_r<= 9'd0;
+            rqt_flush_idx          <= 10'd0;
+            rqt_flush_max_m1       <= 10'd0;
+            rqt_flush_out_valid    <= 1'b0;
+            rqt_flush_out_pixel    <= {`PIXEL_WIDTH{1'b0}};
+            rqt_flush_out_x        <= 6'd0;
+            rqt_flush_out_y        <= 6'd0;
+            tu_valid               <= 1'b0;
+            tu_x                   <= 6'd0;
+            tu_y                   <= 6'd0;
+            tu_size_log2           <= 3'd5;
+            tu_is_last_in_cu       <= 1'b0;
+            tu_comp                <= 2'd0;
+`ifndef SYNTHESIS
+            stat_rqt_split_cnt     <= 32'd0;
+            stat_dst7_cnt          <= 32'd0;
+            stat_luma_ts_cnt       <= 32'd0;
+            stat_intra_nxn_cnt     <= 32'd0;
+            stat_inter_rect_cnt    <= 32'd0;
+            stat_inter_amp_cnt     <= 32'd0;
+            stat_cu64_skip_cnt     <= 32'd0;
+            stat_cu32_cnt          <= 32'd0;
+            stat_cu16_cnt          <= 32'd0;
+            stat_cu8_cnt           <= 32'd0;
+`endif
+        end else if (gop_frame_start || ctu_frame_start) begin
+            last_coded_qp          <= rc_frame_qp;
+            ctu_dqp_coded          <= 1'b0;
+            tu_has_nonzero         <= 1'b0;
+            tu_final_nz_iq         <= 1'b0;
+            tu_last_sig_idx        <= 10'd0;
+            tq_cg_nonzero_mask     <= 64'd0;
+            rqt_state              <= RQT_IDLE;
+            rqt_speculative_luma   <= 1'b0;
+            tq_cu_bank             <= 1'b0;
+            rqt_restore_recon_we   <= 1'b0;
+            rqt_restore_coeff_we_r <= 1'b0;
+            rqt_flush_out_valid    <= 1'b0;
+            tu_valid               <= 1'b0;
+`ifndef SYNTHESIS
+            stat_rqt_split_cnt     <= 32'd0;
+            stat_dst7_cnt          <= 32'd0;
+            stat_luma_ts_cnt       <= 32'd0;
+            stat_intra_nxn_cnt     <= 32'd0;
+            stat_inter_rect_cnt    <= 32'd0;
+            stat_inter_amp_cnt     <= 32'd0;
+            stat_cu64_skip_cnt     <= 32'd0;
+            stat_cu32_cnt          <= 32'd0;
+            stat_cu16_cnt          <= 32'd0;
+            stat_cu8_cnt           <= 32'd0;
+`endif
         end else begin
-            if (trigger_leaf_cu) begin
-                cu_cbf_latched <= 1'b0;
-                cu_luma_cbf    <= 1'b0;
-                cu_cb_cbf      <= 1'b0;
+            // Default single-cycle pulse resets
+            rqt_restore_recon_we   <= 1'b0;
+            rqt_restore_coeff_we_r <= 1'b0;
+            rqt_flush_out_valid    <= 1'b0;
+
+            if (ctu_begin_pulse) begin
+                ctu_dqp_coded <= 1'b0;
             end
+
+            // Track per-TU coeff metadata across commit_out_valid stream
             if (dct_start || ((ts_rdo_state == TS_PASS1_TS) && rdoq_out_valid && rdoq_out_last)) begin
                 tu_last_sig_idx    <= 10'd0;
                 tu_has_nonzero     <= 1'b0;
@@ -4463,60 +6537,425 @@ module hevc_encoder_top #(
                 end
                 if (commit_out_last) begin
                     tu_final_nz_iq <= final_tu_nz;
-                    if (tq_tu_comp == 2'd0)
-                        cu_luma_cbf <= final_tu_nz;
-                    else if (tq_tu_comp == 2'd1)
-                        cu_cb_cbf   <= final_tu_nz;
                 end
-                cu_cbf_latched <= cu_cbf_latched | quant_cur_nz;
             end
 
-            if (leaf_cu_tq_fin && leaf_promoted_skip) begin
-                // Rewind Y & Cb slots from tu_fifo atomically on Merge-to-Skip promotion
-                tu_fifo_wr_ptr <= tu_fifo_wr_ptr - 2'd2;
-            end else if (tu_fifo_push) begin
-                tu_fifo_comp[tu_fifo_wr_ptr]      <= tq_tu_comp;
-                tu_fifo_size_log2[tu_fifo_wr_ptr] <= tq_tu_size_log2;
-                tu_fifo_cbf[tu_fifo_wr_ptr]       <= final_tu_nz;
-                tu_fifo_last_pos[tu_fifo_wr_ptr]  <= final_tu_last_idx;
-                tu_fifo_scan_mode[tu_fifo_wr_ptr] <= scan_mode;
-                tu_fifo_cg_mask[tu_fifo_wr_ptr]   <= final_tu_cg_mask;
-                tu_fifo_is_intra[tu_fifo_wr_ptr]  <= latched_cu_is_intra;
-                tu_fifo_ts_flag[tu_fifo_wr_ptr]   <= ts_win_is_ts && final_tu_nz;
-                tu_fifo_is_last[tu_fifo_wr_ptr]   <= tq_tu_is_last_in_cu;
-                tu_fifo_wr_ptr                    <= tu_fifo_wr_ptr + 2'd1;
-                // synthesis translate_off
-`ifndef QUIET_SIM
-                $display("Time=%0t: [HEVC_TOP] TU quant done! comp=%0d, has_nonzero=%0d, last_idx=%0d", $time, tq_tu_comp, final_tu_nz, final_tu_last_idx);
+            if (rqt_commit_meta_we) begin
+                if (rqt_speculative_luma && (tq_tu_comp == 2'd0)) begin
+                    cur_tu_cbf <= final_tu_nz;
+                    if (rqt_trial_level == 2'd0) d0_saved_meta <= tq_commit_meta_word;
+                    else if (rqt_trial_level == 2'd1) d1_saved_meta <= tq_commit_meta_word;
+                end else if (tq_tu_comp == 2'd0) begin
+                    rqt_cu_any_luma_cbf <= rqt_cu_any_luma_cbf | final_tu_nz;
+`ifndef SYNTHESIS
+                    if (rqt_cu_is_intra && (tq_tu_size_log2 == 3'd2)) stat_dst7_cnt <= stat_dst7_cnt + 32'd1;
+                    if (ts_win_is_ts && final_tu_nz) stat_luma_ts_cnt <= stat_luma_ts_cnt + 32'd1;
 `endif
-                // synthesis translate_on
+                end else if (tq_tu_comp == 2'd1) begin
+                    rqt_cbf_cb_node[rqt_cur_node] <= final_tu_nz;
+                    rqt_cu_any_cb_cbf             <= rqt_cu_any_cb_cbf | final_tu_nz;
+                end else if (tq_tu_comp == 2'd2) begin
+                    rqt_cbf_cr_node[rqt_cur_node] <= final_tu_nz;
+                    rqt_cu_any_cr_cbf             <= rqt_cu_any_cr_cbf | final_tu_nz;
+                end
             end
 
-            if (tu_fifo_pop) begin
-                tu_fifo_rd_ptr <= tu_fifo_rd_ptr + 2'd1;
+            if (tu_valid && tu_ready_signal) begin
+                tu_valid <= 1'b0;
             end
 
-            if (leaf_cu_tq_fin && leaf_promoted_skip) begin
-                tu_fifo_count <= tu_fifo_count - (tu_fifo_pop ? 3'd3 : 3'd2);
-            end else begin
-                case ({tu_fifo_push, tu_fifo_pop})
-                    2'b10:   tu_fifo_count <= tu_fifo_count + 3'd1;
-                    2'b01:   tu_fifo_count <= tu_fifo_count - 3'd1;
-                    default: tu_fifo_count <= tu_fifo_count;
-                endcase
-            end
+            case (rqt_state)
+                RQT_IDLE: begin
+                    rqt_speculative_luma <= 1'b0;
+                    if (trigger_leaf_cu) begin
+                        rqt_cu_x            <= cu_x;
+                        rqt_cu_y            <= cu_y;
+                        rqt_cu_size         <= cu_size;
+                        rqt_cu_l2           <= next_trigger_cu_l2;
+                        rqt_cu_eff_qp       <= ctu_eff_qp;
+                        rqt_cu_is_intra     <= md_eff_is_intra;
+                        rqt_cu_skip         <= md_eff_skip_flag;
+                        rqt_cu_merge        <= md_eff_merge_flag;
+                        rqt_cu_part_mode    <= md_eff_part_mode;
+                        rqt_cu_slice_type   <= ctu_slice_type;
+                        rqt_cu_max_depth    <= eff_rqt_max_depth;
+                        rqt_cu_dqp_en       <= eff_dqp_en;
+`ifndef SYNTHESIS
+                        if (!md_eff_is_intra && !md_eff_skip_flag && (md_eff_part_mode != 3'd0)) begin
+                            stat_inter_rect_cnt <= stat_inter_rect_cnt + 32'd1;
+                            if (md_eff_part_mode >= 3'd4)
+                                stat_inter_amp_cnt <= stat_inter_amp_cnt + 32'd1;
+                        end
+                        case (cu_depth[1:0])
+                            2'd0:    stat_cu64_skip_cnt <= stat_cu64_skip_cnt + 32'd1;
+                            2'd1:    stat_cu32_cnt      <= stat_cu32_cnt      + 32'd1;
+                            2'd2:    stat_cu16_cnt      <= stat_cu16_cnt      + 32'd1;
+                            default: stat_cu8_cnt       <= stat_cu8_cnt       + 32'd1;
+                        endcase
+`endif
+                        rqt_split_mask      <= 5'd0;
+                        rqt_cbf_cb_node     <= 21'd0;
+                        rqt_cbf_cr_node     <= 21'd0;
+                        rqt_cu_any_luma_cbf <= 1'b0;
+                        rqt_cu_any_cb_cbf   <= 1'b0;
+                        rqt_cu_any_cr_cbf   <= 1'b0;
+                        rqt_cur_slot        <= 4'd0;
+                        rqt_cur_node        <= 5'd0;
+                        if (md_eff_skip_flag) begin
+                            rqt_sub_step <= 2'd0;
+                            rqt_skip64_q <= 2'd0;
+                            rqt_state    <= RQT_SKIP_LAUNCH;
+                        end else if (md_eff_is_intra && md_eff_is_nxn) begin
+                            rqt_split_mask <= 5'b00001;
+                            rqt_d1_idx     <= 2'd0;
+                            rqt_state      <= RQT_NXN_LAUNCH;
+`ifndef SYNTHESIS
+                            stat_intra_nxn_cnt <= stat_intra_nxn_cnt + 32'd1;
+`endif
+                        end else if (!eff_rqt_en || (eff_rqt_max_depth == 2'd0)) begin
+                            rqt_sub_step <= 2'd0;
+                            rqt_state    <= RQT_FAST_LAUNCH;
+                        end else begin
+                            rqt_speculative_luma <= 1'b1;
+                            rqt_trial_level      <= 2'd0;
+                            rqt_d1_idx           <= 2'd0;
+                            rqt_d2_idx           <= 2'd0;
+                            rqt_state            <= RQT_LUMA_LAUNCH;
+                        end
+                    end
+                end
+
+                // ---- Path A: cu_skip_flag == 1 (pred + 0 reconstruction for Y/Cb/Cr, incl. 64x64 4-quadrant loop) ----
+                RQT_SKIP_LAUNCH: begin : rqt_skip_launch_blk
+                    reg [2:0] skip_base_l2;
+                    reg [5:0] skip_tu_qx, skip_tu_qy;
+                    skip_base_l2     = (rqt_cu_size == 7'd64) ? 3'd5 : rqt_cu_l2;
+                    skip_tu_qx       = (rqt_cu_size == 7'd64) ? {rqt_skip64_q[0], 5'd0} : rqt_cu_x;
+                    skip_tu_qy       = (rqt_cu_size == 7'd64) ? {rqt_skip64_q[1], 5'd0} : rqt_cu_y;
+                    tu_comp          <= rqt_sub_step;
+                    tu_size_log2     <= (rqt_sub_step == 2'd0) ? skip_base_l2 : (skip_base_l2 - 3'd1);
+                    tu_x             <= (rqt_sub_step == 2'd0) ? skip_tu_qx   : {1'b0, skip_tu_qx[5:1]};
+                    tu_y             <= (rqt_sub_step == 2'd0) ? skip_tu_qy   : {1'b0, skip_tu_qy[5:1]};
+                    tu_is_last_in_cu <= (rqt_sub_step == 2'd2) && ((rqt_cu_size != 7'd64) || (rqt_skip64_q == 2'd3));
+                    if (tu_valid && tu_ready_signal) begin
+                        tu_valid  <= 1'b0;
+                        rqt_state <= RQT_SKIP_WAIT;
+                    end else begin
+                        tu_valid  <= 1'b1;
+                    end
+                end
+                RQT_SKIP_WAIT: begin
+                    if (recon_out_valid && recon_out_last) begin
+                        if (rqt_sub_step < 2'd2) begin
+                            rqt_sub_step <= rqt_sub_step + 2'd1;
+                            rqt_state    <= RQT_SKIP_LAUNCH;
+                        end else if ((rqt_cu_size == 7'd64) && (rqt_skip64_q < 2'd3)) begin
+                            rqt_sub_step <= 2'd0;
+                            rqt_skip64_q <= rqt_skip64_q + 2'd1;
+                            rqt_state    <= RQT_SKIP_LAUNCH;
+                        end else begin
+                            rqt_state    <= RQT_IDLE;
+                        end
+                    end
+                end
+
+                // ---- Path B: eff_rqt_max_depth == 0 (single-depth non-speculative Y->Cb->Cr) ----
+                RQT_FAST_LAUNCH: begin
+                    rqt_cur_slot     <= 4'd0;
+                    rqt_cur_node     <= 5'd0;
+                    tu_comp          <= rqt_sub_step;
+                    tu_size_log2     <= (rqt_sub_step == 2'd0) ? rqt_cu_l2 : (rqt_cu_l2 - 3'd1);
+                    tu_x             <= (rqt_sub_step == 2'd0) ? rqt_cu_x  : {1'b0, rqt_cu_x[5:1]};
+                    tu_y             <= (rqt_sub_step == 2'd0) ? rqt_cu_y  : {1'b0, rqt_cu_y[5:1]};
+                    tu_is_last_in_cu <= (rqt_sub_step == 2'd2);
+                    if (tu_valid && tu_ready_signal) begin
+                        tu_valid  <= 1'b0;
+                        rqt_state <= RQT_FAST_WAIT;
+                    end else begin
+                        tu_valid  <= 1'b1;
+                    end
+                end
+                RQT_FAST_WAIT: begin
+                    if (recon_out_valid && recon_out_last) begin
+                        if (rqt_sub_step < 2'd2) begin
+                            rqt_sub_step <= rqt_sub_step + 2'd1;
+                            rqt_state    <= RQT_FAST_LAUNCH;
+                        end else begin
+                            rqt_state    <= RQT_CU_FIN;
+                        end
+                    end
+                end
+
+                // ---- Path B2: Intra 8x8 PART_NxN (4x 4x4 Luma DST-VII/TS -> 4x4 Chroma) ----
+                RQT_NXN_LAUNCH: begin
+                    rqt_cur_slot     <= {rqt_d1_idx, 2'd0};
+                    tu_comp          <= 2'd0;
+                    tu_size_log2     <= 3'd2;
+                    tu_x             <= rqt_cu_x + (rqt_d1_idx[0] ? 6'd4 : 6'd0);
+                    tu_y             <= rqt_cu_y + (rqt_d1_idx[1] ? 6'd4 : 6'd0);
+                    tu_is_last_in_cu <= 1'b0;
+                    if (tu_valid && tu_ready_signal) begin
+                        tu_valid  <= 1'b0;
+                        rqt_state <= RQT_NXN_WAIT;
+                    end else begin
+                        tu_valid  <= 1'b1;
+                    end
+                end
+                RQT_NXN_WAIT: begin
+                    if (recon_out_valid && recon_out_last) begin
+                        if (rqt_d1_idx < 2'd3) begin
+                            rqt_d1_idx <= rqt_d1_idx + 2'd1;
+                            rqt_state  <= RQT_NXN_LAUNCH;
+                        end else begin
+                            rqt_walk_idx    <= 4'd0;
+                            rqt_chroma_comp <= 2'd1;
+                            rqt_state       <= RQT_CHROMA_LAUNCH;
+                        end
+                    end
+                end
+
+                // ---- Path C: Speculative Luma RQT Trials (depth 0 -> 1 -> 2) ----
+                RQT_LUMA_LAUNCH: begin
+                    tu_comp          <= 2'd0;
+                    tu_is_last_in_cu <= 1'b0;
+                    if (rqt_trial_level == 2'd0) begin
+                        rqt_cur_slot <= 4'd0;
+                        tu_size_log2 <= rqt_cu_l2;
+                        tu_x         <= rqt_cu_x;
+                        tu_y         <= rqt_cu_y;
+                    end else if (rqt_trial_level == 2'd1) begin
+                        rqt_cur_slot <= {rqt_d1_idx, 2'd0};
+                        tu_size_log2 <= rqt_cu_l2 - 3'd1;
+                        tu_x         <= rqt_d1_abs_x;
+                        tu_y         <= rqt_d1_abs_y;
+                    end else begin
+                        rqt_cur_slot <= {rqt_d1_idx, rqt_d2_idx};
+                        tu_size_log2 <= rqt_cu_l2 - 3'd2;
+                        tu_x         <= rqt_d1_abs_x + {1'b0, d2_off_x_w};
+                        tu_y         <= rqt_d1_abs_y + {1'b0, d2_off_y_w};
+                    end
+                    if (tu_valid && tu_ready_signal) begin
+                        tu_valid  <= 1'b0;
+                        rqt_state <= RQT_LUMA_WAIT;
+                    end else begin
+                        tu_valid  <= 1'b1;
+                    end
+                end
+                RQT_LUMA_WAIT: begin
+                    if (sse_done_pulse) begin
+                        cur_tu_rd_cost <= sse_plus_rate_w;
+                        rqt_state      <= RQT_LUMA_DECIDE;
+                    end
+                end
+                RQT_LUMA_DECIDE: begin
+                    if (rqt_trial_level == 2'd0) begin
+                        d0_cost <= cur_tu_rd_cost;
+                        d0_cbf  <= cur_tu_cbf;
+                        if (!cur_tu_cbf) begin
+                            // Early-skip: parent cbf_y == 0
+                            rqt_split_mask       <= 5'd0;
+                            rqt_speculative_luma <= 1'b0;
+                            rqt_walk_idx         <= 4'd0;
+                            rqt_state            <= RQT_LUMA_FLUSH_MAP_RD;
+                        end else begin
+                            rqt_trial_level <= 2'd1;
+                            rqt_d1_idx      <= 2'd0;
+                            d1_cost_sum     <= 36'd0;
+                            rqt_state       <= RQT_LUMA_LAUNCH;
+                        end
+                    end else if (rqt_trial_level == 2'd1) begin
+                        d1_cost <= cur_tu_rd_cost;
+                        d1_cbf  <= cur_tu_cbf;
+                        if ((rqt_cu_max_depth >= 2'd2) && (rqt_cu_l2 >= 3'd4) && cur_tu_cbf) begin
+                            rqt_trial_level <= 2'd2;
+                            rqt_d2_idx      <= 2'd0;
+                            d2_cost_sum     <= 36'd0;
+                            rqt_state       <= RQT_LUMA_LAUNCH;
+                        end else begin
+                            rqt_split_mask[1 + rqt_d1_idx] <= 1'b0;
+                            d1_cost_sum <= d1_sum_plus_cur_w;
+                            if (rqt_d1_idx < 2'd3) begin
+                                rqt_d1_idx <= rqt_d1_idx + 2'd1;
+                                rqt_state  <= RQT_LUMA_LAUNCH;
+                            end else begin
+                                rqt_state  <= RQT_LUMA_D0_CMP;
+                            end
+                        end
+                    end else begin
+                        // rqt_trial_level == 2'd2
+                        if (rqt_d2_idx < 2'd3) begin
+                            d2_cost_sum <= d2_sum_plus_cur_w;
+                            rqt_d2_idx  <= rqt_d2_idx + 2'd1;
+                            rqt_state   <= RQT_LUMA_LAUNCH;
+                        end else if (d2_beats_d1_w) begin
+                            rqt_split_mask[1 + rqt_d1_idx] <= 1'b1;
+                            d1_cost_sum <= d1_sum_after_d2_w;
+                            if (rqt_d1_idx < 2'd3) begin
+                                rqt_trial_level <= 2'd1;
+                                rqt_d1_idx      <= rqt_d1_idx + 2'd1;
+                                rqt_state       <= RQT_LUMA_LAUNCH;
+                            end else begin
+                                rqt_state       <= RQT_LUMA_D0_CMP;
+                            end
+                        end else begin
+                            // d1 beats its 4 d2 children -> restore d1 before continuing
+                            rqt_split_mask[1 + rqt_d1_idx] <= 1'b0;
+                            d1_cost_sum        <= d1_sum_after_d2_w;
+                            rqt_restore_lvl    <= 1'b1;
+                            rqt_restore_idx    <= 11'd0;
+                            rqt_restore_log2   <= rqt_cu_l2 - 3'd1;
+                            rqt_restore_max_m1 <= (11'd1 << ((rqt_cu_l2 - 3'd1) * 2)) - 11'd1;
+                            rqt_restore_slot_r <= {rqt_d1_idx, 2'd0};
+                            rqt_restore_base_x <= rqt_d1_abs_x;
+                            rqt_restore_base_y <= rqt_d1_abs_y;
+                            rqt_state          <= RQT_RESTORE_PREP;
+                        end
+                    end
+                end
+                RQT_LUMA_D0_CMP: begin
+                    if (d1_beats_d0_w) begin
+                        rqt_split_mask[0]    <= 1'b1;
+                        rqt_speculative_luma <= 1'b0;
+                        rqt_walk_idx         <= 4'd0;
+                        rqt_state            <= RQT_LUMA_FLUSH_MAP_RD;
+                    end else begin
+                        rqt_split_mask     <= 5'd0;
+                        rqt_restore_lvl    <= 1'b0;
+                        rqt_restore_idx    <= 11'd0;
+                        rqt_restore_log2   <= rqt_cu_l2;
+                        rqt_restore_max_m1 <= (11'd1 << (rqt_cu_l2 * 2)) - 11'd1;
+                        rqt_restore_slot_r <= 4'd0;
+                        rqt_restore_base_x <= rqt_cu_x;
+                        rqt_restore_base_y <= rqt_cu_y;
+                        rqt_state          <= RQT_RESTORE_PREP;
+                    end
+                end
+
+                // ---- Parent Scratch Restore (1 prep cycle + 1 cycle/pixel) ----
+                RQT_RESTORE_PREP: begin
+                    rqt_state <= RQT_RESTORE_RUN;
+                end
+                RQT_RESTORE_RUN: begin
+                    rqt_restore_recon_we   <= 1'b1;
+                    rqt_restore_recon_x    <= rqt_restore_base_x + {1'b0, rest_rel_x};
+                    rqt_restore_recon_y    <= rqt_restore_base_y + {1'b0, rest_rel_y};
+                    rqt_restore_coeff_we_r <= (rqt_restore_idx <= (rqt_restore_max_m1 >> 1));
+                    rqt_restore_coeff_idx_r<= rqt_restore_idx[8:0];
+                    if (rqt_restore_idx == rqt_restore_max_m1) begin
+                        rqt_state <= RQT_RESTORE_TAIL;
+                    end else begin
+                        rqt_restore_idx <= rqt_restore_idx + 11'd1;
+                    end
+                end
+                RQT_RESTORE_TAIL: begin
+                    // Last restore write completes on this posedge + meta LUTRAM restored via rqt_rest_meta_we
+                    if (rqt_restore_lvl == 1'b0) begin
+                        rqt_speculative_luma <= 1'b0;
+                        rqt_walk_idx         <= 4'd0;
+                        rqt_state            <= RQT_LUMA_FLUSH_MAP_RD;
+                    end else if (rqt_d1_idx < 2'd3) begin
+                        rqt_trial_level <= 2'd1;
+                        rqt_d1_idx      <= rqt_d1_idx + 2'd1;
+                        rqt_state       <= RQT_LUMA_LAUNCH;
+                    end else begin
+                        rqt_state       <= RQT_LUMA_D0_CMP;
+                    end
+                end
+
+                // ---- Winning Luma Deblock Edges/CBF + Single-Pass Pixel Flush ----
+                RQT_LUMA_FLUSH_MAP_RD: begin
+                    rqt_state <= RQT_LUMA_FLUSH_MAP_EM;
+                end
+                RQT_LUMA_FLUSH_MAP_EM: begin
+                    rqt_cu_any_luma_cbf <= rqt_cu_any_luma_cbf | rqt_flush_meta_q[77];
+`ifndef SYNTHESIS
+                    if (rqt_cu_is_intra && (fl_l2 == 3'd2)) stat_dst7_cnt <= stat_dst7_cnt + 32'd1;
+                    if (rqt_flush_meta_q[76]) stat_luma_ts_cnt <= stat_luma_ts_cnt + 32'd1;
+                    if (fl_last_leaf && (rqt_split_mask != 5'd0)) stat_rqt_split_cnt <= stat_rqt_split_cnt + 32'd1;
+`endif
+                    if (fl_last_leaf) begin
+                        rqt_flush_idx    <= 10'd0;
+                        rqt_flush_max_m1 <= (10'd1 << (rqt_cu_l2 * 2)) - 10'd1;
+                        rqt_state        <= RQT_LUMA_FLUSH_PIX;
+                    end else begin
+                        rqt_walk_idx <= fl_next_walk;
+                        rqt_state    <= RQT_LUMA_FLUSH_MAP_RD;
+                    end
+                end
+                RQT_LUMA_FLUSH_PIX: begin
+                    rqt_flush_out_valid <= 1'b1;
+                    rqt_flush_out_pixel <= recon_y_ram[{flush_abs_y, flush_abs_x}];
+                    rqt_flush_out_x     <= flush_abs_x;
+                    rqt_flush_out_y     <= flush_abs_y;
+                    if (rqt_flush_idx == rqt_flush_max_m1) begin
+                        rqt_state <= RQT_LUMA_FLUSH_TAIL;
+                    end else begin
+                        rqt_flush_idx <= rqt_flush_idx + 10'd1;
+                    end
+                end
+                RQT_LUMA_FLUSH_TAIL: begin
+                    // 1-cycle gap so last flush pixel's orig_in_valid completes cleanly before Chroma starts
+                    rqt_walk_idx    <= 4'd0;
+                    rqt_chroma_comp <= 2'd1;
+                    rqt_state       <= RQT_CHROMA_LAUNCH;
+                end
+
+                // ---- Winning Chroma Leaf Walk (Cb/Cr matching winning Luma tree) ----
+                RQT_CHROMA_LAUNCH: begin
+                    rqt_cur_slot     <= cw_slot;
+                    rqt_cur_node     <= cw_node;
+                    tu_comp          <= rqt_chroma_comp;
+                    tu_size_log2     <= cw_l2;
+                    tu_x             <= cw_x;
+                    tu_y             <= cw_y;
+                    tu_is_last_in_cu <= cw_last_leaf && (rqt_chroma_comp == 2'd2);
+                    if (tu_valid && tu_ready_signal) begin
+                        tu_valid  <= 1'b0;
+                        rqt_state <= RQT_CHROMA_WAIT;
+                    end else begin
+                        tu_valid  <= 1'b1;
+                    end
+                end
+                RQT_CHROMA_WAIT: begin
+                    if (recon_out_valid && recon_out_last) begin
+                        if (rqt_chroma_comp == 2'd1) begin
+                            rqt_chroma_comp <= 2'd2;
+                            rqt_state       <= RQT_CHROMA_LAUNCH;
+                        end else if (!cw_last_leaf) begin
+                            rqt_walk_idx    <= cw_next_walk;
+                            rqt_chroma_comp <= 2'd1;
+                            rqt_state       <= RQT_CHROMA_LAUNCH;
+                        end else begin
+                            rqt_state       <= RQT_CU_FIN;
+                        end
+                    end
+                end
+
+                // ---- Finalize CU: dQP update, Merge-to-Skip check, cu_fifo push ----
+                RQT_CU_FIN: begin
+                    if (rqt_leaf_emit_dqp) begin
+                        ctu_dqp_coded <= 1'b1;
+                        last_coded_qp <= rqt_cu_eff_qp;
+                    end
+                    if (!rqt_leaf_promoted_skip) begin
+                        tq_cu_bank <= ~tq_cu_bank;
+                    end
+                    rqt_state <= RQT_IDLE;
+                end
+                default: rqt_state <= RQT_IDLE;
+            endcase
         end
     end
 
     // =========================================================================
     // 4-Entry CU Metadata FIFO + Neighbor Skip Tracking
-    // Decouples Mode Decision / Partitioner / TQ from CABAC syntax_cu/pred/coeff
+    // Decouples Mode Decision / Partitioner / RQT from CABAC syntax_cu/pred/coeff
     // =========================================================================
     wire [2:0] curr_cu_bx    = cu_x[5:3];
     wire [2:0] curr_cu_by    = cu_y[5:3];
     wire [3:0] curr_cu_bsize = 4'd8 >> cu_depth[1:0];
 
-    // Pending leaf CU metadata (latched on trigger_leaf_cu for deferred push at leaf_cu_tq_fin)
+    // Pending leaf CU metadata (latched on trigger_leaf_cu for deferred push at RQT_CU_FIN)
     reg [1:0]   pend_cu_depth;
     reg [1:0]   pend_cu_split_ctx;
     reg [1:0]   pend_cu_skip_ctx;
@@ -4524,9 +6963,13 @@ module hevc_encoder_top #(
     reg [2:0]   pend_cu_merge_idx;
     reg         pend_cu_is_intra;
     reg [5:0]   pend_cu_intra_mode;
+    reg         pend_cu_is_nxn;
+    reg [23:0]  pend_cu_nxn_modes;
     reg [2:0]   pend_cu_chroma_pm;
     reg [5:0]   pend_cu_left_intra;
     reg [5:0]   pend_cu_above_intra;
+    reg [5:0]   pend_cu_left2_intra;
+    reg [5:0]   pend_cu_above1_intra;
     reg signed [11:0] pend_cu_mvd_x;
     reg signed [11:0] pend_cu_mvd_y;
     reg [1:0]   pend_cu_inter_dir;
@@ -4534,6 +6977,18 @@ module hevc_encoder_top #(
     reg         pend_cu_mvp_flag_l1;
     reg signed [11:0] pend_cu_mvd_l1_x;
     reg signed [11:0] pend_cu_mvd_l1_y;
+    reg [2:0]   pend_cu_part_mode;
+    reg         pend_cu_pu0_merge;
+    reg [2:0]   pend_cu_pu0_merge_idx;
+    reg         pend_cu_pu1_merge;
+    reg [2:0]   pend_cu_pu1_merge_idx;
+    reg [1:0]   pend_cu_pu1_inter_dir;
+    reg         pend_cu_pu1_mvp_flag_l0;
+    reg         pend_cu_pu1_mvp_flag_l1;
+    reg signed [11:0] pend_cu_pu1_mvd_x;
+    reg signed [11:0] pend_cu_pu1_mvd_y;
+    reg signed [11:0] pend_cu_pu1_mvd_l1_x;
+    reg signed [11:0] pend_cu_pu1_mvd_l1_y;
     reg         pend_cu_is_last_in_ctu;
     reg [`CTU_COORD_WIDTH-1:0] pend_cu_ctu_x;
     reg [`CTU_COORD_WIDTH-1:0] pend_cu_ctu_y;
@@ -4558,8 +7013,8 @@ module hevc_encoder_top #(
     wire [1:0] cu_skip_ctx_w    = (skip_left_avail ? {1'b0, skip_left_val} : 2'd0) +
                                   (skip_above_avail ? {1'b0, skip_above_val} : 2'd0);
 
-    wire       leaf_cu_skip_commit  = (trigger_leaf_cu && md_eff_skip_flag) || leaf_cu_tq_fin;
-    wire       commit_skip_val      = (trigger_leaf_cu && md_eff_skip_flag) ? 1'b1 : leaf_promoted_skip;
+    wire       leaf_cu_skip_commit  = (trigger_leaf_cu && md_eff_skip_flag) || rqt_cu_fin_push;
+    wire       commit_skip_val      = (trigger_leaf_cu && md_eff_skip_flag) ? 1'b1 : rqt_leaf_promoted_skip;
     wire [2:0] commit_bx            = (trigger_leaf_cu && md_eff_skip_flag) ? curr_cu_bx : pend_cu_bx;
     wire [2:0] commit_by            = (trigger_leaf_cu && md_eff_skip_flag) ? curr_cu_by : pend_cu_by;
     wire [3:0] commit_bsize         = (trigger_leaf_cu && md_eff_skip_flag) ? curr_cu_bsize : pend_cu_bsize;
@@ -4612,21 +7067,33 @@ module hevc_encoder_top #(
         end
     end
 
-    // Neighbor intra mode tracking for CABAC intra MPM derivation
+    // Neighbor intra mode tracking for CABAC intra MPM derivation (4x4 granularity for 4B.1 PART_NxN)
     // Standard HEVC Clause 8.4.2 / HM getIntraDirPredictor
-    reg [5:0] ctu_intra_mode_map [0:7][0:7];
-    reg [5:0] left_col_intra_mode [0:7];
+    wire [3:0] curr_cu_bx4    = cu_x[5:2];
+    wire [3:0] curr_cu_by4    = cu_y[5:2];
+    wire [4:0] curr_cu_bsize4 = {curr_cu_bsize, 1'b0};
 
-    // Inside CTU: neighbor at (curr_cu_bx - 1, curr_cu_by)
+    wire [3:0] mpm_qry_bx4    = bup_active ? bup_node_x[5:2] : curr_cu_bx4;
+    wire [3:0] mpm_qry_by4    = bup_active ? bup_node_y[5:2] : curr_cu_by4;
+
+    reg [5:0] ctu_intra_mode_map [0:15][0:15];
+    reg [5:0] left_col_intra_mode [0:15];
+
+    // Inside CTU: neighbor at (mpm_qry_bx4 - 1, mpm_qry_by4)
     // Left boundary of CTU: across CTU if ctu_x > 0, else unavailable (DC=1)
-    wire [5:0] cu_left_intra_mode_w = (curr_cu_bx > 3'd0) ? ctu_intra_mode_map[curr_cu_bx - 3'd1][curr_cu_by]
-                                    : (ctu_x > 0)          ? left_col_intra_mode[curr_cu_by]
-                                    : 6'd1;
+    assign cu_left_intra_mode_w   = (mpm_qry_bx4 > 4'd0) ? ctu_intra_mode_map[mpm_qry_bx4 - 4'd1][mpm_qry_by4]
+                                  : (ctu_x > 0)          ? left_col_intra_mode[mpm_qry_by4]
+                                  : 6'd1;
+    assign cu_left2_intra_mode_w  = (mpm_qry_bx4 > 4'd0) ? ctu_intra_mode_map[mpm_qry_bx4 - 4'd1][mpm_qry_by4 + 4'd1]
+                                  : (ctu_x > 0)          ? left_col_intra_mode[mpm_qry_by4 + 4'd1]
+                                  : 6'd1;
 
-    // Inside CTU (curr_cu_by > 0): neighbor at (curr_cu_bx, curr_cu_by - 1).
-    // CTU top boundary (curr_cu_by == 0): above neighbor is ALWAYS unavailable (mode defaults to DC=1).
-    wire [5:0] cu_above_intra_mode_w = (curr_cu_by > 3'd0) ? ctu_intra_mode_map[curr_cu_bx][curr_cu_by - 3'd1]
-                                     : 6'd1;
+    // Inside CTU (mpm_qry_by4 > 0): neighbor at (mpm_qry_bx4, mpm_qry_by4 - 1).
+    // CTU top boundary (mpm_qry_by4 == 0): above neighbor is ALWAYS unavailable (mode defaults to DC=1).
+    assign cu_above_intra_mode_w  = (mpm_qry_by4 > 4'd0) ? ctu_intra_mode_map[mpm_qry_bx4][mpm_qry_by4 - 4'd1]
+                                  : 6'd1;
+    assign cu_above1_intra_mode_w = (mpm_qry_by4 > 4'd0) ? ctu_intra_mode_map[mpm_qry_bx4 + 4'd1][mpm_qry_by4 - 4'd1]
+                                  : 6'd1;
 
     // Shared MPM derivation (Clause 8.4.2 / HM getIntraDirPredictor) feeding both RMD and mode_decision
     wire [4:0] mpm_ang_off = cu_left_intra_mode_w[4:0] - 5'd2;
@@ -4656,30 +7123,39 @@ module hevc_encoder_top #(
     integer m_init_x, m_init_y;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            for (m_init_x = 0; m_init_x < 8; m_init_x = m_init_x + 1)
-                for (m_init_y = 0; m_init_y < 8; m_init_y = m_init_y + 1)
+            for (m_init_x = 0; m_init_x < 16; m_init_x = m_init_x + 1)
+                for (m_init_y = 0; m_init_y < 16; m_init_y = m_init_y + 1)
                     ctu_intra_mode_map[m_init_x][m_init_y] <= 6'd1;
-            for (m_init_y = 0; m_init_y < 8; m_init_y = m_init_y + 1)
+            for (m_init_y = 0; m_init_y < 16; m_init_y = m_init_y + 1)
                 left_col_intra_mode[m_init_y] <= 6'd1;
         end else if (gop_frame_start) begin
-            for (m_init_x = 0; m_init_x < 8; m_init_x = m_init_x + 1)
-                for (m_init_y = 0; m_init_y < 8; m_init_y = m_init_y + 1)
+            for (m_init_x = 0; m_init_x < 16; m_init_x = m_init_x + 1)
+                for (m_init_y = 0; m_init_y < 16; m_init_y = m_init_y + 1)
                     ctu_intra_mode_map[m_init_x][m_init_y] <= 6'd1;
-            for (m_init_y = 0; m_init_y < 8; m_init_y = m_init_y + 1)
+            for (m_init_y = 0; m_init_y < 16; m_init_y = m_init_y + 1)
                 left_col_intra_mode[m_init_y] <= 6'd1;
         end else if (ctu_done_pulse) begin
-            for (m_init_y = 0; m_init_y < 8; m_init_y = m_init_y + 1)
-                left_col_intra_mode[m_init_y] <= ctu_intra_mode_map[7][m_init_y];
-            for (m_init_x = 0; m_init_x < 8; m_init_x = m_init_x + 1)
-                for (m_init_y = 0; m_init_y < 8; m_init_y = m_init_y + 1)
+            for (m_init_y = 0; m_init_y < 16; m_init_y = m_init_y + 1)
+                left_col_intra_mode[m_init_y] <= ctu_intra_mode_map[15][m_init_y];
+            for (m_init_x = 0; m_init_x < 16; m_init_x = m_init_x + 1)
+                for (m_init_y = 0; m_init_y < 16; m_init_y = m_init_y + 1)
                     ctu_intra_mode_map[m_init_x][m_init_y] <= 6'd1;
         end else if (trigger_cu) begin
             if (leaf_cu_start) begin
-                for (m_init_x = 0; m_init_x < 8; m_init_x = m_init_x + 1) begin
-                    for (m_init_y = 0; m_init_y < 8; m_init_y = m_init_y + 1) begin
-                        if (m_init_x >= curr_cu_bx && m_init_x < curr_cu_bx + curr_cu_bsize &&
-                            m_init_y >= curr_cu_by && m_init_y < curr_cu_by + curr_cu_bsize) begin
-                            ctu_intra_mode_map[m_init_x][m_init_y] <= md_eff_is_intra ? md_eff_intra_mode : 6'd1;
+                for (m_init_x = 0; m_init_x < 16; m_init_x = m_init_x + 1) begin
+                    for (m_init_y = 0; m_init_y < 16; m_init_y = m_init_y + 1) begin
+                        if (m_init_x >= curr_cu_bx4 && m_init_x < curr_cu_bx4 + curr_cu_bsize4 &&
+                            m_init_y >= curr_cu_by4 && m_init_y < curr_cu_by4 + curr_cu_bsize4) begin
+                            if (md_eff_is_intra && md_eff_is_nxn) begin
+                                case ({m_init_y[0], m_init_x[0]})
+                                    2'd0: ctu_intra_mode_map[m_init_x][m_init_y] <= md_eff_intra_modes_nxn[5:0];
+                                    2'd1: ctu_intra_mode_map[m_init_x][m_init_y] <= md_eff_intra_modes_nxn[11:6];
+                                    2'd2: ctu_intra_mode_map[m_init_x][m_init_y] <= md_eff_intra_modes_nxn[17:12];
+                                    2'd3: ctu_intra_mode_map[m_init_x][m_init_y] <= md_eff_intra_modes_nxn[23:18];
+                                endcase
+                            end else begin
+                                ctu_intra_mode_map[m_init_x][m_init_y] <= md_eff_is_intra ? md_eff_intra_mode : 6'd1;
+                            end
                         end
                     end
                 end
@@ -4687,7 +7163,7 @@ module hevc_encoder_top #(
         end
     end
 
-    // CU Metadata FIFO arrays (4 entries)
+    // CU Metadata FIFO arrays (4 entries, extended for Phase 4A RQT 21-node trees)
     reg         cu_fifo_is_split        [0:3];
     reg [1:0]   cu_fifo_depth           [0:3];
     reg [1:0]   cu_fifo_split_ctx       [0:3];
@@ -4697,9 +7173,13 @@ module hevc_encoder_top #(
     reg [2:0]   cu_fifo_merge_idx       [0:3];
     reg         cu_fifo_is_intra        [0:3];
     reg [5:0]   cu_fifo_intra_mode      [0:3];
+    reg         cu_fifo_is_nxn          [0:3];
+    reg [23:0]  cu_fifo_nxn_modes       [0:3];
     reg [2:0]   cu_fifo_chroma_pm       [0:3];
     reg [5:0]   cu_fifo_left_intra      [0:3];
     reg [5:0]   cu_fifo_above_intra     [0:3];
+    reg [5:0]   cu_fifo_left2_intra     [0:3];
+    reg [5:0]   cu_fifo_above1_intra    [0:3];
     reg signed [11:0] cu_fifo_mvd_x     [0:3];
     reg signed [11:0] cu_fifo_mvd_y     [0:3];
     reg [1:0]   cu_fifo_inter_dir       [0:3];
@@ -4707,19 +7187,37 @@ module hevc_encoder_top #(
     reg         cu_fifo_mvp_flag_l1     [0:3];
     reg signed [11:0] cu_fifo_mvd_l1_x  [0:3];
     reg signed [11:0] cu_fifo_mvd_l1_y  [0:3];
+    reg [2:0]   cu_fifo_part_mode       [0:3];
+    reg         cu_fifo_pu0_merge       [0:3];
+    reg [2:0]   cu_fifo_pu0_merge_idx   [0:3];
+    reg         cu_fifo_pu1_merge       [0:3];
+    reg [2:0]   cu_fifo_pu1_merge_idx   [0:3];
+    reg [1:0]   cu_fifo_pu1_inter_dir   [0:3];
+    reg         cu_fifo_pu1_mvp_flag_l0 [0:3];
+    reg         cu_fifo_pu1_mvp_flag_l1 [0:3];
+    reg signed [11:0] cu_fifo_pu1_mvd_x    [0:3];
+    reg signed [11:0] cu_fifo_pu1_mvd_y    [0:3];
+    reg signed [11:0] cu_fifo_pu1_mvd_l1_x [0:3];
+    reg signed [11:0] cu_fifo_pu1_mvd_l1_y [0:3];
     reg         cu_fifo_is_last_in_ctu  [0:3];
-    reg         cu_fifo_cbf_cb          [0:3];
-    reg         cu_fifo_cbf_cr          [0:3];
     reg         cu_fifo_code_dqp        [0:3];
     reg signed [6:0] cu_fifo_dqp_val    [0:3];
     reg [`CTU_COORD_WIDTH-1:0] cu_fifo_ctu_x [0:3];
     reg [`CTU_COORD_WIDTH-1:0] cu_fifo_ctu_y [0:3];
     reg [1:0]   cu_fifo_slice_type      [0:3];
+    reg         cu_fifo_coeff_bank      [0:3];
+    reg         cu_fifo_uses_bank       [0:3];
+    reg [2:0]   cu_fifo_cu_l2           [0:3];
+    reg [1:0]   cu_fifo_max_depth       [0:3];
+    reg [4:0]   cu_fifo_split_mask      [0:3];
+    reg [20:0]  cu_fifo_cbf_cb_node     [0:3];
+    reg [20:0]  cu_fifo_cbf_cr_node     [0:3];
+    reg         cu_fifo_any_cbf         [0:3];
 
     reg [1:0]   cu_fifo_wr_ptr;
     reg [1:0]   cu_fifo_rd_ptr;
 
-    // Active CU registers held stable across CABAC_WAIT_CU_DONE .. CABAC_WAIT_COEFF_DONE
+    // Active CU registers held stable across CABAC_WAIT_CU_DONE .. CABAC_RQT_*
     reg         cabac_cu_is_split;
     reg [1:0]   cabac_cu_depth;
     reg [1:0]   cabac_cu_split_ctx;
@@ -4729,9 +7227,13 @@ module hevc_encoder_top #(
     reg [2:0]   cabac_cu_merge_idx;
     reg         cabac_cu_is_intra;
     reg [5:0]   cabac_cu_intra_mode;
+    reg         cabac_cu_is_nxn;
+    reg [23:0]  cabac_cu_nxn_modes;
     reg [2:0]   cabac_cu_chroma_pm;
     reg [5:0]   cabac_cu_left_intra;
     reg [5:0]   cabac_cu_above_intra;
+    reg [5:0]   cabac_cu_left2_intra;
+    reg [5:0]   cabac_cu_above1_intra;
     reg signed [11:0] cabac_cu_mvd_x;
     reg signed [11:0] cabac_cu_mvd_y;
     reg [1:0]   cabac_cu_inter_dir;
@@ -4739,17 +7241,33 @@ module hevc_encoder_top #(
     reg         cabac_cu_mvp_flag_l1;
     reg signed [11:0] cabac_cu_mvd_l1_x;
     reg signed [11:0] cabac_cu_mvd_l1_y;
+    reg [2:0]   cabac_cu_part_mode;
+    reg         cabac_cu_pu0_merge;
+    reg [2:0]   cabac_cu_pu0_merge_idx;
+    reg         cabac_cu_pu1_merge;
+    reg [2:0]   cabac_cu_pu1_merge_idx;
+    reg [1:0]   cabac_cu_pu1_inter_dir;
+    reg         cabac_cu_pu1_mvp_flag_l0;
+    reg         cabac_cu_pu1_mvp_flag_l1;
+    reg signed [11:0] cabac_cu_pu1_mvd_x;
+    reg signed [11:0] cabac_cu_pu1_mvd_y;
+    reg signed [11:0] cabac_cu_pu1_mvd_l1_x;
+    reg signed [11:0] cabac_cu_pu1_mvd_l1_y;
     reg         cabac_cu_is_last_in_ctu;
-    reg         cabac_cu_cbf_cb;
-    reg         cabac_cu_cbf_cr;
     reg         cabac_cu_code_dqp;
     reg signed [6:0] cabac_cu_dqp_val;
     reg [`CTU_COORD_WIDTH-1:0] cabac_cu_ctu_x;
     reg [`CTU_COORD_WIDTH-1:0] cabac_cu_ctu_y;
     reg [1:0]   cabac_cu_slice_type;
+    reg         cabac_cu_uses_bank;
+    reg [1:0]   cabac_cu_max_depth;
+    reg [4:0]   cabac_cu_split_mask;
+    reg [20:0]  cabac_cu_cbf_cb_node;
+    reg [20:0]  cabac_cu_cbf_cr_node;
+    reg         cabac_cu_any_cbf;
 
     wire        cu_fifo_push_imm = trigger_cu && (node_split_start || md_eff_skip_flag);
-    wire        cu_fifo_push     = cu_fifo_push_imm || leaf_cu_tq_fin;
+    wire        cu_fifo_push     = cu_fifo_push_imm || rqt_cu_fin_push;
     wire        cabac_cu_pop  = (cabac_state == CABAC_IDLE) && (cu_fifo_count > 3'd0) && !cabac_ctx_init_busy &&
                                 (cfg_sao_enable ? cabac_bin_wr_ready : ((cabac_be_state == CABAC_BE_IDLE) && (cabac_be_pending_cnt == 2'd0)));
     wire        cu_fifo_pop   = cabac_cu_pop;
@@ -4769,9 +7287,13 @@ module hevc_encoder_top #(
             cabac_cu_merge_idx      <= 3'd0;
             cabac_cu_is_intra       <= 1'b1;
             cabac_cu_intra_mode     <= 6'd0;
+            cabac_cu_is_nxn         <= 1'b0;
+            cabac_cu_nxn_modes      <= 24'd0;
             cabac_cu_chroma_pm      <= 3'd4;
             cabac_cu_left_intra     <= 6'd1;
             cabac_cu_above_intra    <= 6'd1;
+            cabac_cu_left2_intra    <= 6'd1;
+            cabac_cu_above1_intra   <= 6'd1;
             cabac_cu_mvd_x          <= 12'd0;
             cabac_cu_mvd_y          <= 12'd0;
             cabac_cu_inter_dir      <= 2'd0;
@@ -4779,14 +7301,32 @@ module hevc_encoder_top #(
             cabac_cu_mvp_flag_l1    <= 1'b0;
             cabac_cu_mvd_l1_x       <= 12'd0;
             cabac_cu_mvd_l1_y       <= 12'd0;
+            cabac_cu_part_mode      <= 3'd0;
+            cabac_cu_pu0_merge      <= 1'b0;
+            cabac_cu_pu0_merge_idx  <= 3'd0;
+            cabac_cu_pu1_merge      <= 1'b0;
+            cabac_cu_pu1_merge_idx  <= 3'd0;
+            cabac_cu_pu1_inter_dir  <= 2'd0;
+            cabac_cu_pu1_mvp_flag_l0<= 1'b0;
+            cabac_cu_pu1_mvp_flag_l1<= 1'b0;
+            cabac_cu_pu1_mvd_x      <= 12'sd0;
+            cabac_cu_pu1_mvd_y      <= 12'sd0;
+            cabac_cu_pu1_mvd_l1_x   <= 12'sd0;
+            cabac_cu_pu1_mvd_l1_y   <= 12'sd0;
             cabac_cu_is_last_in_ctu <= 1'b0;
-            cabac_cu_cbf_cb         <= 1'b0;
-            cabac_cu_cbf_cr         <= 1'b0;
             cabac_cu_code_dqp       <= 1'b0;
             cabac_cu_dqp_val        <= 7'sd0;
             cabac_cu_ctu_x          <= 0;
             cabac_cu_ctu_y          <= 0;
             cabac_cu_slice_type     <= SLICE_I;
+            cabac_cu_coeff_bank     <= 1'b0;
+            cabac_cu_uses_bank      <= 1'b0;
+            cabac_cu_l2             <= 3'd5;
+            cabac_cu_max_depth      <= 2'd2;
+            cabac_cu_split_mask     <= 5'd0;
+            cabac_cu_cbf_cb_node    <= 21'd0;
+            cabac_cu_cbf_cr_node    <= 21'd0;
+            cabac_cu_any_cbf        <= 1'b0;
             pend_cu_depth           <= 2'd1;
             pend_cu_split_ctx       <= 2'd0;
             pend_cu_skip_ctx        <= 2'd0;
@@ -4794,9 +7334,13 @@ module hevc_encoder_top #(
             pend_cu_merge_idx       <= 3'd0;
             pend_cu_is_intra        <= 1'b1;
             pend_cu_intra_mode      <= 6'd0;
+            pend_cu_is_nxn          <= 1'b0;
+            pend_cu_nxn_modes       <= 24'd0;
             pend_cu_chroma_pm       <= 3'd4;
             pend_cu_left_intra      <= 6'd1;
             pend_cu_above_intra     <= 6'd1;
+            pend_cu_left2_intra     <= 6'd1;
+            pend_cu_above1_intra    <= 6'd1;
             pend_cu_mvd_x           <= 12'sd0;
             pend_cu_mvd_y           <= 12'sd0;
             pend_cu_inter_dir       <= 2'd0;
@@ -4804,6 +7348,18 @@ module hevc_encoder_top #(
             pend_cu_mvp_flag_l1     <= 1'b0;
             pend_cu_mvd_l1_x        <= 12'sd0;
             pend_cu_mvd_l1_y        <= 12'sd0;
+            pend_cu_part_mode       <= 3'd0;
+            pend_cu_pu0_merge       <= 1'b0;
+            pend_cu_pu0_merge_idx   <= 3'd0;
+            pend_cu_pu1_merge       <= 1'b0;
+            pend_cu_pu1_merge_idx   <= 3'd0;
+            pend_cu_pu1_inter_dir   <= 2'd0;
+            pend_cu_pu1_mvp_flag_l0 <= 1'b0;
+            pend_cu_pu1_mvp_flag_l1 <= 1'b0;
+            pend_cu_pu1_mvd_x       <= 12'sd0;
+            pend_cu_pu1_mvd_y       <= 12'sd0;
+            pend_cu_pu1_mvd_l1_x    <= 12'sd0;
+            pend_cu_pu1_mvd_l1_y    <= 12'sd0;
             pend_cu_is_last_in_ctu  <= 1'b0;
             pend_cu_ctu_x           <= 0;
             pend_cu_ctu_y           <= 0;
@@ -4821,9 +7377,13 @@ module hevc_encoder_top #(
                 cu_fifo_merge_idx[cf_i]      <= 3'd0;
                 cu_fifo_is_intra[cf_i]       <= 1'b1;
                 cu_fifo_intra_mode[cf_i]     <= 6'd0;
+                cu_fifo_is_nxn[cf_i]         <= 1'b0;
+                cu_fifo_nxn_modes[cf_i]      <= 24'd0;
                 cu_fifo_chroma_pm[cf_i]      <= 3'd4;
                 cu_fifo_left_intra[cf_i]     <= 6'd1;
                 cu_fifo_above_intra[cf_i]    <= 6'd1;
+                cu_fifo_left2_intra[cf_i]    <= 6'd1;
+                cu_fifo_above1_intra[cf_i]   <= 6'd1;
                 cu_fifo_mvd_x[cf_i]          <= 12'd0;
                 cu_fifo_mvd_y[cf_i]          <= 12'd0;
                 cu_fifo_inter_dir[cf_i]      <= 2'd0;
@@ -4831,25 +7391,44 @@ module hevc_encoder_top #(
                 cu_fifo_mvp_flag_l1[cf_i]    <= 1'b0;
                 cu_fifo_mvd_l1_x[cf_i]       <= 12'd0;
                 cu_fifo_mvd_l1_y[cf_i]       <= 12'd0;
+                cu_fifo_part_mode[cf_i]      <= 3'd0;
+                cu_fifo_pu0_merge[cf_i]      <= 1'b0;
+                cu_fifo_pu0_merge_idx[cf_i]  <= 3'd0;
+                cu_fifo_pu1_merge[cf_i]      <= 1'b0;
+                cu_fifo_pu1_merge_idx[cf_i]  <= 3'd0;
+                cu_fifo_pu1_inter_dir[cf_i]  <= 2'd0;
+                cu_fifo_pu1_mvp_flag_l0[cf_i]<= 1'b0;
+                cu_fifo_pu1_mvp_flag_l1[cf_i]<= 1'b0;
+                cu_fifo_pu1_mvd_x[cf_i]      <= 12'sd0;
+                cu_fifo_pu1_mvd_y[cf_i]      <= 12'sd0;
+                cu_fifo_pu1_mvd_l1_x[cf_i]   <= 12'sd0;
+                cu_fifo_pu1_mvd_l1_y[cf_i]   <= 12'sd0;
                 cu_fifo_is_last_in_ctu[cf_i] <= 1'b0;
-                cu_fifo_cbf_cb[cf_i]         <= 1'b0;
-                cu_fifo_cbf_cr[cf_i]         <= 1'b0;
                 cu_fifo_code_dqp[cf_i]       <= 1'b0;
                 cu_fifo_dqp_val[cf_i]        <= 7'sd0;
                 cu_fifo_ctu_x[cf_i]          <= 0;
                 cu_fifo_ctu_y[cf_i]          <= 0;
                 cu_fifo_slice_type[cf_i]     <= SLICE_I;
+                cu_fifo_coeff_bank[cf_i]     <= 1'b0;
+                cu_fifo_uses_bank[cf_i]      <= 1'b0;
+                cu_fifo_cu_l2[cf_i]          <= 3'd5;
+                cu_fifo_max_depth[cf_i]      <= 2'd2;
+                cu_fifo_split_mask[cf_i]     <= 5'd0;
+                cu_fifo_cbf_cb_node[cf_i]    <= 21'd0;
+                cu_fifo_cbf_cr_node[cf_i]    <= 21'd0;
+                cu_fifo_any_cbf[cf_i]        <= 1'b0;
             end
         end else if (ctu_frame_start) begin
             cu_fifo_wr_ptr          <= 2'd0;
             cu_fifo_rd_ptr          <= 2'd0;
             cu_fifo_count           <= 3'd0;
             cabac_cu_is_split       <= 1'b0;
+            cabac_cu_part_mode      <= 3'd0;
             cabac_cu_is_last_in_ctu <= 1'b0;
-            cabac_cu_cbf_cb         <= 1'b0;
-            cabac_cu_cbf_cr         <= 1'b0;
             cabac_cu_code_dqp       <= 1'b0;
             cabac_cu_dqp_val        <= 7'sd0;
+            cabac_cu_uses_bank      <= 1'b0;
+            cabac_cu_any_cbf        <= 1'b0;
         end else begin
             if (trigger_leaf_cu && !md_eff_skip_flag) begin
                 pend_cu_depth          <= cu_depth[1:0];
@@ -4859,9 +7438,13 @@ module hevc_encoder_top #(
                 pend_cu_merge_idx      <= md_eff_merge_idx;
                 pend_cu_is_intra       <= md_eff_is_intra;
                 pend_cu_intra_mode     <= md_eff_intra_mode;
+                pend_cu_is_nxn         <= md_eff_is_nxn;
+                pend_cu_nxn_modes      <= md_eff_intra_modes_nxn;
                 pend_cu_chroma_pm      <= md_eff_chroma_pred_mode;
                 pend_cu_left_intra     <= cu_left_intra_mode_w;
                 pend_cu_above_intra    <= cu_above_intra_mode_w;
+                pend_cu_left2_intra    <= cu_left2_intra_mode_w;
+                pend_cu_above1_intra   <= cu_above1_intra_mode_w;
                 pend_cu_mvd_x          <= md_cu_eff_mvd_l0_x;
                 pend_cu_mvd_y          <= md_cu_eff_mvd_l0_y;
                 pend_cu_inter_dir      <= md_cu_eff_inter_dir;
@@ -4869,6 +7452,18 @@ module hevc_encoder_top #(
                 pend_cu_mvp_flag_l1    <= md_cu_eff_mvp_l1;
                 pend_cu_mvd_l1_x       <= md_cu_eff_mvd_l1_x;
                 pend_cu_mvd_l1_y       <= md_cu_eff_mvd_l1_y;
+                pend_cu_part_mode      <= md_eff_part_mode;
+                pend_cu_pu0_merge      <= md_is_subpu ? spu_best_pu0_merge     : md_eff_merge_flag;
+                pend_cu_pu0_merge_idx  <= md_is_subpu ? spu_best_pu0_merge_idx : md_eff_merge_idx;
+                pend_cu_pu1_merge      <= spu_best_pu1_merge;
+                pend_cu_pu1_merge_idx  <= spu_best_pu1_merge_idx;
+                pend_cu_pu1_inter_dir  <= spu_best_pu1_dir;
+                pend_cu_pu1_mvp_flag_l0<= spu_best_pu1_mvp0;
+                pend_cu_pu1_mvp_flag_l1<= spu_best_pu1_mvp1;
+                pend_cu_pu1_mvd_x      <= spu_best_pu1_mvd0_x;
+                pend_cu_pu1_mvd_y      <= spu_best_pu1_mvd0_y;
+                pend_cu_pu1_mvd_l1_x   <= spu_best_pu1_mvd1_x;
+                pend_cu_pu1_mvd_l1_y   <= spu_best_pu1_mvd1_y;
                 pend_cu_is_last_in_ctu <= cu_is_last_in_ctu;
                 pend_cu_ctu_x          <= ctu_x;
                 pend_cu_ctu_y          <= ctu_y;
@@ -4887,9 +7482,13 @@ module hevc_encoder_top #(
                 cu_fifo_merge_idx[cu_fifo_wr_ptr]      <= md_eff_merge_idx;
                 cu_fifo_is_intra[cu_fifo_wr_ptr]       <= md_eff_is_intra;
                 cu_fifo_intra_mode[cu_fifo_wr_ptr]     <= md_eff_intra_mode;
+                cu_fifo_is_nxn[cu_fifo_wr_ptr]         <= md_eff_is_nxn;
+                cu_fifo_nxn_modes[cu_fifo_wr_ptr]      <= md_eff_intra_modes_nxn;
                 cu_fifo_chroma_pm[cu_fifo_wr_ptr]      <= md_eff_chroma_pred_mode;
                 cu_fifo_left_intra[cu_fifo_wr_ptr]     <= cu_left_intra_mode_w;
                 cu_fifo_above_intra[cu_fifo_wr_ptr]    <= cu_above_intra_mode_w;
+                cu_fifo_left2_intra[cu_fifo_wr_ptr]    <= cu_left2_intra_mode_w;
+                cu_fifo_above1_intra[cu_fifo_wr_ptr]   <= cu_above1_intra_mode_w;
                 cu_fifo_mvd_x[cu_fifo_wr_ptr]          <= md_cu_eff_mvd_l0_x;
                 cu_fifo_mvd_y[cu_fifo_wr_ptr]          <= md_cu_eff_mvd_l0_y;
                 cu_fifo_inter_dir[cu_fifo_wr_ptr]      <= md_cu_eff_inter_dir;
@@ -4897,28 +7496,50 @@ module hevc_encoder_top #(
                 cu_fifo_mvp_flag_l1[cu_fifo_wr_ptr]    <= md_cu_eff_mvp_l1;
                 cu_fifo_mvd_l1_x[cu_fifo_wr_ptr]       <= md_cu_eff_mvd_l1_x;
                 cu_fifo_mvd_l1_y[cu_fifo_wr_ptr]       <= md_cu_eff_mvd_l1_y;
+                cu_fifo_part_mode[cu_fifo_wr_ptr]      <= md_eff_part_mode;
+                cu_fifo_pu0_merge[cu_fifo_wr_ptr]      <= md_is_subpu ? spu_best_pu0_merge     : md_eff_merge_flag;
+                cu_fifo_pu0_merge_idx[cu_fifo_wr_ptr]  <= md_is_subpu ? spu_best_pu0_merge_idx : md_eff_merge_idx;
+                cu_fifo_pu1_merge[cu_fifo_wr_ptr]      <= spu_best_pu1_merge;
+                cu_fifo_pu1_merge_idx[cu_fifo_wr_ptr]  <= spu_best_pu1_merge_idx;
+                cu_fifo_pu1_inter_dir[cu_fifo_wr_ptr]  <= spu_best_pu1_dir;
+                cu_fifo_pu1_mvp_flag_l0[cu_fifo_wr_ptr]<= spu_best_pu1_mvp0;
+                cu_fifo_pu1_mvp_flag_l1[cu_fifo_wr_ptr]<= spu_best_pu1_mvp1;
+                cu_fifo_pu1_mvd_x[cu_fifo_wr_ptr]      <= spu_best_pu1_mvd0_x;
+                cu_fifo_pu1_mvd_y[cu_fifo_wr_ptr]      <= spu_best_pu1_mvd0_y;
+                cu_fifo_pu1_mvd_l1_x[cu_fifo_wr_ptr]   <= spu_best_pu1_mvd1_x;
+                cu_fifo_pu1_mvd_l1_y[cu_fifo_wr_ptr]   <= spu_best_pu1_mvd1_y;
                 cu_fifo_is_last_in_ctu[cu_fifo_wr_ptr] <= leaf_cu_start && cu_is_last_in_ctu;
-                cu_fifo_cbf_cb[cu_fifo_wr_ptr]         <= 1'b0;
-                cu_fifo_cbf_cr[cu_fifo_wr_ptr]         <= 1'b0;
                 cu_fifo_code_dqp[cu_fifo_wr_ptr]       <= 1'b0;
                 cu_fifo_dqp_val[cu_fifo_wr_ptr]        <= 7'sd0;
                 cu_fifo_ctu_x[cu_fifo_wr_ptr]          <= ctu_x;
                 cu_fifo_ctu_y[cu_fifo_wr_ptr]          <= ctu_y;
                 cu_fifo_slice_type[cu_fifo_wr_ptr]     <= ctu_slice_type;
+                cu_fifo_coeff_bank[cu_fifo_wr_ptr]     <= 1'b0;
+                cu_fifo_uses_bank[cu_fifo_wr_ptr]      <= 1'b0;
+                cu_fifo_cu_l2[cu_fifo_wr_ptr]          <= next_trigger_cu_l2;
+                cu_fifo_max_depth[cu_fifo_wr_ptr]      <= eff_rqt_max_depth;
+                cu_fifo_split_mask[cu_fifo_wr_ptr]     <= 5'd0;
+                cu_fifo_cbf_cb_node[cu_fifo_wr_ptr]    <= 21'd0;
+                cu_fifo_cbf_cr_node[cu_fifo_wr_ptr]    <= 21'd0;
+                cu_fifo_any_cbf[cu_fifo_wr_ptr]        <= 1'b0;
                 cu_fifo_wr_ptr                         <= cu_fifo_wr_ptr + 2'd1;
-            end else if (leaf_cu_tq_fin) begin
+            end else if (rqt_cu_fin_push) begin
                 cu_fifo_is_split[cu_fifo_wr_ptr]       <= 1'b0;
                 cu_fifo_depth[cu_fifo_wr_ptr]          <= pend_cu_depth;
                 cu_fifo_split_ctx[cu_fifo_wr_ptr]      <= pend_cu_split_ctx;
-                cu_fifo_skip[cu_fifo_wr_ptr]           <= leaf_promoted_skip;
+                cu_fifo_skip[cu_fifo_wr_ptr]           <= rqt_leaf_promoted_skip;
                 cu_fifo_skip_ctx[cu_fifo_wr_ptr]       <= pend_cu_skip_ctx;
                 cu_fifo_merge[cu_fifo_wr_ptr]          <= pend_cu_merge;
                 cu_fifo_merge_idx[cu_fifo_wr_ptr]      <= pend_cu_merge_idx;
                 cu_fifo_is_intra[cu_fifo_wr_ptr]       <= pend_cu_is_intra;
                 cu_fifo_intra_mode[cu_fifo_wr_ptr]     <= pend_cu_intra_mode;
+                cu_fifo_is_nxn[cu_fifo_wr_ptr]         <= pend_cu_is_nxn;
+                cu_fifo_nxn_modes[cu_fifo_wr_ptr]      <= pend_cu_nxn_modes;
                 cu_fifo_chroma_pm[cu_fifo_wr_ptr]      <= pend_cu_chroma_pm;
                 cu_fifo_left_intra[cu_fifo_wr_ptr]     <= pend_cu_left_intra;
                 cu_fifo_above_intra[cu_fifo_wr_ptr]    <= pend_cu_above_intra;
+                cu_fifo_left2_intra[cu_fifo_wr_ptr]    <= pend_cu_left2_intra;
+                cu_fifo_above1_intra[cu_fifo_wr_ptr]   <= pend_cu_above1_intra;
                 cu_fifo_mvd_x[cu_fifo_wr_ptr]          <= pend_cu_mvd_x;
                 cu_fifo_mvd_y[cu_fifo_wr_ptr]          <= pend_cu_mvd_y;
                 cu_fifo_inter_dir[cu_fifo_wr_ptr]      <= pend_cu_inter_dir;
@@ -4926,14 +7547,32 @@ module hevc_encoder_top #(
                 cu_fifo_mvp_flag_l1[cu_fifo_wr_ptr]    <= pend_cu_mvp_flag_l1;
                 cu_fifo_mvd_l1_x[cu_fifo_wr_ptr]       <= pend_cu_mvd_l1_x;
                 cu_fifo_mvd_l1_y[cu_fifo_wr_ptr]       <= pend_cu_mvd_l1_y;
+                cu_fifo_part_mode[cu_fifo_wr_ptr]      <= pend_cu_part_mode;
+                cu_fifo_pu0_merge[cu_fifo_wr_ptr]      <= pend_cu_pu0_merge;
+                cu_fifo_pu0_merge_idx[cu_fifo_wr_ptr]  <= pend_cu_pu0_merge_idx;
+                cu_fifo_pu1_merge[cu_fifo_wr_ptr]      <= pend_cu_pu1_merge;
+                cu_fifo_pu1_merge_idx[cu_fifo_wr_ptr]  <= pend_cu_pu1_merge_idx;
+                cu_fifo_pu1_inter_dir[cu_fifo_wr_ptr]  <= pend_cu_pu1_inter_dir;
+                cu_fifo_pu1_mvp_flag_l0[cu_fifo_wr_ptr]<= pend_cu_pu1_mvp_flag_l0;
+                cu_fifo_pu1_mvp_flag_l1[cu_fifo_wr_ptr]<= pend_cu_pu1_mvp_flag_l1;
+                cu_fifo_pu1_mvd_x[cu_fifo_wr_ptr]      <= pend_cu_pu1_mvd_x;
+                cu_fifo_pu1_mvd_y[cu_fifo_wr_ptr]      <= pend_cu_pu1_mvd_y;
+                cu_fifo_pu1_mvd_l1_x[cu_fifo_wr_ptr]   <= pend_cu_pu1_mvd_l1_x;
+                cu_fifo_pu1_mvd_l1_y[cu_fifo_wr_ptr]   <= pend_cu_pu1_mvd_l1_y;
                 cu_fifo_is_last_in_ctu[cu_fifo_wr_ptr] <= pend_cu_is_last_in_ctu;
-                cu_fifo_cbf_cb[cu_fifo_wr_ptr]         <= leaf_promoted_skip ? 1'b0 : cu_cb_cbf;
-                cu_fifo_cbf_cr[cu_fifo_wr_ptr]         <= leaf_promoted_skip ? 1'b0 : final_tu_nz;
-                cu_fifo_code_dqp[cu_fifo_wr_ptr]       <= leaf_emit_dqp;
-                cu_fifo_dqp_val[cu_fifo_wr_ptr]        <= leaf_emit_dqp ? leaf_dqp_val : 7'sd0;
+                cu_fifo_code_dqp[cu_fifo_wr_ptr]       <= rqt_leaf_emit_dqp;
+                cu_fifo_dqp_val[cu_fifo_wr_ptr]        <= rqt_leaf_emit_dqp ? rqt_leaf_dqp_val : 7'sd0;
                 cu_fifo_ctu_x[cu_fifo_wr_ptr]          <= pend_cu_ctu_x;
                 cu_fifo_ctu_y[cu_fifo_wr_ptr]          <= pend_cu_ctu_y;
                 cu_fifo_slice_type[cu_fifo_wr_ptr]     <= pend_cu_slice_type;
+                cu_fifo_coeff_bank[cu_fifo_wr_ptr]     <= tq_cu_bank;
+                cu_fifo_uses_bank[cu_fifo_wr_ptr]      <= !rqt_leaf_promoted_skip;
+                cu_fifo_cu_l2[cu_fifo_wr_ptr]          <= rqt_cu_l2;
+                cu_fifo_max_depth[cu_fifo_wr_ptr]      <= rqt_cu_max_depth;
+                cu_fifo_split_mask[cu_fifo_wr_ptr]     <= rqt_split_mask;
+                cu_fifo_cbf_cb_node[cu_fifo_wr_ptr]    <= rqt_cbf_cb_final_w;
+                cu_fifo_cbf_cr_node[cu_fifo_wr_ptr]    <= rqt_cbf_cr_final_w;
+                cu_fifo_any_cbf[cu_fifo_wr_ptr]        <= rqt_leaf_any_cbf;
                 cu_fifo_wr_ptr                         <= cu_fifo_wr_ptr + 2'd1;
             end
             if (cu_fifo_pop) begin
@@ -4946,9 +7585,13 @@ module hevc_encoder_top #(
                 cabac_cu_merge_idx      <= cu_fifo_merge_idx[cu_fifo_rd_ptr];
                 cabac_cu_is_intra       <= cu_fifo_is_intra[cu_fifo_rd_ptr];
                 cabac_cu_intra_mode     <= cu_fifo_intra_mode[cu_fifo_rd_ptr];
+                cabac_cu_is_nxn         <= cu_fifo_is_nxn[cu_fifo_rd_ptr];
+                cabac_cu_nxn_modes      <= cu_fifo_nxn_modes[cu_fifo_rd_ptr];
                 cabac_cu_chroma_pm      <= cu_fifo_chroma_pm[cu_fifo_rd_ptr];
                 cabac_cu_left_intra     <= cu_fifo_left_intra[cu_fifo_rd_ptr];
                 cabac_cu_above_intra    <= cu_fifo_above_intra[cu_fifo_rd_ptr];
+                cabac_cu_left2_intra    <= cu_fifo_left2_intra[cu_fifo_rd_ptr];
+                cabac_cu_above1_intra   <= cu_fifo_above1_intra[cu_fifo_rd_ptr];
                 cabac_cu_mvd_x          <= cu_fifo_mvd_x[cu_fifo_rd_ptr];
                 cabac_cu_mvd_y          <= cu_fifo_mvd_y[cu_fifo_rd_ptr];
                 cabac_cu_inter_dir      <= cu_fifo_inter_dir[cu_fifo_rd_ptr];
@@ -4956,14 +7599,32 @@ module hevc_encoder_top #(
                 cabac_cu_mvp_flag_l1    <= cu_fifo_mvp_flag_l1[cu_fifo_rd_ptr];
                 cabac_cu_mvd_l1_x       <= cu_fifo_mvd_l1_x[cu_fifo_rd_ptr];
                 cabac_cu_mvd_l1_y       <= cu_fifo_mvd_l1_y[cu_fifo_rd_ptr];
+                cabac_cu_part_mode      <= cu_fifo_part_mode[cu_fifo_rd_ptr];
+                cabac_cu_pu0_merge      <= cu_fifo_pu0_merge[cu_fifo_rd_ptr];
+                cabac_cu_pu0_merge_idx  <= cu_fifo_pu0_merge_idx[cu_fifo_rd_ptr];
+                cabac_cu_pu1_merge      <= cu_fifo_pu1_merge[cu_fifo_rd_ptr];
+                cabac_cu_pu1_merge_idx  <= cu_fifo_pu1_merge_idx[cu_fifo_rd_ptr];
+                cabac_cu_pu1_inter_dir  <= cu_fifo_pu1_inter_dir[cu_fifo_rd_ptr];
+                cabac_cu_pu1_mvp_flag_l0<= cu_fifo_pu1_mvp_flag_l0[cu_fifo_rd_ptr];
+                cabac_cu_pu1_mvp_flag_l1<= cu_fifo_pu1_mvp_flag_l1[cu_fifo_rd_ptr];
+                cabac_cu_pu1_mvd_x      <= cu_fifo_pu1_mvd_x[cu_fifo_rd_ptr];
+                cabac_cu_pu1_mvd_y      <= cu_fifo_pu1_mvd_y[cu_fifo_rd_ptr];
+                cabac_cu_pu1_mvd_l1_x   <= cu_fifo_pu1_mvd_l1_x[cu_fifo_rd_ptr];
+                cabac_cu_pu1_mvd_l1_y   <= cu_fifo_pu1_mvd_l1_y[cu_fifo_rd_ptr];
                 cabac_cu_is_last_in_ctu <= cu_fifo_is_last_in_ctu[cu_fifo_rd_ptr];
-                cabac_cu_cbf_cb         <= cu_fifo_cbf_cb[cu_fifo_rd_ptr];
-                cabac_cu_cbf_cr         <= cu_fifo_cbf_cr[cu_fifo_rd_ptr];
                 cabac_cu_code_dqp       <= cu_fifo_code_dqp[cu_fifo_rd_ptr];
                 cabac_cu_dqp_val        <= cu_fifo_dqp_val[cu_fifo_rd_ptr];
                 cabac_cu_ctu_x          <= cu_fifo_ctu_x[cu_fifo_rd_ptr];
                 cabac_cu_ctu_y          <= cu_fifo_ctu_y[cu_fifo_rd_ptr];
                 cabac_cu_slice_type     <= cu_fifo_slice_type[cu_fifo_rd_ptr];
+                cabac_cu_coeff_bank     <= cu_fifo_coeff_bank[cu_fifo_rd_ptr];
+                cabac_cu_uses_bank      <= cu_fifo_uses_bank[cu_fifo_rd_ptr];
+                cabac_cu_l2             <= cu_fifo_cu_l2[cu_fifo_rd_ptr];
+                cabac_cu_max_depth      <= cu_fifo_max_depth[cu_fifo_rd_ptr];
+                cabac_cu_split_mask     <= cu_fifo_split_mask[cu_fifo_rd_ptr];
+                cabac_cu_cbf_cb_node    <= cu_fifo_cbf_cb_node[cu_fifo_rd_ptr];
+                cabac_cu_cbf_cr_node    <= cu_fifo_cbf_cr_node[cu_fifo_rd_ptr];
+                cabac_cu_any_cbf        <= cu_fifo_any_cbf[cu_fifo_rd_ptr];
                 cu_fifo_rd_ptr          <= cu_fifo_rd_ptr + 2'd1;
             end
             case ({cu_fifo_push, cu_fifo_pop})
@@ -4975,19 +7636,106 @@ module hevc_encoder_top #(
     end
 
     // =========================================================================
-    // CABAC Frontend & Backend Split FSMs (Phase B2 CTU Ping-Pong)
+    // CABAC Frontend (21-Node RQT Stack Walker) & Backend Split FSMs
     // FE encodes syntax_cu/pred/coeff into active ctu_bin_ram bank;
     // BE encodes syntax_sao, drains completed ctu_bin_ram bank, emits TRM.
     // =========================================================================
     assign cabac_bin_drain_en = (cabac_be_state == CABAC_BE_DRAIN);
 
+    // 8-entry iterative DFS stack for 21-node RQT quadtree
+    reg [4:0]  rqt_stk_node     [0:7];
+    reg [1:0]  rqt_stk_tr_depth [0:7];
+    reg [1:0]  rqt_stk_blk_idx  [0:7];
+    reg [2:0]  rqt_stk_log2     [0:7];
+    reg        rqt_stk_p_cb     [0:7];
+    reg        rqt_stk_p_cr     [0:7];
+    reg [3:0]  rqt_stk_slot     [0:7];
+    reg [3:0]  rqt_stk_ptr;
+
+    // Registered syntax_coeff request & parameter registers
+    reg        cabac_rqt_req;
+    reg        cabac_rqt_dqp_pending;
+    reg        cabac_cur_cbf;
+    reg        cabac_cur_ts;
+    reg [1:0]  cabac_cur_scan_mode;
+    reg [9:0]  cabac_cur_last_pos;
+    reg [63:0] cabac_cur_cg_mask;
+    reg [2:0]  cabac_cur_tu_l2;
+    reg        cabac_cur_emit_root;
+    reg        cabac_cur_hdr_only;
+    reg [1:0]  cabac_cur_tr_depth;
+    reg        cabac_cur_emit_split;
+    reg        cabac_cur_split_val;
+    reg        cabac_cur_emit_cb;
+    reg        cabac_cur_emit_cr;
+    reg        cabac_cur_infer_luma;
+    reg        cabac_cur_valid_cbf;
+    reg        cabac_cur_node_cb;
+    reg        cabac_cur_node_cr;
+    reg [3:0]  cabac_cur_c_slot;
+    reg [2:0]  cabac_cur_chroma_l2;
+    reg        cabac_cur_need_chroma;
+
+    // Stack-top combinational decode
+    wire [2:0] cabac_top_idx  = rqt_stk_ptr[2:0] - 3'd1;
+    wire [4:0] cabac_top_node = rqt_stk_node[cabac_top_idx];
+    wire [1:0] cabac_top_td   = rqt_stk_tr_depth[cabac_top_idx];
+    wire [1:0] cabac_top_blk  = rqt_stk_blk_idx[cabac_top_idx];
+    wire [2:0] cabac_top_l2   = rqt_stk_log2[cabac_top_idx];
+    wire       cabac_top_pcb  = rqt_stk_p_cb[cabac_top_idx];
+    wire       cabac_top_pcr  = rqt_stk_p_cr[cabac_top_idx];
+    wire [3:0] cabac_top_slot = rqt_stk_slot[cabac_top_idx];
+
+    wire       cabac_top_split      = (cabac_top_node <= 5'd4) ? cabac_cu_split_mask[cabac_top_node[2:0]] : 1'b0;
+    wire       cabac_top_cb         = cabac_cu_cbf_cb_node[cabac_top_node];
+    wire       cabac_top_cr         = cabac_cu_cbf_cr_node[cabac_top_node];
+    wire       cabac_top_emit_split = (cabac_top_l2 > 3'd2) && (cabac_top_td < cabac_cu_max_depth) &&
+                                      !(cabac_cu_is_intra && cabac_cu_is_nxn && (cabac_top_td == 2'd0));
+    wire       cabac_top_emit_cb    = (cabac_top_l2 > 3'd2) && ((cabac_top_td == 2'd0) || cabac_top_pcb);
+    wire       cabac_top_emit_cr    = (cabac_top_l2 > 3'd2) && ((cabac_top_td == 2'd0) || cabac_top_pcr);
+    wire       cabac_top_eff_cb     = (cabac_top_l2 > 3'd2) ? cabac_top_cb : cabac_top_pcb;
+    wire       cabac_top_eff_cr     = (cabac_top_l2 > 3'd2) ? cabac_top_cr : cabac_top_pcr;
+    wire [3:0] cabac_top_c_slot     = (cabac_cu_l2 == 3'd3)  ? 4'd0 :
+                                      (cabac_top_l2 == 3'd2) ? {cabac_top_slot[3:2], 2'd0} : cabac_top_slot;
+    wire       cabac_top_need_c     = (cabac_top_l2 > 3'd2) || (cabac_top_blk == 2'd3);
+
+    wire [1:0] cabac_next_meta_comp = (cabac_state == CABAC_RQT_WAIT_COEFF && cabac_coeff_done && !cabac_cur_hdr_only)
+                                    ? (((cabac_cur_comp == 2'd0) && cabac_cur_need_chroma && cabac_cur_node_cb) ? 2'd1 : 2'd2)
+                                    : 2'd0;
+    wire [3:0] cabac_next_meta_slot = (cabac_state == CABAC_RQT_WAIT_COEFF) ? cabac_cur_c_slot : cabac_top_slot;
+    always @(*) cabac_meta_rd_addr = {cabac_next_meta_comp, cabac_next_meta_slot};
+
+    wire [77:0] cabac_meta_word = cabac_cu_coeff_bank ? meta_rdata_1 : meta_rdata_0;
+
+    wire cabac_wait_has_cb   = (cabac_cur_comp == 2'd0) && cabac_cur_need_chroma && cabac_cur_node_cb;
+    wire cabac_wait_has_cr   = (cabac_cur_comp != 2'd2) && cabac_cur_need_chroma && cabac_cur_node_cr;
+    wire cabac_cu_finishing  = ((cabac_state == CABAC_WAIT_CU_DONE) && cabac_cu_done && (cabac_cu_is_split || cabac_cu_skip)) ||
+                               ((cabac_state == CABAC_RQT_ROOT)     && cabac_coeff_done && !cabac_cu_any_cbf) ||
+                               ((cabac_state == CABAC_RQT_WAIT_COEFF) && cabac_coeff_done && !cabac_cur_hdr_only &&
+                                !cabac_wait_has_cb && !cabac_wait_has_cr && (rqt_stk_ptr == 4'd0));
+
+    // 2-bank coeff/meta ownership tracking (TQ allocates on RQT_CU_FIN, CABAC_FE releases on cabac_cu_finishing)
+    wire cu_bank_set_en = rqt_cu_fin_push && !rqt_leaf_promoted_skip;
+    wire cu_bank_clr_en = cabac_cu_finishing && cabac_cu_uses_bank;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            cu_bank_in_use <= 2'b00;
+        end else if (ctu_frame_start) begin
+            cu_bank_in_use <= 2'b00;
+        end else begin
+            if (cu_bank_set_en && !tq_cu_bank) cu_bank_in_use[0] <= 1'b1;
+            else if (cu_bank_clr_en && !cabac_cu_coeff_bank) cu_bank_in_use[0] <= 1'b0;
+
+            if (cu_bank_set_en && tq_cu_bank) cu_bank_in_use[1] <= 1'b1;
+            else if (cu_bank_clr_en && cabac_cu_coeff_bank) cu_bank_in_use[1] <= 1'b0;
+        end
+    end
+
     wire wire_cu_req    = cabac_cu_pop;
     wire wire_pred_req  = (cabac_state == CABAC_WAIT_PRED);
-    wire wire_coeff_req = (cabac_state == CABAC_WAIT_COEFF) && !tu_fifo_empty;
+    wire wire_coeff_req = cabac_rqt_req;
 
-    wire cabac_fe_ctu_done =
-        ((cabac_state == CABAC_WAIT_CU_DONE) && cabac_cu_done && !cabac_cu_is_split && cabac_cu_skip && cabac_cu_is_last_in_ctu) ||
-        ((cabac_state == CABAC_WAIT_COEFF_DONE) && cabac_coeff_done && tu_fifo_is_last[tu_fifo_rd_ptr] && cabac_cu_is_last_in_ctu);
+    wire cabac_fe_ctu_done = cabac_cu_finishing && !cabac_cu_is_split && cabac_cu_is_last_in_ctu;
 
     // 2-entry CTU coordinate FIFO for syntax_sao on BE
     reg [`CTU_COORD_WIDTH-1:0] ctu_be_coord_x [0:1];
@@ -4997,27 +7745,77 @@ module hevc_encoder_top #(
 
     assign ctu_trm_pulse_w = (cabac_be_state == CABAC_BE_TRM_CTU) && !cabac_enc_busy;
 
+    reg        cabac_pu_idx;
+    integer stk_i;
     // Frontend FSM
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            cabac_state <= CABAC_IDLE;
+            cabac_state           <= CABAC_IDLE;
+            cabac_pu_idx          <= 1'b0;
+            rqt_stk_ptr           <= 4'd0;
+            cabac_rqt_req         <= 1'b0;
+            cabac_rqt_dqp_pending <= 1'b0;
+            cabac_cur_comp        <= 2'd0;
+            cabac_cur_slot        <= 4'd0;
+            cabac_cur_cbf         <= 1'b0;
+            cabac_cur_ts          <= 1'b0;
+            cabac_cur_scan_mode   <= 2'd0;
+            cabac_cur_last_pos    <= 10'd0;
+            cabac_cur_cg_mask     <= 64'd0;
+            cabac_cur_tu_l2       <= 3'd5;
+            cabac_cur_emit_root   <= 1'b0;
+            cabac_cur_hdr_only    <= 1'b0;
+            cabac_cur_tr_depth    <= 2'd0;
+            cabac_cur_emit_split  <= 1'b0;
+            cabac_cur_split_val   <= 1'b0;
+            cabac_cur_emit_cb     <= 1'b0;
+            cabac_cur_emit_cr     <= 1'b0;
+            cabac_cur_infer_luma  <= 1'b0;
+            cabac_cur_valid_cbf   <= 1'b0;
+            cabac_cur_node_cb     <= 1'b0;
+            cabac_cur_node_cr     <= 1'b0;
+            cabac_cur_c_slot      <= 4'd0;
+            cabac_cur_chroma_l2   <= 3'd4;
+            cabac_cur_need_chroma <= 1'b0;
+            for (stk_i = 0; stk_i < 8; stk_i = stk_i + 1) begin
+                rqt_stk_node[stk_i]     <= 5'd0;
+                rqt_stk_tr_depth[stk_i] <= 2'd0;
+                rqt_stk_blk_idx[stk_i]  <= 2'd0;
+                rqt_stk_log2[stk_i]     <= 3'd2;
+                rqt_stk_p_cb[stk_i]     <= 1'b1;
+                rqt_stk_p_cr[stk_i]     <= 1'b1;
+                rqt_stk_slot[stk_i]     <= 4'd0;
+            end
         end else if (ctu_frame_start) begin
-            cabac_state <= CABAC_IDLE;
+            cabac_state           <= CABAC_IDLE;
+            cabac_pu_idx          <= 1'b0;
+            rqt_stk_ptr           <= 4'd0;
+            cabac_rqt_req         <= 1'b0;
+            cabac_rqt_dqp_pending <= 1'b0;
         end else begin
+            cabac_rqt_req <= 1'b0;
             case (cabac_state)
                 CABAC_IDLE: begin
                     if (cabac_cu_pop) begin
-                        cabac_state <= CABAC_WAIT_CU_DONE;
+                        cabac_pu_idx <= 1'b0;
+                        cabac_state  <= CABAC_WAIT_CU_DONE;
                     end
                 end
                 CABAC_WAIT_CU_DONE: begin
                     if (cabac_cu_done) begin
-                        if (cabac_cu_is_split) begin
-                            cabac_state <= CABAC_IDLE;
-                        end else if (cabac_cu_skip) begin
+                        if (cabac_cu_is_split || cabac_cu_skip) begin
                             cabac_state <= CABAC_IDLE;
                         end else if (cabac_cu_merge) begin
-                            cabac_state <= CABAC_WAIT_COEFF;
+                            cabac_rqt_dqp_pending <= cabac_cu_code_dqp;
+                            rqt_stk_ptr           <= 4'd1;
+                            rqt_stk_node[0]       <= 5'd0;
+                            rqt_stk_tr_depth[0]   <= 2'd0;
+                            rqt_stk_blk_idx[0]    <= 2'd0;
+                            rqt_stk_log2[0]       <= cabac_cu_l2;
+                            rqt_stk_p_cb[0]       <= 1'b1;
+                            rqt_stk_p_cr[0]       <= 1'b1;
+                            rqt_stk_slot[0]       <= 4'd0;
+                            cabac_state           <= CABAC_RQT_NODE;
                         end else begin
                             cabac_state <= CABAC_WAIT_PRED;
                         end
@@ -5028,22 +7826,144 @@ module hevc_encoder_top #(
                 end
                 CABAC_WAIT_PRED_DONE: begin
                     if (cabac_pred_done) begin
-                        cabac_state <= CABAC_WAIT_COEFF;
+                        if (!cabac_cu_is_intra && (cabac_cu_part_mode != 3'd0) && !cabac_pu_idx) begin
+                            cabac_pu_idx <= 1'b1;
+                            cabac_state  <= CABAC_WAIT_PRED;
+                        end else begin
+                            cabac_pu_idx          <= 1'b0;
+                            cabac_rqt_dqp_pending <= cabac_cu_code_dqp;
+                            if (!cabac_cu_is_intra) begin
+                                cabac_cur_emit_root <= 1'b1;
+                                cabac_cur_hdr_only  <= 1'b0;
+                                cabac_cur_cbf       <= cabac_cu_any_cbf;
+                                cabac_cur_comp      <= 2'd0;
+                                cabac_cur_tu_l2     <= cabac_cu_l2;
+                                cabac_rqt_req       <= 1'b1;
+                                cabac_state         <= CABAC_RQT_ROOT;
+                            end else begin
+                                rqt_stk_ptr         <= 4'd1;
+                                rqt_stk_node[0]     <= 5'd0;
+                                rqt_stk_tr_depth[0] <= 2'd0;
+                                rqt_stk_blk_idx[0]  <= 2'd0;
+                                rqt_stk_log2[0]     <= cabac_cu_l2;
+                                rqt_stk_p_cb[0]     <= 1'b1;
+                                rqt_stk_p_cr[0]     <= 1'b1;
+                                rqt_stk_slot[0]     <= 4'd0;
+                                cabac_state         <= CABAC_RQT_NODE;
+                            end
+                        end
                     end
                 end
-                CABAC_WAIT_COEFF: begin
-                    if (!tu_fifo_empty) begin
-                        cabac_state <= CABAC_WAIT_COEFF_DONE;
-                    end
-                end
-                CABAC_WAIT_COEFF_DONE: begin
+                CABAC_RQT_ROOT: begin
                     if (cabac_coeff_done) begin
-                        if (!tu_fifo_is_last[tu_fifo_rd_ptr]) begin
-                            cabac_state <= CABAC_WAIT_COEFF;
+                        if (!cabac_cu_any_cbf) begin
+                            cabac_state <= CABAC_IDLE;
+                        end else begin
+                            rqt_stk_ptr         <= 4'd1;
+                            rqt_stk_node[0]     <= 5'd0;
+                            rqt_stk_tr_depth[0] <= 2'd0;
+                            rqt_stk_blk_idx[0]  <= 2'd0;
+                            rqt_stk_log2[0]     <= cabac_cu_l2;
+                            rqt_stk_p_cb[0]     <= 1'b1;
+                            rqt_stk_p_cr[0]     <= 1'b1;
+                            rqt_stk_slot[0]     <= 4'd0;
+                            cabac_state         <= CABAC_RQT_NODE;
+                        end
+                    end
+                end
+                CABAC_RQT_NODE: begin
+                    cabac_cur_emit_root  <= 1'b0;
+                    cabac_cur_comp       <= 2'd0;
+                    cabac_cur_tu_l2      <= cabac_top_l2;
+                    cabac_cur_tr_depth   <= cabac_top_td;
+                    cabac_cur_emit_split <= cabac_top_emit_split;
+                    cabac_cur_emit_cb    <= cabac_top_emit_cb;
+                    cabac_cur_emit_cr    <= cabac_top_emit_cr;
+                    if (cabac_top_split) begin
+                        cabac_cur_hdr_only    <= 1'b1;
+                        cabac_cur_split_val   <= 1'b1;
+                        cabac_cur_node_cb     <= cabac_top_cb;
+                        cabac_cur_node_cr     <= cabac_top_cr;
+                        cabac_cur_infer_luma  <= 1'b0;
+                        cabac_cur_valid_cbf   <= 1'b0;
+                        cabac_cur_need_chroma <= 1'b0;
+                        // Replace popped node with children 3, 2, 1, 0 (child 0 on top)
+                        rqt_stk_ptr <= rqt_stk_ptr + 4'd3;
+                        for (stk_i = 0; stk_i < 4; stk_i = stk_i + 1) begin : push_children
+                            reg [1:0] ck;
+                            ck = 2'd3 - stk_i[1:0];
+                            rqt_stk_node[cabac_top_idx + stk_i[2:0]]     <= 5'd1 + {cabac_top_node[2:0], 2'd0} + {3'd0, ck};
+                            rqt_stk_tr_depth[cabac_top_idx + stk_i[2:0]] <= cabac_top_td + 2'd1;
+                            rqt_stk_blk_idx[cabac_top_idx + stk_i[2:0]]  <= ck;
+                            rqt_stk_log2[cabac_top_idx + stk_i[2:0]]     <= cabac_top_l2 - 3'd1;
+                            rqt_stk_p_cb[cabac_top_idx + stk_i[2:0]]     <= cabac_top_cb;
+                            rqt_stk_p_cr[cabac_top_idx + stk_i[2:0]]     <= cabac_top_cr;
+                            rqt_stk_slot[cabac_top_idx + stk_i[2:0]]     <= (cabac_top_td == 2'd0) ? {ck, 2'd0} : {cabac_top_slot[3:2], ck};
+                        end
+                    end else begin
+                        rqt_stk_ptr           <= rqt_stk_ptr - 4'd1;
+                        cabac_cur_hdr_only    <= 1'b0;
+                        cabac_cur_split_val   <= 1'b0;
+                        cabac_cur_slot        <= cabac_top_slot;
+                        cabac_cur_cbf         <= cabac_meta_word[77];
+                        cabac_cur_ts          <= cabac_meta_word[76];
+                        cabac_cur_scan_mode   <= cabac_meta_word[75:74];
+                        cabac_cur_last_pos    <= cabac_meta_word[73:64];
+                        cabac_cur_cg_mask     <= cabac_meta_word[63:0];
+                        cabac_cur_node_cb     <= cabac_top_eff_cb;
+                        cabac_cur_node_cr     <= cabac_top_eff_cr;
+                        cabac_cur_infer_luma  <= (!cabac_cu_is_intra && (cabac_top_td == 2'd0) && !cabac_top_eff_cb && !cabac_top_eff_cr);
+                        cabac_cur_valid_cbf   <= cabac_meta_word[77] | cabac_top_eff_cb | cabac_top_eff_cr;
+                        cabac_cur_c_slot      <= cabac_top_c_slot;
+                        cabac_cur_chroma_l2   <= (cabac_top_l2 > 3'd2) ? (cabac_top_l2 - 3'd1) : 3'd2;
+                        cabac_cur_need_chroma <= cabac_top_need_c;
+                    end
+                    cabac_rqt_req <= 1'b1;
+                    cabac_state   <= CABAC_RQT_WAIT_COEFF;
+                end
+                CABAC_RQT_WAIT_COEFF: begin
+                    if (cabac_coeff_done) begin
+                        if (!cabac_cur_hdr_only && (cabac_cur_comp == 2'd0) && cabac_rqt_dqp_pending && cabac_cur_valid_cbf) begin
+                            cabac_rqt_dqp_pending <= 1'b0;
+                        end
+                        if (cabac_cur_hdr_only) begin
+                            cabac_state <= CABAC_RQT_NODE;
+                        end else if (cabac_wait_has_cb) begin
+                            cabac_cur_comp       <= 2'd1;
+                            cabac_cur_tu_l2      <= cabac_cur_chroma_l2;
+                            cabac_cur_slot       <= cabac_cur_c_slot;
+                            cabac_cur_emit_split <= 1'b0;
+                            cabac_cur_emit_cb    <= 1'b0;
+                            cabac_cur_emit_cr    <= 1'b0;
+                            cabac_cur_cbf        <= cabac_meta_word[77];
+                            cabac_cur_ts         <= cabac_meta_word[76];
+                            cabac_cur_scan_mode  <= cabac_meta_word[75:74];
+                            cabac_cur_last_pos   <= cabac_meta_word[73:64];
+                            cabac_cur_cg_mask    <= cabac_meta_word[63:0];
+                            cabac_state          <= CABAC_RQT_NEXT_C;
+                        end else if (cabac_wait_has_cr) begin
+                            cabac_cur_comp       <= 2'd2;
+                            cabac_cur_tu_l2      <= cabac_cur_chroma_l2;
+                            cabac_cur_slot       <= cabac_cur_c_slot;
+                            cabac_cur_emit_split <= 1'b0;
+                            cabac_cur_emit_cb    <= 1'b0;
+                            cabac_cur_emit_cr    <= 1'b0;
+                            cabac_cur_cbf        <= cabac_meta_word[77];
+                            cabac_cur_ts         <= cabac_meta_word[76];
+                            cabac_cur_scan_mode  <= cabac_meta_word[75:74];
+                            cabac_cur_last_pos   <= cabac_meta_word[73:64];
+                            cabac_cur_cg_mask    <= cabac_meta_word[63:0];
+                            cabac_state          <= CABAC_RQT_NEXT_C;
+                        end else if (rqt_stk_ptr > 4'd0) begin
+                            cabac_state <= CABAC_RQT_NODE;
                         end else begin
                             cabac_state <= CABAC_IDLE;
                         end
                     end
+                end
+                CABAC_RQT_NEXT_C: begin
+                    cabac_rqt_req <= 1'b1;
+                    cabac_state   <= CABAC_RQT_WAIT_COEFF;
                 end
                 default: cabac_state <= CABAC_IDLE;
             endcase
@@ -5268,20 +8188,24 @@ module hevc_encoder_top #(
     wire [2:0] cabac_in_cu_merge_idx = (cabac_state == CABAC_IDLE) ? cu_fifo_merge_idx[cu_fifo_rd_ptr]   : cabac_cu_merge_idx;
     wire       cabac_in_cu_is_intra  = (cabac_state == CABAC_IDLE) ? cu_fifo_is_intra[cu_fifo_rd_ptr]    : cabac_cu_is_intra;
     wire [5:0] cabac_in_cu_intra_m   = (cabac_state == CABAC_IDLE) ? cu_fifo_intra_mode[cu_fifo_rd_ptr]  : cabac_cu_intra_mode;
+    wire       cabac_in_cu_is_nxn    = (cabac_state == CABAC_IDLE) ? cu_fifo_is_nxn[cu_fifo_rd_ptr]      : cabac_cu_is_nxn;
+    wire [23:0] cabac_in_cu_nxn_modes = (cabac_state == CABAC_IDLE) ? cu_fifo_nxn_modes[cu_fifo_rd_ptr]  : cabac_cu_nxn_modes;
     wire [2:0] cabac_in_cu_chroma_pm = (cabac_state == CABAC_IDLE) ? cu_fifo_chroma_pm[cu_fifo_rd_ptr]   : cabac_cu_chroma_pm;
     wire [5:0] cabac_in_cu_left_m    = (cabac_state == CABAC_IDLE) ? cu_fifo_left_intra[cu_fifo_rd_ptr]  : cabac_cu_left_intra;
     wire [5:0] cabac_in_cu_above_m   = (cabac_state == CABAC_IDLE) ? cu_fifo_above_intra[cu_fifo_rd_ptr] : cabac_cu_above_intra;
-    wire signed [11:0] cabac_in_cu_mvd_x = (cabac_state == CABAC_IDLE) ? cu_fifo_mvd_x[cu_fifo_rd_ptr]   : cabac_cu_mvd_x;
-    wire signed [11:0] cabac_in_cu_mvd_y = (cabac_state == CABAC_IDLE) ? cu_fifo_mvd_y[cu_fifo_rd_ptr]   : cabac_cu_mvd_y;
-    wire [1:0]         cabac_in_inter_dir   = (cabac_state == CABAC_IDLE) ? cu_fifo_inter_dir[cu_fifo_rd_ptr]   : cabac_cu_inter_dir;
-    wire               cabac_in_mvp_flag_l0 = (cabac_state == CABAC_IDLE) ? cu_fifo_mvp_flag_l0[cu_fifo_rd_ptr] : cabac_cu_mvp_flag_l0;
-    wire               cabac_in_mvp_flag_l1 = (cabac_state == CABAC_IDLE) ? cu_fifo_mvp_flag_l1[cu_fifo_rd_ptr] : cabac_cu_mvp_flag_l1;
-    wire signed [11:0] cabac_in_cu_mvd_l1_x = (cabac_state == CABAC_IDLE) ? cu_fifo_mvd_l1_x[cu_fifo_rd_ptr]    : cabac_cu_mvd_l1_x;
-    wire signed [11:0] cabac_in_cu_mvd_l1_y = (cabac_state == CABAC_IDLE) ? cu_fifo_mvd_l1_y[cu_fifo_rd_ptr]    : cabac_cu_mvd_l1_y;
-    wire               cabac_in_cu_cbf_cb   = (cabac_state == CABAC_IDLE) ? cu_fifo_cbf_cb[cu_fifo_rd_ptr]      : cabac_cu_cbf_cb;
-    wire               cabac_in_cu_cbf_cr   = (cabac_state == CABAC_IDLE) ? cu_fifo_cbf_cr[cu_fifo_rd_ptr]      : cabac_cu_cbf_cr;
-    wire               cabac_in_cu_code_dqp = (cabac_state == CABAC_IDLE) ? cu_fifo_code_dqp[cu_fifo_rd_ptr]    : cabac_cu_code_dqp;
-    wire signed [6:0]  cabac_in_cu_dqp_val  = (cabac_state == CABAC_IDLE) ? cu_fifo_dqp_val[cu_fifo_rd_ptr]     : cabac_cu_dqp_val;
+    wire [5:0] cabac_in_cu_left2_m   = (cabac_state == CABAC_IDLE) ? cu_fifo_left2_intra[cu_fifo_rd_ptr] : cabac_cu_left2_intra;
+    wire [5:0] cabac_in_cu_above1_m  = (cabac_state == CABAC_IDLE) ? cu_fifo_above1_intra[cu_fifo_rd_ptr]: cabac_cu_above1_intra;
+    wire [2:0]         cabac_in_cu_part_mode = (cabac_state == CABAC_IDLE) ? cu_fifo_part_mode[cu_fifo_rd_ptr]  : cabac_cu_part_mode;
+    wire               cabac_in_pu_is_merge  = cabac_pu_idx ? cabac_cu_pu1_merge     : ((cabac_state == CABAC_IDLE) ? cu_fifo_pu0_merge[cu_fifo_rd_ptr]     : cabac_cu_pu0_merge);
+    wire [2:0]         cabac_in_pu_merge_idx = cabac_pu_idx ? cabac_cu_pu1_merge_idx : ((cabac_state == CABAC_IDLE) ? cu_fifo_pu0_merge_idx[cu_fifo_rd_ptr] : cabac_cu_pu0_merge_idx);
+    wire signed [11:0] cabac_in_cu_mvd_x     = cabac_pu_idx ? cabac_cu_pu1_mvd_x     : ((cabac_state == CABAC_IDLE) ? cu_fifo_mvd_x[cu_fifo_rd_ptr]         : cabac_cu_mvd_x);
+    wire signed [11:0] cabac_in_cu_mvd_y     = cabac_pu_idx ? cabac_cu_pu1_mvd_y     : ((cabac_state == CABAC_IDLE) ? cu_fifo_mvd_y[cu_fifo_rd_ptr]         : cabac_cu_mvd_y);
+    wire [1:0]         cabac_in_inter_dir    = cabac_pu_idx ? cabac_cu_pu1_inter_dir   : ((cabac_state == CABAC_IDLE) ? cu_fifo_inter_dir[cu_fifo_rd_ptr]   : cabac_cu_inter_dir);
+    wire               cabac_in_mvp_flag_l0  = cabac_pu_idx ? cabac_cu_pu1_mvp_flag_l0 : ((cabac_state == CABAC_IDLE) ? cu_fifo_mvp_flag_l0[cu_fifo_rd_ptr] : cabac_cu_mvp_flag_l0);
+    wire               cabac_in_mvp_flag_l1  = cabac_pu_idx ? cabac_cu_pu1_mvp_flag_l1 : ((cabac_state == CABAC_IDLE) ? cu_fifo_mvp_flag_l1[cu_fifo_rd_ptr] : cabac_cu_mvp_flag_l1);
+    wire signed [11:0] cabac_in_cu_mvd_l1_x  = cabac_pu_idx ? cabac_cu_pu1_mvd_l1_x  : ((cabac_state == CABAC_IDLE) ? cu_fifo_mvd_l1_x[cu_fifo_rd_ptr]      : cabac_cu_mvd_l1_x);
+    wire signed [11:0] cabac_in_cu_mvd_l1_y  = cabac_pu_idx ? cabac_cu_pu1_mvd_l1_y  : ((cabac_state == CABAC_IDLE) ? cu_fifo_mvd_l1_y[cu_fifo_rd_ptr]      : cabac_cu_mvd_l1_y);
+    wire               cabac_in_cu_any_cbf   = (cabac_state == CABAC_IDLE) ? cu_fifo_any_cbf[cu_fifo_rd_ptr]     : cabac_cu_any_cbf;
     wire [1:0] cabac_in_slice_type   = (cabac_state == CABAC_IDLE) ? cu_fifo_slice_type[cu_fifo_rd_ptr]  : cabac_cu_slice_type;
 
     cabac_enc_top #(
@@ -5300,7 +8224,13 @@ module hevc_encoder_top #(
         .slice_is_intra   (cabac_in_slice_type == SLICE_I),
         .cu_skip          (cabac_in_cu_skip),
         .cu_depth         (cabac_in_cu_depth),
-        .cu_part_mode     (2'd0),  // PART_2Nx2N — only partition mode supported
+        .cu_part_mode     ((cabac_in_cu_is_intra && cabac_in_cu_is_nxn) ? 2'd3 : cabac_in_cu_part_mode[1:0]),
+        .cu_part_mode_3b  ((cabac_in_cu_is_intra && cabac_in_cu_is_nxn) ? 3'd3 : (cabac_in_cu_is_intra ? 3'd0 : cabac_in_cu_part_mode)),
+        .amp_enabled      (eff_inter_amp_en),
+        .pu_emit_merge_flag (!cabac_in_cu_is_intra && (cabac_in_cu_part_mode != 3'd0)),
+        .pu_is_merge      (cabac_in_pu_is_merge),
+        .pu_merge_idx     (cabac_in_pu_merge_idx),
+        .pu_bipred_restricted (1'b0),
         .cu_merge         (cabac_in_cu_merge),
         .cu_merge_idx     (cabac_in_cu_merge_idx),
         .cu_skip_ctx      (cabac_in_cu_skip_ctx),  // Skip context from left/above neighbors
@@ -5310,7 +8240,11 @@ module hevc_encoder_top #(
         .cu_chroma_pred_mode (cabac_in_cu_chroma_pm),
         .cu_left_intra_mode (cabac_in_cu_left_m),
         .cu_above_intra_mode(cabac_in_cu_above_m),
-        .cu_cbf           (cu_cbf_latched),
+        .cu_is_intra_nxn    (cabac_in_cu_is_intra && cabac_in_cu_is_nxn),
+        .cu_intra_modes_nxn (cabac_in_cu_nxn_modes),
+        .cu_left2_intra_mode(cabac_in_cu_left2_m),
+        .cu_above1_intra_mode(cabac_in_cu_above1_m),
+        .cu_cbf           (cabac_in_cu_any_cbf),
 
 
         // Prediction syntax
@@ -5328,26 +8262,36 @@ module hevc_encoder_top #(
         .mvd_l1_x         (cabac_in_cu_mvd_l1_x),
         .mvd_l1_y         (cabac_in_cu_mvd_l1_y),
 
-        // Coeff syntax
+        // Coeff syntax (Phase 4A 21-node RQT walker)
         .coeff_req           (wire_coeff_req),
         .coeff_done          (cabac_coeff_done),
-        .coeff_comp          (tu_fifo_comp[tu_fifo_rd_ptr]),
-        .coeff_is_intra      (tu_fifo_is_intra[tu_fifo_rd_ptr]),
-        .coeff_tu_size_log2  (tu_fifo_size_log2[tu_fifo_rd_ptr]),
-        .coeff_tu_cbf        (tu_fifo_cbf[tu_fifo_rd_ptr]),
-        .coeff_last_sig_pos  (tu_fifo_last_pos[tu_fifo_rd_ptr]),
-        .coeff_scan_mode     (tu_fifo_scan_mode[tu_fifo_rd_ptr]),
+        .coeff_comp          (cabac_cur_comp),
+        .coeff_is_intra      (cabac_cu_is_intra),
+        .coeff_tu_size_log2  (cabac_cur_tu_l2),
+        .coeff_tu_cbf        (cabac_cur_cbf),
+        .coeff_last_sig_pos  (cabac_cur_last_pos),
+        .coeff_scan_mode     (cabac_cur_scan_mode),
         .tu_cg_mask_en       (1'b1),
-        .tu_cg_nonzero_mask  (tu_fifo_cg_mask[tu_fifo_rd_ptr]),
+        .tu_cg_nonzero_mask  (cabac_cur_cg_mask),
         .real_cbf_en         (1'b1),
-        .cu_cbf_cb           (cabac_in_cu_cbf_cb),
-        .cu_cbf_cr           (cabac_in_cu_cbf_cr),
+        .cu_cbf_cb           (cabac_cur_node_cb),
+        .cu_cbf_cr           (cabac_cur_node_cr),
         .sdh_en              (eff_sdh_en),
         .ts_en               (eff_ts_en),
-        .tu_ts_flag          (tu_fifo_ts_flag[tu_fifo_rd_ptr]),
+        .tu_ts_flag          (cabac_cur_ts),
         .dqp_en              (eff_dqp_en),
-        .cu_code_dqp         (cabac_in_cu_code_dqp),
-        .cu_dqp_val          (cabac_in_cu_dqp_val),
+        .cu_code_dqp         (cabac_rqt_dqp_pending),
+        .cu_dqp_val          (cabac_cu_dqp_val),
+        .rqt_mode_en         (1'b1),
+        .rqt_emit_root_only  (cabac_cur_emit_root),
+        .rqt_header_only     (cabac_cur_hdr_only),
+        .rqt_tr_depth        (cabac_cur_tr_depth),
+        .rqt_emit_split      (cabac_cur_emit_split),
+        .rqt_split_val       (cabac_cur_split_val),
+        .rqt_emit_cbf_cb     (cabac_cur_emit_cb),
+        .rqt_emit_cbf_cr     (cabac_cur_emit_cr),
+        .rqt_infer_cbf_luma  (cabac_cur_infer_luma),
+        .rqt_valid_cbf       (cabac_cur_valid_cbf),
         .coeff_rd_en         (coeff_buf_re),
         .coeff_rd_addr       (coeff_buf_raddr),
         .coeff_rd_data       (coeff_buf_rdata),
@@ -5413,21 +8357,35 @@ module hevc_encoder_top #(
         if (rst_n && rbsp_valid && cabac_out_valid) begin
             $fatal(1, "[HEVC_TOP] RBSP collision: slice header rbsp_valid and CABAC cabac_out_valid asserted simultaneously!");
         end
-        if (rst_n && leaf_cu_start && master_cu_ready && (cu_depth == 2'd0)) begin
-            $fatal(1, "[HEVC_TOP] Leaf CU at depth 0 (64x64) unsupported with deferred cu_fifo push!");
+        if (rst_n && leaf_cu_start && master_cu_ready && (cu_depth == 2'd0) && !md_eff_skip_flag) begin
+            $fatal(1, "[HEVC_TOP] Non-skip leaf CU at depth 0 (64x64) unsupported!");
         end
         if (rst_n && cu_fifo_push && (cu_fifo_count == 3'd4) && !cu_fifo_pop) begin
             $fatal(1, "[HEVC_TOP] cu_fifo overflow!");
         end
-        if (rst_n && tu_fifo_push && (tu_fifo_count == 3'd4) && !tu_fifo_pop) begin
-            $fatal(1, "[HEVC_TOP] tu_meta_fifo overflow!");
+        if (rst_n && cu_bank_set_en && cu_bank_in_use[tq_cu_bank]) begin
+            $fatal(1, "[HEVC_TOP] coeff bank %0d clobber hazard!", tq_cu_bank);
+        end
+        if (rst_n && (rqt_stk_ptr > 4'd8)) begin
+            $fatal(1, "[HEVC_TOP] CABAC RQT stack overflow!");
         end
         if (rst_n && sao_fifo_push && (sao_fifo_count == 2'd2) && !sao_fifo_pop) begin
             $fatal(1, "[HEVC_TOP] sao_stats_fifo overflow!");
         end
-        if (rst_n && sync_frame_done_pulse &&
-            ((cu_fifo_count != 3'd0) || (tu_fifo_count != 3'd0) || (cabac_be_pending_cnt != 2'd0) || (sao_fifo_count != 2'd0))) begin
-            $fatal(1, "[HEVC_TOP] Non-empty FIFOs at sync_frame_done_pulse!");
+        if (rst_n && sync_frame_done_pulse) begin
+`ifndef SYNTHESIS
+            $display("Time=%0t: [PHASE4A_STATS] rqt_split_cnt=%0d dst7_cnt=%0d luma_ts_cnt=%0d",
+                     $time, stat_rqt_split_cnt, stat_dst7_cnt, stat_luma_ts_cnt);
+            $display("Time=%0t: [PHASE4B1_STATS] intra_nxn_cnt=%0d", $time, stat_intra_nxn_cnt);
+            $display("Time=%0t: [PHASE4B2_STATS] inter_rect_cnt=%0d inter_amp_cnt=%0d",
+                     $time, stat_inter_rect_cnt, stat_inter_amp_cnt);
+            $display("Time=%0t: [PHASE4C_STATS] cu64_skip=%0d cu32=%0d cu16=%0d cu8=%0d",
+                     $time, stat_cu64_skip_cnt, stat_cu32_cnt, stat_cu16_cnt, stat_cu8_cnt);
+`endif
+            if ((cu_fifo_count != 3'd0) || (cu_bank_in_use != 2'b00) || (rqt_state != RQT_IDLE) ||
+                (cabac_be_pending_cnt != 2'd0) || (sao_fifo_count != 2'd0)) begin
+                $fatal(1, "[HEVC_TOP] Non-empty FIFOs at sync_frame_done_pulse!");
+            end
         end
         if (rst_n && (ctu_slice_type != 2'd2) && (dpb_wr_luma_d1 || dpb_wr_cb_d1 || dpb_wr_cr_d1) &&
             ((dpb_wr_slot_d1 == ref_slot_0[0]) || ((ctu_slice_type == 2'd0) && (dpb_wr_slot_d1 == ref_slot_1[0])))) begin

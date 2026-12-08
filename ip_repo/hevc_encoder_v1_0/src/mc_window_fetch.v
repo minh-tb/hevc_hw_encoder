@@ -52,7 +52,12 @@ module mc_window_fetch #(
     output reg  [5:0]             win_x,               // Current sample coordinate within TU (0..N-1)
     output reg  [5:0]             win_y,
     output reg                    win_last,            // Asserted on last sample of TU
-    output wire                   busy                 // High while processing TU
+    output wire                   busy,                // High while processing TU
+
+    // Phase 4B.2 optional rectangular window bounds (X/Z-safe, Catch #4)
+    input  wire                   rect_en,
+    input  wire [5:0]             win_w,
+    input  wire [5:0]             win_h
 );
 
     localparam integer FRAME_W_C = FRAME_W_Y / 2;
@@ -129,6 +134,9 @@ module mc_window_fetch #(
     reg signed [12:0] reg_base_x;
     reg signed [12:0] reg_base_y;
     reg [1:0]         reg_mode;
+    reg               reg_rect_en;
+    reg [5:0]         reg_win_w;
+    reg [5:0]         reg_win_h;
 
     // Issue engine coordinates & beat step
     reg [5:0] issue_x;
@@ -159,13 +167,19 @@ module mc_window_fetch #(
 
     // Safe 4-state fractional phase & hold checks: unconnected inputs default to 2D / un-stalled
 `ifdef SYNTHESIS
-    wire in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] == 2'd0) : (frac_x == 3'd0);
-    wire in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] == 2'd0) : (frac_y == 3'd0);
-    wire rd_hold_eff = rd_hold;
+    wire       in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] == 2'd0) : (frac_x == 3'd0);
+    wire       in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] == 2'd0) : (frac_y == 3'd0);
+    wire       rd_hold_eff = rd_hold;
+    wire       in_rect_en  = rect_en;
+    wire [5:0] in_win_w    = win_w;
+    wire [5:0] in_win_h    = win_h;
 `else
-    wire in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] === 2'd0) : (frac_x === 3'd0);
-    wire in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] === 2'd0) : (frac_y === 3'd0);
-    wire rd_hold_eff = (rd_hold === 1'b1);
+    wire       in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] === 2'd0) : (frac_x === 3'd0);
+    wire       in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] === 2'd0) : (frac_y === 3'd0);
+    wire       rd_hold_eff = (rd_hold === 1'b1);
+    wire       in_rect_en  = (rect_en === 1'b1);
+    wire [5:0] in_win_w    = ((^win_w === 1'b0) || (^win_w === 1'b1)) ? win_w : 6'd4;
+    wire [5:0] in_win_h    = ((^win_h === 1'b0) || (^win_h === 1'b1)) ? win_h : 6'd4;
 `endif
     wire [1:0] in_mode = (in_fx_zero && in_fy_zero) ? M_0D  :
                          (!in_fx_zero && in_fy_zero) ? M_1DH :
@@ -183,10 +197,15 @@ module mc_window_fetch #(
     wire [5:0]         iss_cur_y   = (state == S_IDLE) ? 6'd0 : issue_y;
     wire [4:0]         iss_cur_stp = (state == S_IDLE) ? 5'd0 : issue_step;
 
+    wire       iss_rect_en = (state == S_IDLE) ? in_rect_en : reg_rect_en;
+    wire [5:0] iss_win_w   = (state == S_IDLE) ? in_win_w   : reg_win_w;
+    wire [5:0] iss_win_h   = (state == S_IDLE) ? in_win_h   : reg_win_h;
     wire       iss_is_luma = (iss_comp == 2'd0);
     wire [5:0] iss_tu_n    = 6'd1 << iss_log2;
-    wire       iss_last_x  = (iss_cur_x == (iss_tu_n - 6'd1));
-    wire       iss_last_y  = (iss_cur_y == (iss_tu_n - 6'd1));
+    wire [5:0] iss_w       = iss_rect_en ? iss_win_w : iss_tu_n;
+    wire [5:0] iss_h       = iss_rect_en ? iss_win_h : iss_tu_n;
+    wire       iss_last_x  = (iss_cur_x == (iss_w - 6'd1));
+    wire       iss_last_y  = (iss_cur_y == (iss_h - 6'd1));
 
     reg [4:0]         step_max;
     reg               comb_b_en;
@@ -426,6 +445,9 @@ module mc_window_fetch #(
             reg_base_x       <= 13'sd0;
             reg_base_y       <= 13'sd0;
             reg_mode         <= M_2D;
+            reg_rect_en      <= 1'b0;
+            reg_win_w        <= 6'd4;
+            reg_win_h        <= 6'd4;
             issue_x          <= 6'd0;
             issue_y          <= 6'd0;
             issue_step       <= 5'd0;
@@ -555,6 +577,9 @@ module mc_window_fetch #(
                             reg_base_x       <= base_x;
                             reg_base_y       <= base_y;
                             reg_mode         <= in_mode;
+                            reg_rect_en      <= in_rect_en;
+                            reg_win_w        <= in_win_w;
+                            reg_win_h        <= in_win_h;
 
                             rd_addr_a        <= comb_rd_addr_a;
                             rd_addr_b        <= comb_rd_addr_b;

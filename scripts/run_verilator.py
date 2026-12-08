@@ -35,6 +35,7 @@ from run_xsim import (  # noqa: E402
 
 
 DEFAULT_MSYS2_ROOT = Path(r"C:\msys64")
+DEFAULT_MAX_THREADS = os.cpu_count() or 12
 
 WARNING_FLAGS = (
     "-Wno-fatal",
@@ -94,6 +95,15 @@ def resolve_verilator_tools(msys2_root: Optional[str] = None) -> Tuple[Path, Pat
         env.setdefault("OBJCACHE", "ccache")
 
     return perl_exe, verilator_script, ucrt_bin, usr_bin, env
+
+
+def has_verilator(msys2_root: Optional[str] = None) -> bool:
+    """Return True if MSYS2 UCRT64 Verilator toolchain binaries are available."""
+    try:
+        resolve_verilator_tools(msys2_root)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def _run_process(
@@ -178,6 +188,8 @@ def _active_hex_triplet(defines: Sequence[str]) -> Optional[Tuple[str, str, str]
         return ("foreman720p_10f_y.hex", "foreman720p_10f_u.hex", "foreman720p_10f_v.hex")
     if "CFG_15_FRAMES" in keys:
         return ("foreman15_y.hex", "foreman15_u.hex", "foreman15_v.hex")
+    if "CFG_QCIF_176X144" in keys:
+        return ("qcif176x144_y.hex", "qcif176x144_u.hex", "qcif176x144_v.hex")
     return ("foreman_y.hex", "foreman_u.hex", "foreman_v.hex")
 
 
@@ -268,8 +280,8 @@ def run_verilator_profile(
     no_sao: bool = False,
     extra_defines: Sequence[str] = (),
     skip_compile: bool = False,
-    threads: int = 6,
-    build_jobs: int = 12,
+    threads: int = DEFAULT_MAX_THREADS,
+    build_jobs: int = DEFAULT_MAX_THREADS,
     cflags: str = "-O3 -march=native",
     verify: bool = False,
     verbose: bool = False,
@@ -470,14 +482,14 @@ def main() -> int:
     parser.add_argument(
         "--threads",
         type=int,
-        default=6,
-        help="Verilator simulation runtime threads (default: 6)",
+        default=DEFAULT_MAX_THREADS,
+        help=f"Verilator simulation runtime threads (default: {DEFAULT_MAX_THREADS})",
     )
     parser.add_argument(
         "--build-jobs",
         type=int,
-        default=12,
-        help="Parallel C++ build jobs passed to Verilator -j (default: 12)",
+        default=DEFAULT_MAX_THREADS,
+        help=f"Parallel C++ build jobs passed to Verilator -j (default: {DEFAULT_MAX_THREADS})",
     )
     parser.add_argument(
         "--cflags",

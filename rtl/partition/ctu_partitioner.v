@@ -85,7 +85,12 @@ module ctu_partitioner #(
     //-------------------------------------------------------------------------
     input  wire         split_valid,    // mode_decision has decided
     input  wire         split_flag,     // 1=split this CU, 0=leaf
-    output wire         split_ready     // we are ready for split decision
+    output wire         split_ready,    // we are ready for split decision
+
+    // Phase 4C Bottom-Up Tree Mode (X/Z-safe for standalone unit TBs)
+    input  wire         tree_mode_en,
+    input  wire [20:0]  ctu_split_tree,
+    output reg          cu_tree_split
 );
 
     //-------------------------------------------------------------------------
@@ -164,11 +169,25 @@ module ctu_partitioner #(
     wire oob_c1_in = ({1'b0, top_x} + {1'b0, half_size}) < ctu_eff_w;
     wire oob_c2_in = ({1'b0, top_y} + {1'b0, half_size}) < ctu_eff_h;
 
+`ifdef SYNTHESIS
+    wire        eff_tree_mode  = tree_mode_en;
+    wire [20:0] eff_split_tree = ctu_split_tree;
+`else
+    wire        eff_tree_mode  = (tree_mode_en === 1'b1);
+    wire [20:0] eff_split_tree = (^ctu_split_tree === 1'bx) ? 21'h1FFFFF : ctu_split_tree;
+`endif
+    wire [4:0]  top_node_idx = (top_depth == 2'd0) ? 5'd0 :
+                               (top_depth == 2'd1) ? (5'd1 + {3'd0, top_y[5], top_x[5]}) :
+                               (top_depth == 2'd2) ? (5'd5 + {1'b0, top_y[5], top_x[5], top_y[4], top_x[4]}) :
+                                                     5'd0;
+    wire        eff_split_flag = eff_tree_mode ? cu_tree_split : split_flag;
+
     always @(posedge clk) begin
         if (!rst_n) begin
             state           <= S_IDLE;
             sp              <= 4'd0;
             cu_valid        <= 1'b0;
+            cu_tree_split   <= 1'b0;
             leaf_count      <= 7'd0;
             cur_is_last_ctu <= 1'b0;
             ctu_eff_w       <= 7'd64;
@@ -181,7 +200,8 @@ module ctu_partitioner #(
                 // S_IDLE: wait for a CTU, then push the root CU
                 //--------------------------------------------------------------
                 S_IDLE: begin
-                    cu_valid <= 1'b0;
+                    cu_valid      <= 1'b0;
+                    cu_tree_split <= 1'b0;
                     if (ctu_valid) begin
                         leaf_count      <= 7'd0;
                         cur_is_last_ctu <= ctu_is_last;
@@ -236,6 +256,7 @@ module ctu_partitioner #(
                         cu_y           <= top_y;
                         cu_size        <= top_size;
                         cu_depth       <= top_depth;
+                        cu_tree_split  <= (top_depth < 2'd3) ? eff_split_tree[top_node_idx] : 1'b0;
 
                         if (cu_valid && split_valid) begin
                             state <= S_SPLIT;
@@ -249,7 +270,7 @@ module ctu_partitioner #(
                 //--------------------------------------------------------------
                 S_SPLIT: begin
                     if (cu_ready) begin
-                        if (!split_flag || top_depth == 2'd3) begin
+                        if (!eff_split_flag || top_depth == 2'd3) begin
                             // Leaf CU — wait for datapath to accept it
                             sp <= sp - 4'd1;
                             leaf_count <= leaf_count + 7'd1;
@@ -284,7 +305,7 @@ module ctu_partitioner #(
     // synthesis translate_off
     always @(posedge clk) begin
         if (rst_n) begin
-            if (state == S_SPLIT && split_valid && split_flag && top_depth == 2'd3)
+            if (state == S_SPLIT && split_valid && eff_split_flag && top_depth == 2'd3)
                 $display("WARN  [ctu_partitioner] split requested at max depth 3 - forced leaf at (%0d,%0d)",
                          top_x, top_y);
             if (sp >= STACK_DEPTH - 1)

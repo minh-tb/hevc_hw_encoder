@@ -64,6 +64,10 @@ module mvp_predictor #(
     input  wire [MV_W*N_NBR-1:0]   nbr_mv_l1_y_flat,
     input  wire [RIF_W*N_NBR-1:0]  nbr_ref_l1_flat,
 
+    // Phase 4B.2 optional PU1 redundant merge suppression (Clause 8.5.3.2.2, X/Z-safe)
+    input  wire                    mask_a1,
+    input  wire                    mask_b1,
+
     // Phase 2 dual-list AMVP L1 (Stage 1) and Combined Bi-Pred Merge (Stage 2)
     output reg  [MV_W*2-1:0]       amvp_mv_l1_x_flat,
     output reg  [MV_W*2-1:0]       amvp_mv_l1_y_flat,
@@ -89,6 +93,8 @@ module mvp_predictor #(
     wire [MV_W*N_NBR-1:0]  eff_mv_l1_x_flat = (^nbr_mv_l1_x_flat === 1'bx) ? {(MV_W*N_NBR){1'b0}} : nbr_mv_l1_x_flat;
     wire [MV_W*N_NBR-1:0]  eff_mv_l1_y_flat = (^nbr_mv_l1_y_flat === 1'bx) ? {(MV_W*N_NBR){1'b0}} : nbr_mv_l1_y_flat;
     wire [RIF_W*N_NBR-1:0] eff_ref_l1_flat  = (^nbr_ref_l1_flat  === 1'bx) ? {(RIF_W*N_NBR){1'b0}} : nbr_ref_l1_flat;
+    wire                   eff_mask_a1      = (mask_a1 === 1'b1);
+    wire                   eff_mask_b1      = (mask_b1 === 1'b1);
 
     wire signed [MV_W-1:0] mvx0 [0:N_NBR-1];
     wire signed [MV_W-1:0] mvy0 [0:N_NBR-1];
@@ -237,6 +243,8 @@ module mvp_predictor #(
     wire avl_B0 = has_l0[NBR_B0] || has_l1[NBR_B0];
     wire avl_A0 = has_l0[NBR_A0] || has_l1[NBR_A0];
     wire avl_B2 = has_l0[NBR_B2] || has_l1[NBR_B2];
+    wire avl_A1_mrg = avl_A1 && !eff_mask_a1;
+    wire avl_B1_mrg = avl_B1 && !eff_mask_b1;
 
     wire eq_B1_A1 = equal_motion_fn(
         has_l0[NBR_B1], has_l1[NBR_B1], mvx0[NBR_B1], mvy0[NBR_B1], mvx1[NBR_B1], mvy1[NBR_B1], ref0[NBR_B1], ref1[NBR_B1],
@@ -259,11 +267,11 @@ module mvp_predictor #(
         has_l0[NBR_B1], has_l1[NBR_B1], mvx0[NBR_B1], mvy0[NBR_B1], mvx1[NBR_B1], mvy1[NBR_B1], ref0[NBR_B1], ref1[NBR_B1]
     );
 
-    wire add_A1 = avl_A1;
-    wire add_B1 = avl_B1 && !(avl_A1 && eq_B1_A1);
-    wire add_B0 = avl_B0 && !(avl_B1 && eq_B0_B1);
-    wire add_A0 = avl_A0 && !(avl_A1 && eq_A0_A1);
-    wire add_B2 = avl_B2 && !(avl_A1 && eq_B2_A1) && !(avl_B1 && eq_B2_B1);
+    wire add_A1 = avl_A1_mrg;
+    wire add_B1 = avl_B1_mrg && !(avl_A1_mrg && eq_B1_A1);
+    wire add_B0 = avl_B0     && !(avl_B1_mrg && eq_B0_B1);
+    wire add_A0 = avl_A0     && !(avl_A1_mrg && eq_A0_A1);
+    wire add_B2 = avl_B2     && !(avl_A1_mrg && eq_B2_A1) && !(avl_B1_mrg && eq_B2_B1);
 
     reg signed [MV_W-1:0]  mc0_x [0:N_MERGE-1];
     reg signed [MV_W-1:0]  mc0_y [0:N_MERGE-1];
@@ -271,8 +279,22 @@ module mvp_predictor #(
     reg signed [MV_W-1:0]  mc1_x [0:N_MERGE-1];
     reg signed [MV_W-1:0]  mc1_y [0:N_MERGE-1];
     reg [RIF_W-1:0]        mc1_r [0:N_MERGE-1];
+    reg signed [MV_W-1:0]  mc_lx [0:N_MERGE-1];
+    reg signed [MV_W-1:0]  mc_ly [0:N_MERGE-1];
+    reg [RIF_W-1:0]        mc_lr [0:N_MERGE-1];
     reg [N_MERGE-1:0]      mc_hl0, mc_hl1, mc_v;
     reg [2:0]              mc_cnt;
+
+    wire signed [MV_W-1:0] leg_x [0:N_NBR-1];
+    wire signed [MV_W-1:0] leg_y [0:N_NBR-1];
+    wire [RIF_W-1:0]       leg_r [0:N_NBR-1];
+    generate
+        for (gn = 0; gn < N_NBR; gn = gn + 1) begin : gen_leg_sel
+            assign leg_x[gn] = (has_l0[gn] || !has_l1[gn]) ? mvx0[gn] : mvx1[gn];
+            assign leg_y[gn] = (has_l0[gn] || !has_l1[gn]) ? mvy0[gn] : mvy1[gn];
+            assign leg_r[gn] = (has_l0[gn] || !has_l1[gn]) ? ref0[gn] : ref1[gn];
+        end
+    endgenerate
 
     always @(*) begin : merge_stage1_derive
         integer i;
@@ -283,35 +305,41 @@ module mvp_predictor #(
         for (i = 0; i < N_MERGE; i = i + 1) begin
             mc0_x[i] = {MV_W{1'b0}}; mc0_y[i] = {MV_W{1'b0}}; mc0_r[i] = {RIF_W{1'b0}};
             mc1_x[i] = {MV_W{1'b0}}; mc1_y[i] = {MV_W{1'b0}}; mc1_r[i] = {RIF_W{1'b0}};
+            mc_lx[i] = {MV_W{1'b0}}; mc_ly[i] = {MV_W{1'b0}}; mc_lr[i] = {RIF_W{1'b0}};
         end
 
         if (add_A1) begin
             mc0_x[0] = mvx0[NBR_A1]; mc0_y[0] = mvy0[NBR_A1]; mc0_r[0] = ref0[NBR_A1];
             mc1_x[0] = mvx1[NBR_A1]; mc1_y[0] = mvy1[NBR_A1]; mc1_r[0] = ref1[NBR_A1];
+            mc_lx[0] = leg_x[NBR_A1]; mc_ly[0] = leg_y[NBR_A1]; mc_lr[0] = leg_r[NBR_A1];
             mc_hl0[0] = has_l0[NBR_A1]; mc_hl1[0] = has_l1[NBR_A1]; mc_v[0] = 1'b1;
             mc_cnt = mc_cnt + 3'd1;
         end
         if (add_B1 && mc_cnt < N_MERGE) begin
             mc0_x[mc_cnt] = mvx0[NBR_B1]; mc0_y[mc_cnt] = mvy0[NBR_B1]; mc0_r[mc_cnt] = ref0[NBR_B1];
             mc1_x[mc_cnt] = mvx1[NBR_B1]; mc1_y[mc_cnt] = mvy1[NBR_B1]; mc1_r[mc_cnt] = ref1[NBR_B1];
+            mc_lx[mc_cnt] = leg_x[NBR_B1]; mc_ly[mc_cnt] = leg_y[NBR_B1]; mc_lr[mc_cnt] = leg_r[NBR_B1];
             mc_hl0[mc_cnt] = has_l0[NBR_B1]; mc_hl1[mc_cnt] = has_l1[NBR_B1]; mc_v[mc_cnt] = 1'b1;
             mc_cnt = mc_cnt + 3'd1;
         end
         if (add_B0 && mc_cnt < N_MERGE) begin
             mc0_x[mc_cnt] = mvx0[NBR_B0]; mc0_y[mc_cnt] = mvy0[NBR_B0]; mc0_r[mc_cnt] = ref0[NBR_B0];
             mc1_x[mc_cnt] = mvx1[NBR_B0]; mc1_y[mc_cnt] = mvy1[NBR_B0]; mc1_r[mc_cnt] = ref1[NBR_B0];
+            mc_lx[mc_cnt] = leg_x[NBR_B0]; mc_ly[mc_cnt] = leg_y[NBR_B0]; mc_lr[mc_cnt] = leg_r[NBR_B0];
             mc_hl0[mc_cnt] = has_l0[NBR_B0]; mc_hl1[mc_cnt] = has_l1[NBR_B0]; mc_v[mc_cnt] = 1'b1;
             mc_cnt = mc_cnt + 3'd1;
         end
         if (add_A0 && mc_cnt < N_MERGE) begin
             mc0_x[mc_cnt] = mvx0[NBR_A0]; mc0_y[mc_cnt] = mvy0[NBR_A0]; mc0_r[mc_cnt] = ref0[NBR_A0];
             mc1_x[mc_cnt] = mvx1[NBR_A0]; mc1_y[mc_cnt] = mvy1[NBR_A0]; mc1_r[mc_cnt] = ref1[NBR_A0];
+            mc_lx[mc_cnt] = leg_x[NBR_A0]; mc_ly[mc_cnt] = leg_y[NBR_A0]; mc_lr[mc_cnt] = leg_r[NBR_A0];
             mc_hl0[mc_cnt] = has_l0[NBR_A0]; mc_hl1[mc_cnt] = has_l1[NBR_A0]; mc_v[mc_cnt] = 1'b1;
             mc_cnt = mc_cnt + 3'd1;
         end
         if (add_B2 && mc_cnt < 4) begin
             mc0_x[mc_cnt] = mvx0[NBR_B2]; mc0_y[mc_cnt] = mvy0[NBR_B2]; mc0_r[mc_cnt] = ref0[NBR_B2];
             mc1_x[mc_cnt] = mvx1[NBR_B2]; mc1_y[mc_cnt] = mvy1[NBR_B2]; mc1_r[mc_cnt] = ref1[NBR_B2];
+            mc_lx[mc_cnt] = leg_x[NBR_B2]; mc_ly[mc_cnt] = leg_y[NBR_B2]; mc_lr[mc_cnt] = leg_r[NBR_B2];
             mc_hl0[mc_cnt] = has_l0[NBR_B2]; mc_hl1[mc_cnt] = has_l1[NBR_B2]; mc_v[mc_cnt] = 1'b1;
             mc_cnt = mc_cnt + 3'd1;
         end
@@ -368,9 +396,9 @@ module mvp_predictor #(
                 merge_valid <= mc_v;
                 for (i = 0; i < N_MERGE; i = i + 1) begin
                     // Legacy Stage-1 bus carries L0 MV (or L1 MV when candidate is L1-only)
-                    merge_mv_x_flat[MV_W*i +: MV_W]  <= (mc_hl0[i] || !mc_hl1[i]) ? mc0_x[i] : mc1_x[i];
-                    merge_mv_y_flat[MV_W*i +: MV_W]  <= (mc_hl0[i] || !mc_hl1[i]) ? mc0_y[i] : mc1_y[i];
-                    merge_ref_flat [RIF_W*i +: RIF_W]<= (mc_hl0[i] || !mc_hl1[i]) ? mc0_r[i] : mc1_r[i];
+                    merge_mv_x_flat[MV_W*i +: MV_W]  <= mc_lx[i];
+                    merge_mv_y_flat[MV_W*i +: MV_W]  <= mc_ly[i];
+                    merge_ref_flat [RIF_W*i +: RIF_W]<= mc_lr[i];
 
                     s1_mv0_x[i] <= mc0_x[i]; s1_mv0_y[i] <= mc0_y[i]; s1_ref0[i] <= mc0_r[i];
                     s1_mv1_x[i] <= mc1_x[i]; s1_mv1_y[i] <= mc1_y[i]; s1_ref1[i] <= mc1_r[i];

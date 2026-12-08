@@ -54,6 +54,7 @@ module rdoq_sdh_cg (
     output reg  signed [15:0] out_level_1,
     output reg          out_tu_force_zero,
     output reg  [31:0]  out_tu_rd_cost,
+    output reg  [15:0]  out_tu_est_bits_q2,
     output wire         busy
 );
 
@@ -130,6 +131,25 @@ module rdoq_sdh_cg (
     reg               tu_force_zero_r;
     reg        [31:0] tu_rd_cost_r;
     reg        [9:0]  non_rdoq_nz_acc;
+    reg        [15:0] tu_bits_acc_q2;
+    reg               cg_sdh_hid_sign;
+
+    // Coarse quantized-level CABAC quarter-bit estimator for G-08 RQT comparison
+    function automatic [5:0] est_out_lvl_bits_q2;
+        input signed [15:0] lvl;
+        reg [14:0] mag;
+        begin
+            mag = lvl[15] ? (~lvl[14:0] + 15'd1) : lvl[14:0];
+            if      (mag == 15'd0)  est_out_lvl_bits_q2 = 6'd2;  // zero sig_coeff_flag (~0.5 bit)
+            else if (mag == 15'd1)  est_out_lvl_bits_q2 = 6'd12; // sig + gt1=0 + sign (~3 bits)
+            else if (mag == 15'd2)  est_out_lvl_bits_q2 = 6'd16; // sig + gt1=1 + gt2=0 + sign (~4 bits)
+            else if (mag <= 15'd4)  est_out_lvl_bits_q2 = 6'd22;
+            else if (mag <= 15'd8)  est_out_lvl_bits_q2 = 6'd28;
+            else if (mag <= 15'd16) est_out_lvl_bits_q2 = 6'd34;
+            else if (mag <= 15'd32) est_out_lvl_bits_q2 = 6'd40;
+            else                    est_out_lvl_bits_q2 = 6'd48;
+        end
+    endfunction
 
     // 2-stage pipelined RDOQ S1 -> S2 registers (180 MHz safe)
     reg        [9:0]  s1_q_c;
@@ -424,6 +444,8 @@ module rdoq_sdh_cg (
             s1b_g_q              <= 38'sd0;
             s1b_g_qp1            <= 38'sd0;
             cg_surv_nz_r         <= 1'b0;
+            tu_bits_acc_q2       <= 16'd0;
+            cg_sdh_hid_sign      <= 1'b0;
             out_valid            <= 1'b0;
             out_scan_idx_0       <= 10'd0;
             out_scan_idx_1       <= 10'd1;
@@ -432,6 +454,7 @@ module rdoq_sdh_cg (
             out_level_1          <= 16'sd0;
             out_tu_force_zero    <= 1'b0;
             out_tu_rd_cost       <= 32'h8000_0000;
+            out_tu_est_bits_q2   <= 16'd0;
             for (bi = 0; bi < 2; bi = bi + 1) begin
                 bank_cg_idx[bi]   <= 6'd0;
                 bank_is_last[bi]  <= 1'b0;
@@ -474,6 +497,8 @@ module rdoq_sdh_cg (
             tu_force_zero_r      <= 1'b0;
             tu_rd_cost_r         <= 32'h8000_0000;
             non_rdoq_nz_acc      <= 10'd0;
+            tu_bits_acc_q2       <= 16'd0;
+            cg_sdh_hid_sign      <= 1'b0;
             s1b_g_q              <= 38'sd0;
             s1b_g_qp1            <= 38'sd0;
             cg_surv_nz_r         <= 1'b0;
@@ -481,6 +506,7 @@ module rdoq_sdh_cg (
             out_last             <= 1'b0;
             out_tu_force_zero    <= 1'b0;
             out_tu_rd_cost       <= 32'h8000_0000;
+            out_tu_est_bits_q2   <= 16'd0;
         end else begin
             // Clear out_valid once consumed unless driven below in S_EMIT
             if (out_valid && out_ready) begin
@@ -545,6 +571,7 @@ module rdoq_sdh_cg (
                             end
                         end else begin
                             if (!bank_has_nz[proc_bank]) begin
+                                cg_sdh_hid_sign <= 1'b0;
                                 if (bank_is_last[proc_bank]) begin
                                     tu_rd_cost_r <= 32'h8000_0000 - {21'd0, non_rdoq_nz_acc, 1'b0};
                                 end
@@ -558,6 +585,7 @@ module rdoq_sdh_cg (
                                 sdh_nz_cnt           <= 5'd0;
                                 sdh_sum_lsb          <= 1'b0;
                                 sdh_is_highest_nz_cg <= !found_last_cg;
+                                cg_sdh_hid_sign      <= 1'b0;
                                 scan_cnt             <= 4'd0;
                                 state                <= S_SDH_SCAN;
                             end else begin
@@ -565,6 +593,7 @@ module rdoq_sdh_cg (
                                     found_last_cg    <= 1'b1;
                                     tu_highest_nz_cg <= cur_cg_s;
                                 end
+                                cg_sdh_hid_sign <= 1'b0;
                                 non_rdoq_nz_acc <= non_rdoq_nz_acc + 10'd1;
                                 if (bank_is_last[proc_bank]) begin
                                     tu_rd_cost_r <= 32'h8000_0000 - {21'd0, non_rdoq_nz_acc + 10'd1, 1'b0};
@@ -735,8 +764,9 @@ module rdoq_sdh_cg (
                             scan_cnt        <= 4'd0;
                             state           <= S_SDH_SCAN;
                         end else begin
-                            emit_ptr <= 3'd0;
-                            state    <= S_EMIT;
+                            cg_sdh_hid_sign <= 1'b0;
+                            emit_ptr        <= 3'd0;
+                            state           <= S_EMIT;
                         end
                     end
                 end
@@ -796,8 +826,9 @@ module rdoq_sdh_cg (
                         scan_cnt        <= 4'd0;
                         state           <= S_SDH_SCAN;
                     end else begin
-                        emit_ptr <= 3'd0;
-                        state    <= S_EMIT;
+                        cg_sdh_hid_sign <= 1'b0;
+                        emit_ptr        <= 3'd0;
+                        state           <= S_EMIT;
                     end
                 end
 
@@ -828,8 +859,12 @@ module rdoq_sdh_cg (
                         fin_nz    = sdh_nz_cnt + ((cur_lvl_s != 16'sd0) ? 5'd1 : 5'd0);
                         fin_lsb   = sdh_sum_lsb ^ ((cur_lvl_s != 16'sd0) ? cur_lvl_s[0] : 1'b0);
 
-                        if (fin_found)
+                        if (fin_found) begin
+                            if (!found_last_cg)
+                                tu_highest_nz_cg <= cur_cg_s;
                             found_last_cg <= 1'b1;
+                        end
+                        cg_sdh_hid_sign <= eff_sdh_r && fin_found && (fin_nz >= 5'd2) && ((fin_last - fin_first) >= 4'd4);
 
                         if (!eff_rdoq_r) begin
                             non_rdoq_nz_acc <= non_rdoq_nz_acc + {5'd0, fin_nz};
@@ -848,8 +883,8 @@ module rdoq_sdh_cg (
                             scan_cnt       <= sdh_is_highest_nz_cg ? fin_last : 4'd15;
                             state          <= S_SDH_FIND;
                         end else begin
-                            emit_ptr <= 3'd0;
-                            state    <= S_EMIT;
+                            emit_ptr        <= 3'd0;
+                            state           <= S_EMIT;
                         end
                     end else begin
                         scan_cnt <= scan_cnt + 4'd1;
@@ -890,16 +925,41 @@ module rdoq_sdh_cg (
                 end
 
                 // Stream 8 pairs (16 coeffs) into inv_quant & coeff_buffer
-                S_EMIT: begin
+                S_EMIT: begin : rdoq_emit_blk
+                    reg signed [15:0] e_lvl0, e_lvl1;
+                    reg        [15:0] beat_q2, hdr_q2, sub_q2, next_acc_q2, last_xy_q2;
                     if (!out_valid || out_ready) begin
+                        e_lvl0 = bank_lvl[proc_bank][{emit_ptr, 1'b0}];
+                        e_lvl1 = bank_lvl[proc_bank][{emit_ptr, 1'b1}];
+                        beat_q2 = cg_has_nz
+                                ? ({10'd0, est_out_lvl_bits_q2(e_lvl0)} + {10'd0, est_out_lvl_bits_q2(e_lvl1)})
+                                : 16'd0;
+                        hdr_q2  = (emit_ptr == 3'd0)
+                                ? (cg_has_nz
+                                    ? ((cur_cg_s > 6'd0 && (cur_cg_s != tu_highest_nz_cg)) ? 16'd4 : 16'd0)
+                                    : ((found_last_cg && (cur_cg_s > 6'd0)) ? 16'd4 : 16'd0))
+                                : 16'd0;
+                        sub_q2  = ((emit_ptr == 3'd7) && cg_sdh_hid_sign && (tu_bits_acc_q2 + beat_q2 + hdr_q2 >= 16'd4))
+                                ? 16'd4 : 16'd0;
+                        next_acc_q2 = tu_bits_acc_q2 + beat_q2 + hdr_q2 - sub_q2;
+
+                        if      (tu_highest_nz_cg == 6'd0)  last_xy_q2 = 16'd8;
+                        else if (tu_highest_nz_cg <= 6'd3)  last_xy_q2 = 16'd16;
+                        else if (tu_highest_nz_cg <= 6'd15) last_xy_q2 = 16'd24;
+                        else                                last_xy_q2 = 16'd32;
+
+                        tu_bits_acc_q2    <= next_acc_q2;
                         out_valid         <= 1'b1;
                         out_scan_idx_0    <= {bank_cg_idx[proc_bank], emit_ptr, 1'b0};
                         out_scan_idx_1    <= {bank_cg_idx[proc_bank], emit_ptr, 1'b1};
-                        out_level_0       <= bank_lvl[proc_bank][{emit_ptr, 1'b0}];
-                        out_level_1       <= bank_lvl[proc_bank][{emit_ptr, 1'b1}];
+                        out_level_0       <= e_lvl0;
+                        out_level_1       <= e_lvl1;
                         out_last          <= bank_is_last[proc_bank] && (emit_ptr == 3'd7);
                         out_tu_force_zero <= bank_is_last[proc_bank] && (emit_ptr == 3'd7) && tu_force_zero_r;
                         out_tu_rd_cost    <= tu_rd_cost_r;
+                        out_tu_est_bits_q2<= (bank_is_last[proc_bank] && (emit_ptr == 3'd7))
+                                           ? ((tu_force_zero_r || !found_last_cg) ? 16'd4 : (next_acc_q2 + last_xy_q2 + 16'd4))
+                                           : out_tu_est_bits_q2;
                         if (emit_ptr == 3'd7) begin
                             bank_full[proc_bank] <= 1'b0;
                             proc_bank            <= ~proc_bank;

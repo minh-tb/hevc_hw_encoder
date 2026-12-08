@@ -65,6 +65,7 @@ module boundary_strength (
     // Boundary classification
     input  wire         is_vertical,     // 1=vertical edge, 0=horizontal edge
     input  wire         is_ctu_boundary, // 1=CTU-to-CTU edge (always calculate)
+    input  wire         is_tu_edge,      // 1=CU/TU boundary (cbf sets bS=1), 0=internal PU-only edge (X/Z->1)
 
     // P-side block info (left/above block)
     input  wire         p_is_intra,
@@ -135,11 +136,17 @@ module boundary_strength (
     // -----------------------------------------------------------------------
     wire bs2 = p_is_intra || q_is_intra;
 
+`ifdef SYNTHESIS
+    wire eff_is_tu_edge = is_tu_edge;
+`else
+    wire eff_is_tu_edge = (is_tu_edge !== 1'b0);
+`endif
+
     // -----------------------------------------------------------------------
     // Step 2: Residual present -> BS=1
-    // HEVC Clause 8.7.2.4 (HM xGetBoundaryStrengthSingle): only luma CBF sets bS=1
+    // HEVC Clause 8.7.2.4 (HM xGetBoundaryStrengthSingle): only luma CBF on CU/TU edge sets bS=1
     // -----------------------------------------------------------------------
-    wire has_residual = p_cbf_luma || q_cbf_luma;
+    wire has_residual = eff_is_tu_edge && (p_cbf_luma || q_cbf_luma);
 
     // -----------------------------------------------------------------------
     // Step 3: Reference picture difference → BS=1

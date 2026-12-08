@@ -61,6 +61,13 @@ module decoder_inloop_filters #(
     input  wire signed [4:0] pps_cb_qp_offset,
     input  wire signed [4:0] pps_cr_qp_offset,
 
+    // Phase 4B.2 optional rectangular PU map update (X/Z-safe)
+    input  wire         map_update_rect_en,
+    input  wire [4:0]   map_update_w_4x4,
+    input  wire [4:0]   map_update_h_4x4,
+    input  wire         map_update_no_tu_ver,
+    input  wire         map_update_no_tu_hor,
+
     // Output to DPB (Frame Store)
     output wire         out_valid,
     input  wire         out_ready,    // backpressure from frame_store
@@ -166,6 +173,7 @@ module decoder_inloop_filters #(
     reg [255:0]  left_map_mvy_l1;
     reg [95:0]   left_map_qp;
     reg [15:0]   left_map_edge_hor;
+    reg [15:0]   left_map_tu_edge_hor;
 
     // Above CTU's bottom row (row 15, 16 blocks per CTU column)
     reg [15:0]   top_map_pred_mode  [0:CTU_COLS-1];
@@ -295,8 +303,10 @@ module decoder_inloop_filters #(
     reg [4095:0] cu_map_mvx_l1_0,     cu_map_mvx_l1_1;
     reg [4095:0] cu_map_mvy_l1_0,     cu_map_mvy_l1_1;
     reg [1535:0] cu_map_qp_0,         cu_map_qp_1;
-    reg [255:0]  cu_map_edge_ver_0,   cu_map_edge_ver_1;
-    reg [255:0]  cu_map_edge_hor_0,   cu_map_edge_hor_1;
+    reg [255:0]  cu_map_edge_ver_0,    cu_map_edge_ver_1;
+    reg [255:0]  cu_map_edge_hor_0,    cu_map_edge_hor_1;
+    reg [255:0]  cu_map_tu_edge_ver_0, cu_map_tu_edge_ver_1;
+    reg [255:0]  cu_map_tu_edge_hor_0, cu_map_tu_edge_hor_1;
 
     wire [255:0]  proc_cu_map_pred_mode  = proc_bank ? cu_map_pred_mode_1  : cu_map_pred_mode_0;
     wire [255:0]  proc_cu_map_cbf_luma   = proc_bank ? cu_map_cbf_luma_1   : cu_map_cbf_luma_0;
@@ -309,8 +319,10 @@ module decoder_inloop_filters #(
     wire [4095:0] proc_cu_map_mvx_l1     = proc_bank ? cu_map_mvx_l1_1     : cu_map_mvx_l1_0;
     wire [4095:0] proc_cu_map_mvy_l1     = proc_bank ? cu_map_mvy_l1_1     : cu_map_mvy_l1_0;
     wire [1535:0] proc_cu_map_qp         = proc_bank ? cu_map_qp_1         : cu_map_qp_0;
-    wire [255:0]  proc_cu_map_edge_ver   = proc_bank ? cu_map_edge_ver_1   : cu_map_edge_ver_0;
-    wire [255:0]  proc_cu_map_edge_hor   = proc_bank ? cu_map_edge_hor_1   : cu_map_edge_hor_0;
+    wire [255:0]  proc_cu_map_edge_ver    = proc_bank ? cu_map_edge_ver_1    : cu_map_edge_ver_0;
+    wire [255:0]  proc_cu_map_edge_hor    = proc_bank ? cu_map_edge_hor_1    : cu_map_edge_hor_0;
+    wire [255:0]  proc_cu_map_tu_edge_ver = proc_bank ? cu_map_tu_edge_ver_1 : cu_map_tu_edge_ver_0;
+    wire [255:0]  proc_cu_map_tu_edge_hor = proc_bank ? cu_map_tu_edge_hor_1 : cu_map_tu_edge_hor_0;
 
     integer map_i, map_j, c_k;
     wire [3:0] map_luma_log2 = (map_update_comp == 2'd0 || map_update_comp == 2'd3) ? map_update_size_log2 : (map_update_size_log2 + 3'd1);
@@ -322,6 +334,20 @@ module decoder_inloop_filters #(
     wire [5:0] map_up_y_luma = (map_update_comp == 2'd0 || map_update_comp == 2'd3) ? map_update_y : {map_update_y[4:0], 1'b0};
     wire [3:0] map_cx = map_up_x_luma[5:2];
     wire [3:0] map_cy = map_up_y_luma[5:2];
+
+`ifdef SYNTHESIS
+    wire       eff_map_rect_en   = map_update_rect_en;
+    wire [4:0] eff_map_w_4x4     = map_update_w_4x4;
+    wire [4:0] eff_map_h_4x4     = map_update_h_4x4;
+    wire       eff_map_no_tu_ver = map_update_no_tu_ver;
+    wire       eff_map_no_tu_hor = map_update_no_tu_hor;
+`else
+    wire       eff_map_rect_en   = (map_update_rect_en === 1'b1);
+    wire [4:0] eff_map_w_4x4     = ((^map_update_w_4x4 === 1'b0) || (^map_update_w_4x4 === 1'b1)) ? map_update_w_4x4 : 5'd0;
+    wire [4:0] eff_map_h_4x4     = ((^map_update_h_4x4 === 1'b0) || (^map_update_h_4x4 === 1'b1)) ? map_update_h_4x4 : 5'd0;
+    wire       eff_map_no_tu_ver = (map_update_no_tu_ver === 1'b1);
+    wire       eff_map_no_tu_hor = (map_update_no_tu_hor === 1'b1);
+`endif
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -338,6 +364,8 @@ module decoder_inloop_filters #(
             cu_map_qp_0         <= 1536'd0; cu_map_qp_1         <= 1536'd0;
             cu_map_edge_ver_0   <= 256'd0;  cu_map_edge_ver_1   <= 256'd0;
             cu_map_edge_hor_0   <= 256'd0;  cu_map_edge_hor_1   <= 256'd0;
+            cu_map_tu_edge_ver_0<= 256'd0;  cu_map_tu_edge_ver_1<= 256'd0;
+            cu_map_tu_edge_hor_0<= 256'd0;  cu_map_tu_edge_hor_1<= 256'd0;
 
             left_map_pred_mode  <= 16'd0;
             left_map_cbf_luma   <= 16'd0;
@@ -351,6 +379,7 @@ module decoder_inloop_filters #(
             left_map_mvy_l1     <= 256'd0;
             left_map_qp         <= 96'd0;
             left_map_edge_hor   <= 16'd0;
+            left_map_tu_edge_hor<= 16'd0;
 
             for (c_k = 0; c_k < CTU_COLS; c_k = c_k + 1) begin
                 top_map_pred_mode[c_k]   <= 16'd0;
@@ -385,11 +414,15 @@ module decoder_inloop_filters #(
                     cu_map_cbf_chroma_0 <= 256'd0;
                     cu_map_edge_ver_0   <= 256'd0;
                     cu_map_edge_hor_0   <= 256'd0;
+                    cu_map_tu_edge_ver_0<= 256'd0;
+                    cu_map_tu_edge_hor_0<= 256'd0;
                 end else begin
                     cu_map_cbf_luma_1   <= 256'd0;
                     cu_map_cbf_chroma_1 <= 256'd0;
                     cu_map_edge_ver_1   <= 256'd0;
                     cu_map_edge_hor_1   <= 256'd0;
+                    cu_map_tu_edge_ver_1<= 256'd0;
+                    cu_map_tu_edge_hor_1<= 256'd0;
                 end
 
                 // Snapshot block (15,15) from above CTU (cur_ctu_x, cur_ctu_y-1) before updating top_map[cur_ctu_x]
@@ -419,6 +452,7 @@ module decoder_inloop_filters #(
                     left_map_mvy_l1[c_k*16 +: 16]        <= proc_cu_map_mvy_l1[((c_k*16) + 15)*16 +: 16];
                     left_map_qp[c_k*6 +: 6]              <= proc_cu_map_qp[((c_k*16) + 15)*6 +: 6];
                     left_map_edge_hor[c_k]               <= proc_cu_map_edge_hor[(c_k*16) + 15];
+                    left_map_tu_edge_hor[c_k]            <= proc_cu_map_tu_edge_hor[(c_k*16) + 15];
 
                     top_map_pred_mode[cur_ctu_x][c_k]          <= proc_cu_map_pred_mode[(15*16) + c_k];
                     top_map_cbf_luma[cur_ctu_x][c_k]           <= proc_cu_map_cbf_luma[(15*16) + c_k];
@@ -437,12 +471,23 @@ module decoder_inloop_filters #(
             if (map_update_valid) begin
                 for (map_i = 0; map_i < 16; map_i = map_i + 1) begin
                     for (map_j = 0; map_j < 16; map_j = map_j + 1) begin
-                        if ((((map_i[3:0] ^ map_cy) & map_blk_mask) == 4'b0000) &&
-                            (((map_j[3:0] ^ map_cx) & map_blk_mask) == 4'b0000)) begin
+                        if (eff_map_rect_en
+                            ? (({1'b0, map_j[3:0]} >= {1'b0, map_cx}) && ({1'b0, map_j[3:0]} < ({1'b0, map_cx} + eff_map_w_4x4)) &&
+                               ({1'b0, map_i[3:0]} >= {1'b0, map_cy}) && ({1'b0, map_i[3:0]} < ({1'b0, map_cy} + eff_map_h_4x4)))
+                            : ((((map_i[3:0] ^ map_cy) & map_blk_mask) == 4'b0000) &&
+                               (((map_j[3:0] ^ map_cx) & map_blk_mask) == 4'b0000))) begin
                             if (!fill_bank) begin
                                 if (map_update_cbf_only) begin
                                     if (map_update_comp == 2'd0) begin
                                         cu_map_cbf_luma_0[(map_i*16)+map_j] <= map_update_cbf;
+                                        if (map_j[3:0] == map_cx) begin
+                                            cu_map_edge_ver_0[(map_i*16)+map_j]    <= 1'b1;
+                                            cu_map_tu_edge_ver_0[(map_i*16)+map_j] <= 1'b1;
+                                        end
+                                        if (map_i[3:0] == map_cy) begin
+                                            cu_map_edge_hor_0[(map_i*16)+map_j]    <= 1'b1;
+                                            cu_map_tu_edge_hor_0[(map_i*16)+map_j] <= 1'b1;
+                                        end
                                     end else if (map_update_comp == 2'd1) begin
                                         cu_map_cbf_chroma_0[(map_i*16)+map_j] <= cu_map_cbf_chroma_0[(map_i*16)+map_j] | map_update_cbf;
                                     end else if (map_update_comp == 2'd2) begin
@@ -464,15 +509,27 @@ module decoder_inloop_filters #(
                                     cu_map_mvx_l1_0[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvx_l1 === 1'bx) ? 16'd0 : map_update_mvx_l1);
                                     cu_map_mvy_l1_0[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvy_l1 === 1'bx) ? 16'd0 : map_update_mvy_l1);
 
-                                    if (map_j[3:0] == map_cx || (map_blk_mask == 4'b0000 && map_j[3:0] == 4'd8))
+                                    if (map_j[3:0] == map_cx)
                                         cu_map_edge_ver_0[(map_i*16)+map_j] <= 1'b1;
-                                    if (map_i[3:0] == map_cy || (map_blk_mask == 4'b0000 && map_i[3:0] == 4'd8))
+                                    if (map_i[3:0] == map_cy)
                                         cu_map_edge_hor_0[(map_i*16)+map_j] <= 1'b1;
+                                    if (!eff_map_no_tu_ver && (map_j[3:0] == map_cx))
+                                        cu_map_tu_edge_ver_0[(map_i*16)+map_j] <= 1'b1;
+                                    if (!eff_map_no_tu_hor && (map_i[3:0] == map_cy))
+                                        cu_map_tu_edge_hor_0[(map_i*16)+map_j] <= 1'b1;
                                 end
                             end else begin
                                 if (map_update_cbf_only) begin
                                     if (map_update_comp == 2'd0) begin
                                         cu_map_cbf_luma_1[(map_i*16)+map_j] <= map_update_cbf;
+                                        if (map_j[3:0] == map_cx) begin
+                                            cu_map_edge_ver_1[(map_i*16)+map_j]    <= 1'b1;
+                                            cu_map_tu_edge_ver_1[(map_i*16)+map_j] <= 1'b1;
+                                        end
+                                        if (map_i[3:0] == map_cy) begin
+                                            cu_map_edge_hor_1[(map_i*16)+map_j]    <= 1'b1;
+                                            cu_map_tu_edge_hor_1[(map_i*16)+map_j] <= 1'b1;
+                                        end
                                     end else if (map_update_comp == 2'd1) begin
                                         cu_map_cbf_chroma_1[(map_i*16)+map_j] <= cu_map_cbf_chroma_1[(map_i*16)+map_j] | map_update_cbf;
                                     end else if (map_update_comp == 2'd2) begin
@@ -494,10 +551,14 @@ module decoder_inloop_filters #(
                                     cu_map_mvx_l1_1[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvx_l1 === 1'bx) ? 16'd0 : map_update_mvx_l1);
                                     cu_map_mvy_l1_1[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvy_l1 === 1'bx) ? 16'd0 : map_update_mvy_l1);
 
-                                    if (map_j[3:0] == map_cx || (map_blk_mask == 4'b0000 && map_j[3:0] == 4'd8))
+                                    if (map_j[3:0] == map_cx)
                                         cu_map_edge_ver_1[(map_i*16)+map_j] <= 1'b1;
-                                    if (map_i[3:0] == map_cy || (map_blk_mask == 4'b0000 && map_i[3:0] == 4'd8))
+                                    if (map_i[3:0] == map_cy)
                                         cu_map_edge_hor_1[(map_i*16)+map_j] <= 1'b1;
+                                    if (!eff_map_no_tu_ver && (map_j[3:0] == map_cx))
+                                        cu_map_tu_edge_ver_1[(map_i*16)+map_j] <= 1'b1;
+                                    if (!eff_map_no_tu_hor && (map_i[3:0] == map_cy))
+                                        cu_map_tu_edge_hor_1[(map_i*16)+map_j] <= 1'b1;
                                 end
                             end
                         end
@@ -596,8 +657,10 @@ module decoder_inloop_filters #(
         .cu_map_mvx_l1    (proc_cu_map_mvx_l1),
         .cu_map_mvy_l1    (proc_cu_map_mvy_l1),
         .cu_map_qp        (proc_cu_map_qp),
-        .cu_map_edge_ver  (proc_cu_map_edge_ver),
-        .cu_map_edge_hor  (proc_cu_map_edge_hor),
+        .cu_map_edge_ver    (proc_cu_map_edge_ver),
+        .cu_map_edge_hor    (proc_cu_map_edge_hor),
+        .cu_map_tu_edge_ver (proc_cu_map_tu_edge_ver),
+        .cu_map_tu_edge_hor (proc_cu_map_tu_edge_hor),
         .pix_rd_valid   (db_pix_rd_valid),
         .pix_rd_ready   (db_pix_rd_ready),
         .pix_rd_x       (db_pix_rd_x),
@@ -623,7 +686,8 @@ module decoder_inloop_filters #(
         .nbr_col_mvx_l1     (left_map_mvx_l1),
         .nbr_col_mvy_l1     (left_map_mvy_l1),
         .nbr_col_qp         (left_map_qp),
-        .nbr_col_edge_hor   (left_map_edge_hor),
+        .nbr_col_edge_hor    (left_map_edge_hor),
+        .nbr_col_tu_edge_hor (left_map_tu_edge_hor),
         .nbr_row_pred_mode  (db_pix_rd_corner ? {corner_pred_mode, 15'd0}  : top_map_pred_mode[cur_ctu_x]),
         .nbr_row_cbf_luma   (db_pix_rd_corner ? {corner_cbf_luma, 15'd0}   : top_map_cbf_luma[cur_ctu_x]),
         .nbr_row_cbf_chroma (db_pix_rd_corner ? {corner_cbf_chroma, 15'd0} : top_map_cbf_chroma[cur_ctu_x]),

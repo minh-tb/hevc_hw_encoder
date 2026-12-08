@@ -92,6 +92,10 @@ module syntax_cu #(
     // Split flag context (HEVC Clause 9.3.3.1 / HM getCtxSplitFlag: condL + condA)
     input  wire [1:0]  cu_split_ctx,   // 0-2: split_cu_flag context offset
 
+    // Phase 4B.2 optional 3-bit part_mode & AMP enable (X/Z-safe)
+    input  wire [2:0]  cu_part_mode_3b,
+    input  wire        amp_enabled,
+
     // ── Bin output → bin_encoder ──────────────────────────────────────────
     output reg                  bin_valid,
     output reg                  bin_value,
@@ -116,7 +120,9 @@ module syntax_cu #(
         S_PRED_MODE   = 5'd8,   // pred_mode_flag          (!skip, !merge inter or I-slice)
         S_PART0       = 5'd9,   // part_mode bin 0         (ctx=10)
         S_PART1       = 5'd10,  // part_mode bin 1         (ctx=11, if needed)
-        S_PART2       = 5'd11,  // part_mode bin 2         (ctx=12, if needed)
+        S_PART2       = 5'd11,  // part_mode bin 2         (legacy)
+        S_PART_AMP    = 5'd14,  // part_mode AMP flag      (ctx=11)
+        S_PART_AMP_EP = 5'd15,  // part_mode AMP pos EP    (0=U/L, 1=D/R)
         // 5'd12 reserved (rqt_root_cbf handled in syntax_coeff.v)
         S_DONE        = 5'd13;
 
@@ -137,7 +143,18 @@ module syntax_cu #(
     localparam CTX_PART_0   = 8'd8;    // PART_SIZE bin 0
     localparam CTX_PART_1   = 8'd9;    // PART_SIZE bin 1
     localparam CTX_PART_2   = 8'd10;   // PART_SIZE bin 2
+    localparam CTX_PART_3   = 8'd11;   // PART_SIZE AMP bin (HM cCUPartSizeSCModel[3])
     localparam CTX_CBF      = 8'd41;   // RQT_ROOT_CBF (assigned 41 in HM)
+
+    // X/Z-safe conditioning for optional 3-bit part_mode & AMP enable
+`ifdef SYNTHESIS
+    wire [2:0] eff_part_3b = cu_part_mode_3b;
+    wire       eff_amp_en  = amp_enabled;
+`else
+    wire       has_part_3b = (^cu_part_mode_3b === 1'b0) || (^cu_part_mode_3b === 1'b1);
+    wire [2:0] eff_part_3b = has_part_3b ? cu_part_mode_3b : {1'b0, cu_part_mode};
+    wire       eff_amp_en  = (amp_enabled === 1'b1);
+`endif
 
     // =========================================================================
     // Derived context for skip_flag: ctx = 4 + min(skip_ctx, 2)
@@ -217,18 +234,28 @@ module syntax_cu #(
             end
             S_PART0: begin
                 bin_valid  = 1'b1;
-                bin_value  = (cu_part_mode == 2'd0);
+                bin_value  = (eff_part_3b == 3'd0);
                 bin_ctx_id = CTX_PART_0;
             end
             S_PART1: begin
                 bin_valid  = 1'b1;
-                bin_value  = (cu_part_mode == 2'd1);
+                bin_value  = (eff_part_3b == 3'd1) || (eff_part_3b == 3'd4) || (eff_part_3b == 3'd5);
                 bin_ctx_id = CTX_PART_1;
             end
             S_PART2: begin
                 bin_valid  = 1'b1;
-                bin_value  = (cu_part_mode == 2'd2);
+                bin_value  = (eff_part_3b == 3'd2);
                 bin_ctx_id = CTX_PART_2;
+            end
+            S_PART_AMP: begin
+                bin_valid  = 1'b1;
+                bin_value  = (eff_part_3b == 3'd1) || (eff_part_3b == 3'd2);
+                bin_ctx_id = CTX_PART_3;
+            end
+            S_PART_AMP_EP: begin
+                bin_valid  = 1'b1;
+                bin_value  = (eff_part_3b == 3'd5) || (eff_part_3b == 3'd7);
+                bin_is_ep  = 1'b1;
             end
             default: ;
         endcase
@@ -293,16 +320,30 @@ module syntax_cu #(
             S_PART0: begin
                 if (bin_rdy) begin
                     if (cu_pred_intra) state <= S_DONE;
-                    else if (cu_part_mode == 2'd0) state <= S_MERGE_FLAG;
+                    else if (eff_part_3b == 3'd0) state <= S_MERGE_FLAG;
                     else state <= S_PART1;
                 end
             end
 
             S_PART1: begin
-                if (bin_rdy) state <= (cu_part_mode == 2'd1) ? S_DONE : S_PART2;
+                if (bin_rdy) begin
+                    if (eff_amp_en && (cu_depth < 2'd3)) state <= S_PART_AMP;
+                    else state <= S_DONE;
+                end
             end
 
             S_PART2: begin
+                if (bin_rdy) state <= S_DONE;
+            end
+
+            S_PART_AMP: begin
+                if (bin_rdy) begin
+                    if ((eff_part_3b == 3'd1) || (eff_part_3b == 3'd2)) state <= S_DONE;
+                    else state <= S_PART_AMP_EP;
+                end
+            end
+
+            S_PART_AMP_EP: begin
                 if (bin_rdy) state <= S_DONE;
             end
 
@@ -326,9 +367,9 @@ module syntax_cu #(
                      state, $time);
 `ifndef QUIET_SIM
         if (cu_done)
-            $display("INFO  [syntax_cu] CU done: depth=%0d split=%0d skip=%0d merge=%0d pred_intra=%0d part=%0d",
+            $display("INFO  [syntax_cu] CU done: depth=%0d split=%0d skip=%0d merge=%0d pred_intra=%0d part=%0d amp=%0b",
                      cu_depth, cu_is_split, cu_skip, cu_merge,
-                     cu_pred_intra, cu_part_mode);
+                     cu_pred_intra, eff_part_3b, eff_amp_en);
 `endif
         // Verify ctx_id in valid range when emitting regular bins
         if (bin_valid && !bin_is_ep && bin_ctx_id >= 8'd186)

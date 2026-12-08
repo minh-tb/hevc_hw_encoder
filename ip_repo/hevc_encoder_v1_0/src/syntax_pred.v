@@ -73,6 +73,10 @@ module syntax_pred #(
     input  wire [1:0]            mpm_idx,
     input  wire [4:0]            rem_intra_luma_pred_mode,
     input  wire [2:0]            intra_chroma_pred_mode,
+    input  wire                  is_intra_nxn,
+    input  wire [3:0]            nxn_prev_flags,
+    input  wire [7:0]            nxn_mpm_idx,
+    input  wire [19:0]           nxn_rem_mode,
 
     // L0 prediction
     input  wire [2:0]            ref_idx_l0,   // reference frame index (0..MAX_REF-1)
@@ -87,6 +91,12 @@ module syntax_pred #(
     input  wire signed [MVD_W-1:0] mvd_l1_x,
     input  wire signed [MVD_W-1:0] mvd_l1_y,
 
+    // Phase 4B.2 optional per-PU merge & 8x4/4x8 bipred restriction (X/Z-safe)
+    input  wire                  pu_emit_merge_flag,
+    input  wire                  pu_is_merge,
+    input  wire [2:0]            pu_merge_idx,
+    input  wire                  pu_bipred_restricted,
+
     // ── Bin output → bin_encoder ──────────────────────────────────────────
     output reg                   bin_valid,
     output reg                   bin_value,
@@ -98,6 +108,8 @@ module syntax_pred #(
     // =========================================================================
     // Context constants (matching HM 18.0 TDecSbac / ContextModel3DBuffer mapping)
     // =========================================================================
+    localparam CTX_MERGE_FLAG     = 8'd6;   // merge_flag (6)
+    localparam CTX_MERGE_IDX      = 8'd7;   // merge_idx bin 0 (7)
     localparam CTX_INTER_DIR_BASE = 8'd19;  // inter_dir (19..23)
     localparam CTX_REF_IDX_0      = 8'd24;  // ref_idx bin 0 (24)
     localparam CTX_REF_IDX_1      = 8'd25;  // ref_idx bin 1 (25)
@@ -108,54 +120,73 @@ module syntax_pred #(
     // =========================================================================
     // FSM state encoding
     // =========================================================================
-    localparam [4:0]
-        S_IDLE         = 5'd0,
+    localparam [5:0]
+        S_IDLE         = 6'd0,
         // Inter direction (B-slice)
-        S_INTER_DIR    = 5'd1,    // First bin for Bi-dir vs Univariate
-        S_INTER_DIR_B1 = 5'd2,    // Second bin for L0 vs L1 (if Univariate)
+        S_INTER_DIR    = 6'd1,    // First bin for Bi-dir vs Univariate
+        S_INTER_DIR_B1 = 6'd2,    // Second bin for L0 vs L1 (if Univariate)
         // L0 ref index unary code
-        S_REF0_BIN0    = 5'd3,    // ref_idx_l0 != 0 ?
-        S_REF0_BIN1    = 5'd4,    // ref_idx_l0 > 1  ? (ctx=24)
-        S_REF0_EP      = 5'd5,    // ref_idx_l0 > 2..MAX_REF-2 (EP)
+        S_REF0_BIN0    = 6'd3,    // ref_idx_l0 != 0 ?
+        S_REF0_BIN1    = 6'd4,    // ref_idx_l0 > 1  ? (ctx=24)
+        S_REF0_EP      = 6'd5,    // ref_idx_l0 > 2..MAX_REF-2 (EP)
         // L0 MVD x component
-        S_MVD0_X_GT0   = 5'd6,
-        S_MVD0_X_GT1   = 5'd7,
-        S_MVD0_X_EG    = 5'd8,    // Exp-Golomb prefix+suffix (iterates)
-        S_MVD0_X_SIGN  = 5'd9,
+        S_MVD0_X_GT0   = 6'd6,
+        S_MVD0_X_GT1   = 6'd7,
+        S_MVD0_X_EG    = 6'd8,    // Exp-Golomb prefix+suffix (iterates)
+        S_MVD0_X_SIGN  = 6'd9,
         // L0 MVD y component
-        S_MVD0_Y_GT0   = 5'd10,
-        S_MVD0_Y_GT1   = 5'd11,
-        S_MVD0_Y_EG    = 5'd12,
-        S_MVD0_Y_SIGN  = 5'd13,
+        S_MVD0_Y_GT0   = 6'd10,
+        S_MVD0_Y_GT1   = 6'd11,
+        S_MVD0_Y_EG    = 6'd12,
+        S_MVD0_Y_SIGN  = 6'd13,
         // L0 MVP flag (Now after MVD)
-        S_MVP0         = 5'd14,
+        S_MVP0         = 6'd14,
         // L1 (B-slice)
-        S_REF1_BIN0    = 5'd15,
-        S_REF1_BIN1    = 5'd16,
-        S_REF1_EP      = 5'd17,
+        S_REF1_BIN0    = 6'd15,
+        S_REF1_BIN1    = 6'd16,
+        S_REF1_EP      = 6'd17,
         // L1 MVD x component
-        S_MVD1_X_GT0   = 5'd18,
-        S_MVD1_X_GT1   = 5'd19,
-        S_MVD1_X_EG    = 5'd20,
-        S_MVD1_X_SIGN  = 5'd21,
+        S_MVD1_X_GT0   = 6'd18,
+        S_MVD1_X_GT1   = 6'd19,
+        S_MVD1_X_EG    = 6'd20,
+        S_MVD1_X_SIGN  = 6'd21,
         // L1 MVD y component
-        S_MVD1_Y_GT0   = 5'd22,
-        S_MVD1_Y_GT1   = 5'd23,
-        S_MVD1_Y_EG    = 5'd24,
-        S_MVD1_Y_SIGN  = 5'd25,
+        S_MVD1_Y_GT0   = 6'd22,
+        S_MVD1_Y_GT1   = 6'd23,
+        S_MVD1_Y_EG    = 6'd24,
+        S_MVD1_Y_SIGN  = 6'd25,
         // L1 MVP flag (Now after MVD)
-        S_MVP1         = 5'd26,
+        S_MVP1         = 6'd26,
         
         // Intra Prediction
-        S_INTRA_PREV   = 5'd27,
-        S_INTRA_MPM    = 5'd28,
-        S_INTRA_REM    = 5'd29,
-        S_INTRA_CHROMA = 5'd30,
+        S_INTRA_PREV   = 6'd27,
+        S_INTRA_MPM    = 6'd28,
+        S_INTRA_REM    = 6'd29,
+        S_INTRA_CHROMA = 6'd30,
+
+        // Per-PU merge syntax for 2-PU Inter partitions
+        S_MERGE_FLAG   = 6'd32,
+        S_MERGE_IDX0   = 6'd33,
+        S_MERGE_IDX1   = 6'd34,
+        S_MERGE_IDX2   = 6'd35,
+        S_MERGE_IDX3   = 6'd36,
         
-        S_DONE         = 5'd31;
+        S_DONE         = 6'd31;
 
 
-    reg [4:0] state;
+    reg [5:0] state;
+
+`ifdef SYNTHESIS
+    wire       in_emit_merge = pu_emit_merge_flag;
+    wire       in_is_merge   = pu_is_merge;
+    wire [2:0] in_merge_idx  = pu_merge_idx;
+    wire       in_bipred_res = pu_bipred_restricted;
+`else
+    wire       in_emit_merge = (pu_emit_merge_flag === 1'b1);
+    wire       in_is_merge   = (pu_is_merge === 1'b1);
+    wire [2:0] in_merge_idx  = ((^pu_merge_idx === 1'b0) || (^pu_merge_idx === 1'b1)) ? pu_merge_idx : 3'd0;
+    wire       in_bipred_res = (pu_bipred_restricted === 1'b1);
+`endif
 
     // =========================================================================
     // MVD absolute values and sign (computed once at pred_valid)
@@ -193,6 +224,17 @@ module syntax_pred #(
     reg [1:0]  mpm_idx_r;
     reg [4:0]  rem_intra_r;
     reg [2:0]  chroma_mode_r;
+    reg        is_intra_nxn_r;
+    reg [3:0]  nxn_prev_r;
+    reg [7:0]  nxn_mpm_r;
+    reg [19:0] nxn_rem_r;
+    reg [1:0]  nxn_k;
+    reg        is_merge_r;
+    reg [2:0]  merge_idx_r;
+    reg        bipred_res_r;
+
+    wire [1:0] cur_mpm_idx  = is_intra_nxn_r ? nxn_mpm_r[nxn_k*2 +: 2] : mpm_idx_r;
+    wire [4:0] cur_rem_mode = is_intra_nxn_r ? nxn_rem_r[nxn_k*5 +: 5] : rem_intra_r;
 
     // =========================================================================
     // Helper: compute inter_dir context
@@ -211,6 +253,31 @@ module syntax_pred #(
         bin_is_ep  = 1'b0;
 
         case (state)
+            S_MERGE_FLAG: begin
+                bin_valid  = 1'b1;
+                bin_value  = is_merge_r;
+                bin_ctx_id = CTX_MERGE_FLAG;
+            end
+            S_MERGE_IDX0: begin
+                bin_valid  = 1'b1;
+                bin_value  = (merge_idx_r != 3'd0);
+                bin_ctx_id = CTX_MERGE_IDX;
+            end
+            S_MERGE_IDX1: begin
+                bin_valid = 1'b1;
+                bin_value = (merge_idx_r > 3'd1);
+                bin_is_ep = 1'b1;
+            end
+            S_MERGE_IDX2: begin
+                bin_valid = 1'b1;
+                bin_value = (merge_idx_r > 3'd2);
+                bin_is_ep = 1'b1;
+            end
+            S_MERGE_IDX3: begin
+                bin_valid = 1'b1;
+                bin_value = (merge_idx_r > 3'd3);
+                bin_is_ep = 1'b1;
+            end
             S_INTER_DIR: begin
                 bin_valid  = 1'b1;
                 bin_value  = (inter_dir_r == 2'd2);
@@ -274,17 +341,17 @@ module syntax_pred #(
             end
             S_INTRA_PREV: begin // prev_intra_luma_pred_flag
                 bin_valid  = 1'b1;
-                bin_value  = prev_intra_r;
+                bin_value  = is_intra_nxn_r ? nxn_prev_r[nxn_k] : prev_intra_r;
                 bin_ctx_id = 8'd13; // PREV_INTRA_LUMA_PRED_FLAG ctx (flat idx 13 matching init_tables.vh)
             end
             S_INTRA_MPM: begin
                 bin_valid = 1'b1;
-                bin_value = (eg_symbol == 0) ? (mpm_idx_r != 0) : (mpm_idx_r == 2);
+                bin_value = (eg_symbol == 0) ? (cur_mpm_idx != 0) : (cur_mpm_idx == 2);
                 bin_is_ep = 1'b1;
             end
             S_INTRA_REM: begin
                 bin_valid = 1'b1;
-                bin_value = rem_intra_r[4 - eg_symbol]; // eg_symbol used as bit index
+                bin_value = cur_rem_mode[4 - eg_symbol]; // eg_symbol used as bit index
                 bin_is_ep = 1'b1;
             end
             S_INTRA_CHROMA: begin
@@ -451,6 +518,14 @@ module syntax_pred #(
             mpm_idx_r     <= 2'd0;
             rem_intra_r   <= 5'd0;
             chroma_mode_r <= 3'd0;
+            is_intra_nxn_r<= 1'b0;
+            nxn_prev_r    <= 4'd0;
+            nxn_mpm_r     <= 8'd0;
+            nxn_rem_r     <= 20'd0;
+            nxn_k         <= 2'd0;
+            is_merge_r    <= 1'b0;
+            merge_idx_r   <= 3'd0;
+            bipred_res_r  <= 1'b0;
         end else begin
             pred_done <= 1'b0;
             case (state)
@@ -460,12 +535,19 @@ module syntax_pred #(
                 if (pred_valid) begin
                     pred_intra_r <= cu_pred_intra;
                     if (cu_pred_intra) begin
-                        prev_intra_r  <= prev_intra_luma_pred_flag;
-                        mpm_idx_r     <= mpm_idx;
-                        rem_intra_r   <= rem_intra_luma_pred_mode;
-                        chroma_mode_r <= intra_chroma_pred_mode;
-                        state         <= S_INTRA_PREV;
+                        prev_intra_r   <= prev_intra_luma_pred_flag;
+                        mpm_idx_r      <= mpm_idx;
+                        rem_intra_r    <= rem_intra_luma_pred_mode;
+                        chroma_mode_r  <= intra_chroma_pred_mode;
+                        is_intra_nxn_r <= (is_intra_nxn === 1'b1);
+                        nxn_prev_r     <= (is_intra_nxn === 1'b1) ? nxn_prev_flags : 4'd0;
+                        nxn_mpm_r      <= (is_intra_nxn === 1'b1) ? nxn_mpm_idx    : 8'd0;
+                        nxn_rem_r      <= (is_intra_nxn === 1'b1) ? nxn_rem_mode   : 20'd0;
+                        nxn_k          <= 2'd0;
+                        state          <= S_INTRA_PREV;
                     end else begin
+                        is_intra_nxn_r <= 1'b0;
+                        nxn_k          <= 2'd0;
                         inter_dir_r <= inter_dir;
                         ref_l0_r    <= ref_idx_l0;
                         ref_l1_r    <= ref_idx_l1;
@@ -483,9 +565,39 @@ module syntax_pred #(
                         sign_mvd_l0_y <= mvd_l0_y[MVD_W-1];
                         sign_mvd_l1_x <= mvd_l1_x[MVD_W-1];
                         sign_mvd_l1_y <= mvd_l1_y[MVD_W-1];
-                        state <= slice_is_b ? S_INTER_DIR : (MAX_REF > 1 ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                        is_merge_r    <= in_is_merge;
+                        merge_idx_r   <= in_merge_idx;
+                        bipred_res_r  <= in_bipred_res;
+                        if (in_emit_merge) begin
+                            state <= S_MERGE_FLAG;
+                        end else begin
+                            state <= slice_is_b ? (in_bipred_res ? S_INTER_DIR_B1 : S_INTER_DIR) : (MAX_REF > 1 ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                        end
                     end
                 end
+            end
+
+            S_MERGE_FLAG: begin
+                if (bin_rdy) begin
+                    if (is_merge_r) state <= S_MERGE_IDX0;
+                    else state <= is_b_r ? (bipred_res_r ? S_INTER_DIR_B1 : S_INTER_DIR) : (MAX_REF > 1 ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                end
+            end
+
+            S_MERGE_IDX0: begin
+                if (bin_rdy) state <= (merge_idx_r == 3'd0) ? S_DONE : S_MERGE_IDX1;
+            end
+
+            S_MERGE_IDX1: begin
+                if (bin_rdy) state <= (merge_idx_r <= 3'd1) ? S_DONE : S_MERGE_IDX2;
+            end
+
+            S_MERGE_IDX2: begin
+                if (bin_rdy) state <= (merge_idx_r <= 3'd2) ? S_DONE : S_MERGE_IDX3;
+            end
+
+            S_MERGE_IDX3: begin
+                if (bin_rdy) state <= S_DONE;
             end
 
             S_INTER_DIR: begin
@@ -767,26 +879,36 @@ module syntax_pred #(
 
             S_INTRA_PREV: begin
                 if (bin_rdy) begin
-                    if (prev_intra_r) begin
-                        eg_symbol <= 0; // use eg_symbol as step counter
-                        state <= S_INTRA_MPM;
+                    if (!is_intra_nxn_r) begin
+                        if (prev_intra_r) begin
+                            eg_symbol <= 0; // use eg_symbol as step counter
+                            state <= S_INTRA_MPM;
+                        end else begin
+                            eg_symbol <= 0;
+                            state <= S_INTRA_REM;
+                        end
+                    end else if (nxn_k < 2'd3) begin
+                        nxn_k <= nxn_k + 2'd1;
                     end else begin
+                        nxn_k     <= 2'd0;
                         eg_symbol <= 0;
-                        state <= S_INTRA_REM;
+                        state     <= nxn_prev_r[0] ? S_INTRA_MPM : S_INTRA_REM;
                     end
                 end
             end
             
             S_INTRA_MPM: begin
                 if (bin_rdy) begin
-                    if (eg_symbol == 0 && mpm_idx_r == 0) begin
-                        eg_symbol <= 0;
-                        state <= S_INTRA_CHROMA;
-                    end else if (eg_symbol == 0) begin
+                    if (eg_symbol == 0 && cur_mpm_idx != 0) begin
                         eg_symbol <= 1; // move to second bin
                     end else begin
                         eg_symbol <= 0;
-                        state <= S_INTRA_CHROMA;
+                        if (is_intra_nxn_r && nxn_k < 2'd3) begin
+                            nxn_k <= nxn_k + 2'd1;
+                            state <= nxn_prev_r[nxn_k + 2'd1] ? S_INTRA_MPM : S_INTRA_REM;
+                        end else begin
+                            state <= S_INTRA_CHROMA;
+                        end
                     end
                 end
             end
@@ -795,7 +917,12 @@ module syntax_pred #(
                 if (bin_rdy) begin
                     if (eg_symbol == 4) begin
                         eg_symbol <= 0;
-                        state <= S_INTRA_CHROMA;
+                        if (is_intra_nxn_r && nxn_k < 2'd3) begin
+                            nxn_k <= nxn_k + 2'd1;
+                            state <= nxn_prev_r[nxn_k + 2'd1] ? S_INTRA_MPM : S_INTRA_REM;
+                        end else begin
+                            state <= S_INTRA_CHROMA;
+                        end
                     end else begin
                         eg_symbol <= eg_symbol + 1;
                     end

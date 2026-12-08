@@ -69,6 +69,9 @@ module mode_decision #(
     input  wire [2:0]               mc_merge_idx_in,
     input  wire [31:0]              mc_merge_sad_in,
 
+    // Phase 4B.2 optional 2-PU Sub-PU override (X/Z-safe: disables legacy rate add & merge fallback)
+    input  wire                     inter_subpu_active,
+
     //-------------------------------------------------------------------------
     // Cost inputs from CABAC (Rate Estimation) - Simplified for FEN
     //-------------------------------------------------------------------------
@@ -93,7 +96,14 @@ module mode_decision #(
     output reg                      best_merge_flag,
     output reg  [2:0]               best_merge_idx,
     output reg                      best_skip_flag,
-    output wire [17:0]              lambda_motion_q8_out
+    output wire [17:0]              lambda_motion_q8_out,
+
+    // Phase 4C Bottom-Up Tree Mode & 64x64 Inter Skip (X/Z-safe for standalone unit TBs)
+    input  wire                     tree_mode_en,
+    input  wire                     tree_split_flag,
+    input  wire                     cu64_skip_en_in,
+    input  wire [2:0]               cu64_merge_idx_in,
+    output wire [27:0]              lambda_mode_q8_out
 );
 
     // SLICE TYPES (HEVC spec)
@@ -139,6 +149,22 @@ module mode_decision #(
     reg        latched_mc_mrg_valid;
     reg [2:0]  latched_mc_mrg_idx;
     reg [31:0] latched_mc_mrg_sad;
+    wire       eff_subpu_active = (inter_subpu_active === 1'b1);
+`ifdef SYNTHESIS
+    wire       eff_tree_mode     = tree_mode_en;
+    wire       eff_tree_split    = tree_split_flag;
+    wire       eff_cu64_skip     = cu64_skip_en_in;
+    wire [2:0] eff_cu64_mrg_idx  = cu64_merge_idx_in;
+    wire [5:0] eff_in_qp         = qp;
+`else
+    wire       eff_tree_mode     = (tree_mode_en === 1'b1);
+    wire       eff_tree_split    = (tree_split_flag === 1'b1);
+    wire       eff_cu64_skip     = (cu64_skip_en_in === 1'b1);
+    wire [2:0] eff_cu64_mrg_idx  = ((^cu64_merge_idx_in === 1'b0) || (^cu64_merge_idx_in === 1'b1)) ? cu64_merge_idx_in : 3'd0;
+    wire [5:0] eff_in_qp         = ((^qp === 1'b0) || (^qp === 1'b1)) ? qp : 6'd32;
+`endif
+    reg        cur_tree_mode, cur_tree_split, cur_cu64_skip;
+    reg [2:0]  cur_cu64_mrg_idx;
 
     //=========================================================================
     // Advanced Lagrangian Lambda Engine & CABAC Rate Estimator
@@ -148,12 +174,13 @@ module mode_decision #(
     wire [27:0] lambda_chroma_q8;
 
     lambda_calc u_lambda_calc (
-        .qp             (cur_qp),
+        .qp             ((state == S_IDLE) ? eff_in_qp : cur_qp),
         .lambda_mode    (lambda_mode_q8),
         .lambda_motion  (lambda_motion_q8),
         .lambda_chroma  (lambda_chroma_q8)
     );
     assign lambda_motion_q8_out = lambda_motion_q8;
+    assign lambda_mode_q8_out   = lambda_mode_q8;
 
     // Rate Estimators for Intra, Merge, and AMVP (X/Z-safe MPM defaults)
     wire       mpm0_known    = (^mpm_cand0 === 1'b0) || (^mpm_cand0 === 1'b1);
@@ -286,7 +313,12 @@ module mode_decision #(
         next_state = state;
         case (state)
             S_IDLE: begin
-                if (pu_valid) next_state = (pu_depth == 2'd0) ? S_DECIDE_SPLIT : S_EVAL_ENGINES;
+                if (pu_valid) begin
+                    if ((pu_depth == 2'd0) || (eff_tree_mode && eff_tree_split))
+                        next_state = S_DECIDE_SPLIT;
+                    else
+                        next_state = S_EVAL_ENGINES;
+                end
             end
             
             S_EVAL_ENGINES: begin
@@ -302,7 +334,7 @@ module mode_decision #(
             end
             
             S_EVAL_MERGE: begin
-                if (latched_mc_mrg_valid || merge_scan_done) next_state = S_COMPARE_MODE;
+                if (eff_subpu_active || latched_mc_mrg_valid || merge_scan_done) next_state = S_COMPARE_MODE;
             end
 
             S_COMPARE_MODE: begin
@@ -364,6 +396,10 @@ module mode_decision #(
             best_merge_flag    <= 1'b0;
             best_merge_idx     <= 3'd0;
             best_skip_flag     <= 1'b0;
+            cur_tree_mode      <= 1'b0;
+            cur_tree_split     <= 1'b0;
+            cur_cu64_skip      <= 1'b0;
+            cur_cu64_mrg_idx   <= 3'd0;
         end else begin
             // Default pulse clears
             eval_intra_start <= 1'b0;
@@ -387,10 +423,10 @@ module mode_decision #(
                 inter_rd_cost_s1     <= inter_rd_cost;
                 latched_inter_mv_x   <= inter_best_mv_x;
                 latched_inter_mv_y   <= inter_best_mv_y;
-                latched_mc_mrg_valid <= (mc_merge_valid === 1'b1);
+                latched_mc_mrg_valid <= !eff_subpu_active && (mc_merge_valid === 1'b1);
                 latched_mc_mrg_idx   <= (^mc_merge_idx_in === 1'bx) ? 3'd0 : mc_merge_idx_in;
                 latched_mc_mrg_sad   <= (^mc_merge_sad_in === 1'bx) ? 32'hFFFFFFFF : mc_merge_sad_in;
-                amvp_rate_bits_s1    <= amvp_est_rate_q8[15:8];
+                amvp_rate_bits_s1    <= eff_subpu_active ? 8'd0 : amvp_est_rate_q8[15:8];
                 inter_cap_v1         <= 1'b1;
             end
             if (inter_cap_v1) begin
@@ -426,15 +462,30 @@ module mode_decision #(
                         best_merge_mv_x    <= 12'd0;
                         best_merge_mv_y    <= 12'd0;
                         merge_scan_idx     <= 3'd0;
+                        cur_tree_mode      <= eff_tree_mode;
+                        cur_tree_split     <= eff_tree_split;
+                        cur_cu64_skip      <= (pu_depth == 2'd0) && eff_cu64_skip;
+                        cur_cu64_mrg_idx   <= eff_cu64_mrg_idx;
                         if (pu_depth == 2'd0) begin
-                            best_rd_cost    <= 32'hFFFFFFFF;
-                            best_is_intra   <= 1'b1;
-                            best_intra_mode <= 6'd0;
-                            best_inter_mv_x <= 12'd0;
-                            best_inter_mv_y <= 12'd0;
-                            best_merge_flag <= 1'b0;
-                            best_merge_idx  <= 3'd0;
-                            best_skip_flag  <= 1'b0;
+                            if (eff_cu64_skip) begin
+                                best_rd_cost    <= 32'd0;
+                                best_is_intra   <= 1'b0;
+                                best_intra_mode <= 6'd0;
+                                best_inter_mv_x <= 12'd0;
+                                best_inter_mv_y <= 12'd0;
+                                best_merge_flag <= 1'b1;
+                                best_merge_idx  <= eff_cu64_mrg_idx;
+                                best_skip_flag  <= 1'b1;
+                            end else begin
+                                best_rd_cost    <= 32'hFFFFFFFF;
+                                best_is_intra   <= 1'b1;
+                                best_intra_mode <= 6'd0;
+                                best_inter_mv_x <= 12'd0;
+                                best_inter_mv_y <= 12'd0;
+                                best_merge_flag <= 1'b0;
+                                best_merge_idx  <= 3'd0;
+                                best_skip_flag  <= 1'b0;
+                            end
                         end
                     end
                 end
@@ -455,7 +506,9 @@ module mode_decision #(
                 end
 
                 S_EVAL_MERGE: begin
-                    if (latched_mc_mrg_valid) begin
+                    if (eff_subpu_active) begin
+                        merge_evaluated <= 1'b0;
+                    end else if (latched_mc_mrg_valid) begin
                         best_merge_cost <= (latched_mc_mrg_sad < 32'hFFFF0000) ?
                                            (latched_mc_mrg_sad + ((lambda_mode_q8 * merge_est_rate_q8[latched_mc_mrg_idx][15:8]) >> 8)) :
                                            32'hFFFFFFFF;
@@ -526,8 +579,10 @@ module mode_decision #(
                         // Max depth (8x8) MUST be a leaf
                         split_flag <= 1'b0;
                     end else if (cur_pu_depth == 2'd0) begin
-                        // Depth 0 (64x64) MUST always split because HW transform/intra capped at 32x32
-                        split_flag <= 1'b1;
+                        // Depth 0 (64x64) splits unless 64x64 Inter Skip-only leaf won
+                        split_flag <= cur_cu64_skip ? 1'b0 : 1'b1;
+                    end else if (cur_tree_mode) begin
+                        split_flag <= cur_tree_split;
                     end else if (best_rd_cost >= 32'hFFFF0000) begin
                         // Invalid or saturated cost forces split
                         split_flag <= 1'b1;

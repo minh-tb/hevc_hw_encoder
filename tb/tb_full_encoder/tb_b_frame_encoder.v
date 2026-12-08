@@ -276,6 +276,41 @@ module tb_b_frame_encoder;
 `else
     localparam TB_SLICE_CHROMA_QP_EN = 1'b0;
 `endif
+`ifdef CFG_RQT_EN
+    localparam TB_RQT_EN = `CFG_RQT_EN;
+`else
+    localparam TB_RQT_EN = 1'b1;
+`endif
+`ifdef CFG_RQT_MAX_DEPTH
+    localparam [1:0] TB_RQT_MAX_DEPTH = `CFG_RQT_MAX_DEPTH;
+`else
+    localparam [1:0] TB_RQT_MAX_DEPTH = 2'd2;
+`endif
+`ifdef CFG_INTRA_NXN_EN
+    localparam TB_INTRA_NXN_EN = `CFG_INTRA_NXN_EN;
+`else
+    localparam TB_INTRA_NXN_EN = 1'b1;
+`endif
+`ifdef CFG_SUB_PU_EN
+    localparam TB_SUB_PU_EN = `CFG_SUB_PU_EN;
+`else
+    localparam TB_SUB_PU_EN = 1'b1;
+`endif
+`ifdef CFG_AMP_EN
+    localparam TB_AMP_EN = `CFG_AMP_EN;
+`else
+    localparam TB_AMP_EN = 1'b1;
+`endif
+`ifdef CFG_BUP_RDO_EN
+    localparam TB_BUP_RDO_EN = `CFG_BUP_RDO_EN;
+`else
+    localparam TB_BUP_RDO_EN = 1'b1;
+`endif
+`ifdef CFG_CU64_SKIP_EN
+    localparam TB_CU64_SKIP_EN = `CFG_CU64_SKIP_EN;
+`else
+    localparam TB_CU64_SKIP_EN = 1'b1;
+`endif
 `ifdef CFG_PPS_CB_OFF
     localparam signed [4:0] TB_PPS_CB_OFF = `CFG_PPS_CB_OFF;
 `else
@@ -369,6 +404,13 @@ module tb_b_frame_encoder;
         .cfg_aq_en(TB_AQ_EN),
         .cfg_aq_strength(TB_AQ_STRENGTH),
         .cfg_slice_chroma_qp_en(TB_SLICE_CHROMA_QP_EN),
+        .cfg_rqt_en(TB_RQT_EN),
+        .cfg_rqt_max_depth(TB_RQT_MAX_DEPTH),
+        .cfg_intra_nxn_en(TB_INTRA_NXN_EN),
+        .cfg_sub_pu_en(TB_SUB_PU_EN),
+        .cfg_amp_en(TB_AMP_EN),
+        .cfg_bup_rdo_en(TB_BUP_RDO_EN),
+        .cfg_cu64_skip_en(TB_CU64_SKIP_EN),
         .cfg_db_beta_offset_div2(TB_DB_BETA_OFF),
         .cfg_db_tc_offset_div2(TB_DB_TC_OFF),
         .cfg_pps_cb_qp_offset(TB_PPS_CB_OFF),

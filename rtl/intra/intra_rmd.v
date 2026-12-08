@@ -37,6 +37,7 @@ module intra_rmd (
     input  wire [5:0]   mpm_cand2,
     input  wire [17:0]  lambda_motion_q8,
     input  wire         cfg_full_35_en,
+    input  wire         skip_chroma,
 
     // Outputs to mode_decision
     output reg          rmd_done,
@@ -49,7 +50,8 @@ module intra_rmd (
 );
 
     // X/Z-safe configuration conditioning
-    wire        eff_full_35_en = (cfg_full_35_en === 1'b1);
+    wire        eff_full_35_en  = (cfg_full_35_en === 1'b1);
+    wire        eff_skip_chroma = (skip_chroma === 1'b1);
     wire        mpm0_known     = (^mpm_cand0 === 1'b0) || (^mpm_cand0 === 1'b1);
     wire        mpm1_known     = (^mpm_cand1 === 1'b0) || (^mpm_cand1 === 1'b1);
     wire        mpm2_known     = (^mpm_cand2 === 1'b0) || (^mpm_cand2 === 1'b1);
@@ -63,6 +65,7 @@ module intra_rmd (
     reg [5:0]  lat_mpm0, lat_mpm1, lat_mpm2;
     reg [17:0] lat_lambda_q8;
     reg        lat_full_35_en;
+    reg        lat_skip_chroma;
 
     localparam [3:0]
         S_IDLE           = 4'd0,
@@ -789,7 +792,7 @@ module intra_rmd (
         endcase
     end
 
-    wire       win_needs_dm = (best_mode != 6'd0) && (best_mode != 6'd1) &&
+    wire       win_needs_dm = !lat_skip_chroma && (best_mode != 6'd0) && (best_mode != 6'd1) &&
                               (best_mode != 6'd10) && (best_mode != 6'd26) &&
                               (best_mode != 6'd34);
     wire       do_dm_launch = win_needs_dm && (
@@ -811,6 +814,7 @@ module intra_rmd (
             lat_mpm0 <= 6'd0; lat_mpm1 <= 6'd1; lat_mpm2 <= 6'd26;
             lat_lambda_q8 <= 18'd0;
             lat_full_35_en <= 1'b0;
+            lat_skip_chroma <= 1'b0;
             pass_id <= 3'd0;
             lane_en <= 4'b1111;
             lane_mode[0] <= 6'd0; lane_mode[1] <= 6'd1; lane_mode[2] <= 6'd10; lane_mode[3] <= 6'd26;
@@ -905,6 +909,7 @@ module intra_rmd (
                             lat_mpm2 <= eff_mpm2;
                             lat_lambda_q8 <= eff_lambda_q8;
                             lat_full_35_en <= eff_full_35_en;
+                            lat_skip_chroma <= eff_skip_chroma;
                             pass_id <= 3'd0;
                             lane_mode[0] <= 6'd0; lane_mode[1] <= 6'd1;
                             lane_mode[2] <= 6'd10; lane_mode[3] <= 6'd26;

@@ -64,6 +64,19 @@ module inter_pred_top #(
     input  wire signed [MV_QP_W-1:0]   amvp_l1_c1_x,
     input  wire signed [MV_QP_W-1:0]   amvp_l1_c1_y,
 
+    // Phase 4B.2 rectangular PU geometry & cost reporting (X/Z-safe)
+    input  wire                        pu_rect_en,
+    input  wire [2:0]                  pu_grid_w,
+    input  wire [2:0]                  pu_grid_h,
+    input  wire                        pu_stride_8,
+    output reg  [19:0]                 best_amvp_cost,
+    output reg  [19:0]                 best_merge_cost,
+
+    // Phase 4C Bottom-Up RDO & 64x64 Merge-Only Pre-Pass (X/Z-safe)
+    input  wire                        merge_only_en,
+    input  wire                        tz_only_en,
+    output reg  [99:0]                 mrg_cand_sad_flat,
+
     // Phase 2 Workstream 2D.2 (G-17): True MC Merge/Skip RDO inputs & outputs (X/Z-safe)
     input  wire [4:0]                  merge_valid_s2_in,
     input  wire [9:0]                  merge_dir_s2_flat,
@@ -270,8 +283,78 @@ module inter_pred_top #(
     reg                         me_slice_b_r;
     reg                         me_mvd_l1_zero_r;
     reg                         me_rt_fast_r;
+    reg                         me_merge_only_r;
+    reg                         me_tz_only_r;
     reg  [2:0]                  me_cu_size_log2_r;
+    reg                         me_rect_en_r, me_stride_8_r;
+    reg  [2:0]                  me_grid_w_r, me_grid_h_r;
+    reg  [4:0]                  me_num_tiles_r;
     reg  [17:0]                 me_lambda_r;
+
+    function automatic [4:0] calc_grid_tiles;
+        input [2:0] w, h;
+        begin
+            case ({w, h})
+                {3'd4, 3'd1}, {3'd1, 3'd4}: calc_grid_tiles = 5'd4;
+                {3'd4, 3'd2}, {3'd2, 3'd4}: calc_grid_tiles = 5'd8;
+                {3'd4, 3'd3}, {3'd3, 3'd4}: calc_grid_tiles = 5'd12;
+                {3'd4, 3'd4}:               calc_grid_tiles = 5'd16;
+                {3'd2, 3'd2}:               calc_grid_tiles = 5'd4;
+                default:                    calc_grid_tiles = 5'd16;
+            endcase
+        end
+    endfunction
+
+    function automatic [1:0] rect_tidx_gx;
+        input [2:0] gw;
+        input [3:0] tidx;
+        reg   [3:0] diff;
+        begin
+            case (gw)
+                3'd1: rect_tidx_gx = 2'd0;
+                3'd2: rect_tidx_gx = {1'b0, tidx[0]};
+                3'd3: begin
+                    if (tidx < 4'd3)      diff = tidx;
+                    else if (tidx < 4'd6) diff = tidx - 4'd3;
+                    else if (tidx < 4'd9) diff = tidx - 4'd6;
+                    else                  diff = tidx - 4'd9;
+                    rect_tidx_gx = diff[1:0];
+                end
+                default: rect_tidx_gx = tidx[1:0];
+            endcase
+        end
+    endfunction
+
+    function automatic [1:0] rect_tidx_gy;
+        input [2:0] gw;
+        input [3:0] tidx;
+        begin
+            case (gw)
+                3'd1: rect_tidx_gy = tidx[1:0];
+                3'd2: rect_tidx_gy = tidx[2:1];
+                3'd3: rect_tidx_gy = (tidx < 4'd3) ? 2'd0 :
+                                     (tidx < 4'd6) ? 2'd1 :
+                                     (tidx < 4'd9) ? 2'd2 : 2'd3;
+                default: rect_tidx_gy = tidx[3:2];
+            endcase
+        end
+    endfunction
+
+`ifdef SYNTHESIS
+    wire       in_rect_en  = pu_rect_en;
+    wire [2:0] in_grid_w   = pu_grid_w;
+    wire [2:0] in_grid_h   = pu_grid_h;
+    wire       in_stride_8 = pu_stride_8;
+    wire       in_merge_only = merge_only_en;
+    wire       in_tz_only    = tz_only_en;
+`else
+    wire       in_rect_en  = (pu_rect_en === 1'b1);
+    wire [2:0] in_grid_w   = ((^pu_grid_w === 1'b0) || (^pu_grid_w === 1'b1)) ? pu_grid_w : 3'd4;
+    wire [2:0] in_grid_h   = ((^pu_grid_h === 1'b0) || (^pu_grid_h === 1'b1)) ? pu_grid_h : 3'd4;
+    wire       in_stride_8 = (pu_stride_8 === 1'b1);
+    wire       in_merge_only = (merge_only_en === 1'b1);
+    wire       in_tz_only    = (tz_only_en === 1'b1);
+`endif
     reg  [CU_COORD_W-1:0]       me_cu_x_r, me_cu_y_r;
     reg  signed [MV_QP_W-1:0]   me_amvp0_c0_x, me_amvp0_c0_y, me_amvp0_c1_x, me_amvp0_c1_y;
     reg  signed [MV_QP_W-1:0]   me_amvp1_c0_x, me_amvp1_c0_y, me_amvp1_c1_x, me_amvp1_c1_y;
@@ -314,6 +397,13 @@ module inter_pred_top #(
     wire [6:0] l0_b1 = calc_mv_pair_bits(fme_mv_x_w, fme_mv_y_w, me_amvp0_c1_x, me_amvp0_c1_y);
     wire       l0_flag_w = (l0_b1 < l0_b0);
     wire [6:0] l0_bits_w = l0_flag_w ? l0_b1 : l0_b0;
+
+    wire signed [MV_QP_W-1:0] tz_mv_x_qp_w = {tz_best_mv_x, 2'b00};
+    wire signed [MV_QP_W-1:0] tz_mv_y_qp_w = {tz_best_mv_y, 2'b00};
+    wire [6:0] tz_l0_b0     = calc_mv_pair_bits(tz_mv_x_qp_w, tz_mv_y_qp_w, me_amvp0_c0_x, me_amvp0_c0_y);
+    wire [6:0] tz_l0_b1     = calc_mv_pair_bits(tz_mv_x_qp_w, tz_mv_y_qp_w, me_amvp0_c1_x, me_amvp0_c1_y);
+    wire       tz_l0_flag_w = (tz_l0_b1 < tz_l0_b0);
+    wire [6:0] tz_l0_bits_w = tz_l0_flag_w ? tz_l0_b1 : tz_l0_b0;
 
     wire [6:0] l1_b0 = calc_mv_pair_bits(fme_mv_x_w, fme_mv_y_w, me_amvp1_c0_x, me_amvp1_c0_y);
     wire [6:0] l1_b1 = calc_mv_pair_bits(fme_mv_x_w, fme_mv_y_w, me_amvp1_c1_x, me_amvp1_c1_y);
@@ -362,14 +452,18 @@ module inter_pred_top #(
 
     wire [3:0] org_req_tile = org_ld_req_cnt[5:2];
     wire [1:0] org_req_row  = org_ld_req_cnt[1:0];
-    wire [4:0] org_req_tx =
-        (org_ld_mode_r == 2'd1) ? {2'b00, org_req_tile[0],   2'b00} :
-        (org_ld_mode_r == 2'd2) ? {1'b0,  org_req_tile[1:0], 2'b00} :
-                                  {       org_req_tile[1:0], 3'b000};
-    wire [4:0] org_req_ty =
-        (org_ld_mode_r == 2'd1) ? {2'b00, org_req_tile[1],   2'b00} :
-        (org_ld_mode_r == 2'd2) ? {1'b0,  org_req_tile[3:2], 2'b00} :
-                                  {       org_req_tile[3:2], 3'b000};
+    wire [1:0] org_rect_gx  = rect_tidx_gx(me_grid_w_r, org_req_tile);
+    wire [1:0] org_rect_gy  = rect_tidx_gy(me_grid_w_r, org_req_tile);
+    wire [4:0] org_req_tx = me_rect_en_r
+        ? (me_stride_8_r ? {org_rect_gx, 3'b000} : {1'b0, org_rect_gx, 2'b00})
+        : ((org_ld_mode_r == 2'd1) ? {2'b00, org_req_tile[0],   2'b00} :
+           (org_ld_mode_r == 2'd2) ? {1'b0,  org_req_tile[1:0], 2'b00} :
+                                     {       org_req_tile[1:0], 3'b000});
+    wire [4:0] org_req_ty = me_rect_en_r
+        ? (me_stride_8_r ? {org_rect_gy, 3'b000} : {1'b0, org_rect_gy, 2'b00})
+        : ((org_ld_mode_r == 2'd1) ? {2'b00, org_req_tile[1],   2'b00} :
+           (org_ld_mode_r == 2'd2) ? {1'b0,  org_req_tile[3:2], 2'b00} :
+                                     {       org_req_tile[3:2], 3'b000});
     wire [5:0] org_req_x_abs = org_ld_cu_x_r + {1'b0, org_req_tx};
     wire [5:0] org_req_y_abs = org_ld_cu_y_r + {1'b0, org_req_ty} + {4'd0, org_req_row};
 
@@ -396,7 +490,14 @@ module inter_pred_top #(
             me_slice_b_r         <= 1'b0;
             me_mvd_l1_zero_r     <= 1'b0;
             me_rt_fast_r         <= 1'b0;
+            me_merge_only_r      <= 1'b0;
+            me_tz_only_r         <= 1'b0;
             me_cu_size_log2_r    <= 3'd0;
+            me_rect_en_r         <= 1'b0;
+            me_stride_8_r        <= 1'b0;
+            me_grid_w_r          <= 3'd4;
+            me_grid_h_r          <= 3'd4;
+            me_num_tiles_r       <= 5'd16;
             me_lambda_r          <= 18'd0;
             me_cu_x_r            <= {CU_COORD_W{1'b0}};
             me_cu_y_r            <= {CU_COORD_W{1'b0}};
@@ -429,6 +530,9 @@ module inter_pred_top #(
             best_merge_valid     <= 1'b0;
             best_merge_idx       <= 3'd0;
             best_merge_sad       <= 20'hFFFFF;
+            best_amvp_cost       <= 20'hFFFFF;
+            best_merge_cost      <= 20'hFFFFF;
+            mrg_cand_sad_flat    <= {5{20'hFFFFF}};
             mrg_idx_r            <= 3'd0;
             mrg_best_idx_r       <= 3'd0;
             mrg_best_cost_r      <= 20'hFFFFF;
@@ -463,7 +567,14 @@ module inter_pred_top #(
                         me_slice_b_r      <= (slice_is_b === 1'b1);
                         me_mvd_l1_zero_r  <= (mvd_l1_zero_flag === 1'b1);
                         me_rt_fast_r      <= (rt_fast_mode === 1'b1);
+                        me_merge_only_r   <= in_merge_only;
+                        me_tz_only_r      <= in_tz_only;
                         me_cu_size_log2_r <= (^cu_size_log2 === 1'bx) ? 3'd0 : cu_size_log2;
+                        me_rect_en_r      <= in_rect_en;
+                        me_stride_8_r     <= in_stride_8;
+                        me_grid_w_r       <= in_grid_w;
+                        me_grid_h_r       <= in_grid_h;
+                        me_num_tiles_r    <= calc_grid_tiles(in_grid_w, in_grid_h);
                         me_lambda_r       <= (^lambda_motion_q8 === 1'bx) ? 18'd0 : lambda_motion_q8;
                         me_cu_x_r         <= cu_x;
                         me_cu_y_r         <= cu_y;
@@ -488,7 +599,9 @@ module inter_pred_top #(
                         end else begin
                             org_ld_mode_r   <= (cu_size_log2 == 3'd3) ? 2'd1 :
                                                (cu_size_log2 == 3'd4) ? 2'd2 : 2'd3;
-                            org_ld_total_r  <= (cu_size_log2 == 3'd3) ? 7'd16 : 7'd64;
+                            org_ld_total_r  <= in_rect_en
+                                ? {calc_grid_tiles(in_grid_w, in_grid_h), 2'b00}
+                                : ((cu_size_log2 == 3'd3) ? 7'd16 : 7'd64);
                             org_ld_cu_x_r   <= cu_x[5:0];
                             org_ld_cu_y_r   <= cu_y[5:0];
                             orig_me_rd_addr <= {cu_y[5:0], cu_x[5:2]};
@@ -520,8 +633,30 @@ module inter_pred_top #(
                             endcase
                             if (org_ld_cap_cnt + 7'd1 == org_ld_total_r) begin
                                 org_ld_active <= 1'b0;
-                                tz_start_r    <= 1'b1;
-                                me_state      <= ME_L0_WAIT;
+                                if (me_merge_only_r) begin
+                                    best_amvp_cost   <= 20'hFFFFF;
+                                    best_sad         <= 20'hFFFFF;
+                                    best_inter_dir   <= 2'd0;
+                                    best_mv_x        <= {MV_QP_W{1'b0}};
+                                    best_mv_y        <= {MV_QP_W{1'b0}};
+                                    best_mv_l1_x     <= {MV_QP_W{1'b0}};
+                                    best_mv_l1_y     <= {MV_QP_W{1'b0}};
+                                    best_mvp_flag_l0 <= 1'b0;
+                                    best_mvp_flag_l1 <= 1'b0;
+                                    if (mrg_in_known && (me_cu_size_log2_r >= 3'd3)) begin
+                                        me_state <= ME_MRG_INIT;
+                                    end else begin
+                                        best_merge_valid <= 1'b0;
+                                        best_merge_idx   <= 3'd0;
+                                        best_merge_sad   <= 20'hFFFFF;
+                                        best_merge_cost  <= 20'hFFFFF;
+                                        search_done      <= 1'b1;
+                                        me_state         <= ME_IDLE;
+                                    end
+                                end else begin
+                                    tz_start_r    <= 1'b1;
+                                    me_state      <= ME_L0_WAIT;
+                                end
                             end else begin
                                 org_ld_cap_cnt <= org_ld_cap_cnt + 7'd1;
                             end
@@ -531,12 +666,24 @@ module inter_pred_top #(
 
                 ME_L0_WAIT: begin
                     if (tz_done) begin
-                        fme_active_r    <= 1'b1;
-                        fme_eval_mode_r <= 2'd0;
-                        fme_bi_refine_r <= 1'b0;
-                        fme_mvp_x_qp_r  <= me_amvp0_c0_x;
-                        fme_mvp_y_qp_r  <= me_amvp0_c0_y;
-                        fme_start_r     <= 1'b1;
+                        if (me_tz_only_r) begin
+                            fme_active_r   <= 1'b0;
+                            l0_mv_x_r      <= tz_mv_x_qp_w;
+                            l0_mv_y_r      <= tz_mv_y_qp_w;
+                            l0_sad_r       <= tz_best_sad;
+                            l0_4tile_sad_r <= tz_best_sad;
+                            l0_mvp_flag_r  <= tz_l0_flag_w;
+                            l0_mvd_bits_r  <= tz_l0_bits_w;
+                            bi_valid_r     <= 1'b0;
+                            me_state       <= ME_COMPARE;
+                        end else begin
+                            fme_active_r    <= 1'b1;
+                            fme_eval_mode_r <= 2'd0;
+                            fme_bi_refine_r <= 1'b0;
+                            fme_mvp_x_qp_r  <= me_amvp0_c0_x;
+                            fme_mvp_y_qp_r  <= me_amvp0_c0_y;
+                            fme_start_r     <= 1'b1;
+                        end
                     end else if (fme_done) begin
                         fme_active_r  <= 1'b0;
                         l0_mv_x_r     <= fme_mv_x_w;
@@ -547,23 +694,7 @@ module inter_pred_top #(
                         l0_mvd_bits_r <= l0_bits_w;
 
                         if (!me_slice_b_r) begin
-                            best_inter_dir   <= 2'd0;
-                            best_mv_x        <= fme_mv_x_w;
-                            best_mv_y        <= fme_mv_y_w;
-                            best_mv_l1_x     <= {MV_QP_W{1'b0}};
-                            best_mv_l1_y     <= {MV_QP_W{1'b0}};
-                            best_mvp_flag_l0 <= l0_flag_w;
-                            best_mvp_flag_l1 <= 1'b0;
-                            best_sad         <= fme_sad_w;
-                            if (mrg_in_known && (me_cu_size_log2_r >= 3'd3)) begin
-                                me_state <= ME_MRG_INIT;
-                            end else begin
-                                best_merge_valid <= 1'b0;
-                                best_merge_idx   <= 3'd0;
-                                best_merge_sad   <= 20'hFFFFF;
-                                search_done      <= 1'b1;
-                                me_state         <= ME_IDLE;
-                            end
+                            me_state <= ME_COMPARE;
                         end else if (ref_slot_l1_r == ref_slot_l0_r) begin
                             // L1 == L0 reference picture: reuse L0 MV/SAD in 0 extra ME cycles
                             l1_mv_x_r     <= fme_mv_x_w;
@@ -699,7 +830,7 @@ module inter_pred_top #(
                 end
 
                 ME_COMPARE: begin
-                    if (bi_valid_r && (cost_bi_cmp < cost_l0_4tile_cmp) && (cost_bi_cmp < cost_l1_cmp)) begin
+                    if (!me_tz_only_r && me_slice_b_r && bi_valid_r && (cost_bi_cmp < cost_l0_4tile_cmp) && (cost_bi_cmp < cost_l1_cmp)) begin
                         best_inter_dir   <= 2'd2;
                         best_mv_x        <= l0_mv_x_r;
                         best_mv_y        <= l0_mv_y_r;
@@ -708,7 +839,8 @@ module inter_pred_top #(
                         best_mvp_flag_l0 <= l0_mvp_flag_r;
                         best_mvp_flag_l1 <= bi_mvp_flag_l1_r;
                         best_sad         <= bi_sad_r;
-                    end else if (cost_l1_cmp < cost_l0_cmp) begin
+                        best_amvp_cost   <= cost_bi_cmp;
+                    end else if (!me_tz_only_r && me_slice_b_r && (cost_l1_cmp < cost_l0_cmp)) begin
                         best_inter_dir   <= 2'd1;
                         best_mv_x        <= {MV_QP_W{1'b0}};
                         best_mv_y        <= {MV_QP_W{1'b0}};
@@ -717,6 +849,7 @@ module inter_pred_top #(
                         best_mvp_flag_l0 <= 1'b0;
                         best_mvp_flag_l1 <= l1_mvp_flag_r;
                         best_sad         <= l1_sad_r;
+                        best_amvp_cost   <= cost_l1_cmp;
                     end else begin
                         best_inter_dir   <= 2'd0;
                         best_mv_x        <= l0_mv_x_r;
@@ -726,33 +859,37 @@ module inter_pred_top #(
                         best_mvp_flag_l0 <= l0_mvp_flag_r;
                         best_mvp_flag_l1 <= 1'b0;
                         best_sad         <= l0_sad_r;
+                        best_amvp_cost   <= cost_l0_cmp;
                     end
-                    if (mrg_in_known && (me_cu_size_log2_r >= 3'd3)) begin
+                    if (!me_tz_only_r && mrg_in_known && (me_cu_size_log2_r >= 3'd3)) begin
                         me_state <= ME_MRG_INIT;
                     end else begin
                         best_merge_valid <= 1'b0;
                         best_merge_idx   <= 3'd0;
                         best_merge_sad   <= 20'hFFFFF;
+                        best_merge_cost  <= 20'hFFFFF;
                         search_done      <= 1'b1;
                         me_state         <= ME_IDLE;
                     end
                 end
 
                 ME_MRG_INIT: begin
-                    me_mrg_valid_r   <= merge_valid_s2_in;
-                    mrg_idx_r        <= 3'd0;
-                    mrg_best_idx_r   <= 3'd0;
-                    mrg_best_cost_r  <= 20'hFFFFF;
-                    mrg_best_sad_r   <= 20'hFFFFF;
-                    mrg_best_valid_r <= 1'b0;
-                    fme_active_r     <= 1'b0;
-                    me_state         <= ME_MRG_EVAL;
+                    me_mrg_valid_r    <= merge_valid_s2_in;
+                    mrg_idx_r         <= 3'd0;
+                    mrg_best_idx_r    <= 3'd0;
+                    mrg_best_cost_r   <= 20'hFFFFF;
+                    mrg_best_sad_r    <= 20'hFFFFF;
+                    mrg_best_valid_r  <= 1'b0;
+                    mrg_cand_sad_flat <= {5{20'hFFFFF}};
+                    fme_active_r      <= 1'b0;
+                    me_state          <= ME_MRG_EVAL;
                 end
 
                 ME_MRG_EVAL: begin
                     if (fme_done) begin
                         fme_active_r         <= 1'b0;
                         search_use_l1_slot_r <= 1'b0;
+                        mrg_cand_sad_flat[mrg_idx_r*20 +: 20] <= fme_sad_w;
                         if (!mrg_best_valid_r || (cur_mrg_cost_w < mrg_best_cost_r)) begin
                             mrg_best_valid_r <= 1'b1;
                             mrg_best_cost_r  <= cur_mrg_cost_w;
@@ -766,6 +903,7 @@ module inter_pred_top #(
                             best_merge_valid     <= mrg_best_valid_r;
                             best_merge_idx       <= mrg_best_idx_r;
                             best_merge_sad       <= mrg_best_sad_r;
+                            best_merge_cost      <= mrg_best_cost_r;
                             search_use_l1_slot_r <= 1'b0;
                             search_done          <= 1'b1;
                             me_state             <= ME_IDLE;
@@ -972,7 +1110,12 @@ module inter_pred_top #(
         .mvp_y_qp         (tz_mvp_y_qp_r),
         .rt_fast_mode     (me_rt_fast_r),
         .orig_tile_idx    (tz_orig_tile_idx),
-        .orig_tile_data   (orig_ram_rd_data)
+        .orig_tile_data   (orig_ram_rd_data),
+        .pu_rect_en       (me_rect_en_r),
+        .pu_grid_w        (me_grid_w_r),
+        .pu_grid_h        (me_grid_h_r),
+        .pu_stride_8      (me_stride_8_r),
+        .fast_prepass_en  (me_tz_only_r)
     );
 
     // =========================================================================
@@ -1016,7 +1159,11 @@ module inter_pred_top #(
         .eval_mode_in     (fme_eval_mode_r),
         .bi_refine_en     (fme_bi_refine_r),
         .eval_mv_x_qp     (fme_eval_mv_x_r),
-        .eval_mv_y_qp     (fme_eval_mv_y_r)
+        .eval_mv_y_qp     (fme_eval_mv_y_r),
+        .pu_rect_en       (me_rect_en_r),
+        .pu_grid_w        (me_grid_w_r),
+        .pu_grid_h        (me_grid_h_r),
+        .pu_stride_8      (me_stride_8_r)
     );
 
     // =========================================================================

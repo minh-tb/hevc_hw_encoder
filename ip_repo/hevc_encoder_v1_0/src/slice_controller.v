@@ -41,6 +41,9 @@ module slice_controller #(
     input  wire signed [4:0] cfg_pps_cr_qp_off,
     input  wire signed [4:0] cfg_slice_cb_qp_off,
     input  wire signed [4:0] cfg_slice_cr_qp_off,
+    input  wire [2:0]   cfg_max_th_inter,
+    input  wire [2:0]   cfg_max_th_intra,
+    input  wire         cfg_amp_en,
     input  wire         pic_hash_valid,
     input  wire [31:0]  pic_hash_y,
     input  wire [31:0]  pic_hash_cb,
@@ -115,6 +118,11 @@ module slice_controller #(
     wire signed [4:0] eff_pps_cr  = pcro_known ? cfg_pps_cr_qp_off       : 5'sd0;
     wire signed [4:0] eff_slc_cb  = scbo_known ? cfg_slice_cb_qp_off     : 5'sd0;
     wire signed [4:0] eff_slc_cr  = scro_known ? cfg_slice_cr_qp_off     : 5'sd0;
+    wire thi_known                = (^cfg_max_th_inter === 1'b0) || (^cfg_max_th_inter === 1'b1);
+    wire tha_known                = (^cfg_max_th_intra === 1'b0) || (^cfg_max_th_intra === 1'b1);
+    wire [2:0] eff_max_th_inter   = thi_known ? cfg_max_th_inter : 3'd2;
+    wire [2:0] eff_max_th_intra   = tha_known ? cfg_max_th_intra : 3'd2;
+    wire       eff_amp_en         = (cfg_amp_en === 1'b1);
     wire eff_hash_valid  = (pic_hash_valid === 1'b1);
 
     // Latched frame parameters (captured at frame_start)
@@ -138,6 +146,9 @@ module slice_controller #(
     reg signed [4:0] latched_pps_cr_off;
     reg signed [4:0] latched_slc_cb_off;
     reg signed [4:0] latched_slc_cr_off;
+    reg [2:0]        latched_max_th_inter;
+    reg [2:0]        latched_max_th_intra;
+    reg              latched_amp_en;
 
     wire is_irap = (latched_nal_type >= 6'd16) && (latched_nal_type <= 6'd23);
     wire is_idr  = (latched_nal_type == 6'd19) || (latched_nal_type == 6'd20);
@@ -189,10 +200,10 @@ module slice_controller #(
         .cfg_crop_bottom_px(cfg_crop_bottom_px),
         .cfg_vui_en        (eff_vui_en),
         .cfg_fps           (8'd30),
-        .cfg_max_th_inter  (3'd2),
-        .cfg_max_th_intra  (3'd2),
+        .cfg_max_th_inter  (latched_max_th_inter),
+        .cfg_max_th_intra  (latched_max_th_intra),
         .cfg_scaling_list_en(1'b0),
-        .cfg_amp_en        (1'b0),
+        .cfg_amp_en        (latched_amp_en),
         .cfg_sao_en        (1'b1),
         .cfg_pcm_en        (1'b0),
         .cfg_ltrp_en       (1'b0),
@@ -446,6 +457,9 @@ module slice_controller #(
             latched_pps_cr_off  <= 5'sd0;
             latched_slc_cb_off  <= 5'sd0;
             latched_slc_cr_off  <= 5'sd0;
+            latched_max_th_inter<= 3'd2;
+            latched_max_th_intra<= 3'd2;
+            latched_amp_en      <= 1'b0;
             hdr_bp_init         <= 1'b0;
             hdr_bp_cmd_valid    <= 1'b0;
             hdr_bp_cmd_type     <= CMD_BITS;
@@ -492,6 +506,9 @@ module slice_controller #(
                         latched_pps_cr_off  <= eff_pps_cr;
                         latched_slc_cb_off  <= eff_slc_cb;
                         latched_slc_cr_off  <= eff_slc_cr;
+                        latched_max_th_inter<= eff_max_th_inter;
+                        latched_max_th_intra<= eff_max_th_intra;
+                        latched_amp_en      <= eff_amp_en;
                     end
                 end
 

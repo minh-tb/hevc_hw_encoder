@@ -52,6 +52,18 @@ module syntax_coeff #(
     input  wire                          cu_code_dqp,
     input  wire signed [6:0]             cu_dqp_val,
 
+    // ── Phase 4 RQT extensions (X/Z-safe: default 0 preserves legacy TBs) ──
+    input  wire                          rqt_mode_en,
+    input  wire                          rqt_emit_root_only,
+    input  wire                          rqt_header_only,
+    input  wire [1:0]                    rqt_tr_depth,
+    input  wire                          rqt_emit_split,
+    input  wire                          rqt_split_val,
+    input  wire                          rqt_emit_cbf_cb,
+    input  wire                          rqt_emit_cbf_cr,
+    input  wire                          rqt_infer_cbf_luma,
+    input  wire                          rqt_valid_cbf,
+
     // ── SRAM Read Port to coeff_buffer ──────────────────────────────────────
     output reg                           coeff_rd_en,
     output reg  [11:0]                   coeff_rd_addr,
@@ -345,7 +357,29 @@ module syntax_coeff #(
     wire        dqp_val_known   = (^cu_dqp_val === 1'b0) || (^cu_dqp_val === 1'b1);
     wire signed [6:0] eff_cu_dqp_val = dqp_val_known ? cu_dqp_val : 7'sd0;
 
+    // X/Z-safe Phase 4 RQT conditioning
+    wire        eff_rqt_mode       = (rqt_mode_en === 1'b1);
+    wire        eff_rqt_emit_root  = eff_rqt_mode && (rqt_emit_root_only === 1'b1);
+    wire        eff_rqt_hdr_only   = eff_rqt_mode && (rqt_header_only === 1'b1);
+    wire [1:0]  eff_rqt_tr_depth   = (eff_rqt_mode && ((^rqt_tr_depth === 1'b0) || (^rqt_tr_depth === 1'b1))) ? rqt_tr_depth : 2'd0;
+    wire        eff_rqt_emit_split = eff_rqt_mode && (rqt_emit_split === 1'b1);
+    wire        eff_rqt_split_val  = eff_rqt_mode && (rqt_split_val === 1'b1);
+    wire        eff_rqt_emit_cb    = eff_rqt_mode && (rqt_emit_cbf_cb === 1'b1);
+    wire        eff_rqt_emit_cr    = eff_rqt_mode && (rqt_emit_cbf_cr === 1'b1);
+    wire        eff_rqt_infer_luma = eff_rqt_mode && (rqt_infer_cbf_luma === 1'b1);
+    wire        eff_rqt_valid_cbf  = eff_rqt_mode && (rqt_valid_cbf === 1'b1);
+
     // Registers latched at coeff_valid
+    reg        rqt_mode_r;
+    reg        rqt_emit_root_r;
+    reg        rqt_hdr_only_r;
+    reg [1:0]  rqt_tr_depth_r;
+    reg        rqt_emit_split_r;
+    reg        rqt_split_val_r;
+    reg        rqt_emit_cb_r;
+    reg        rqt_emit_cr_r;
+    reg        rqt_infer_luma_r;
+    reg        rqt_valid_cbf_r;
     reg [1:0]  comp_r;
     reg        is_intra_r;
     reg [2:0]  tu_size_log2_r;
@@ -583,17 +617,17 @@ module syntax_coeff #(
         case (state)
             S_STUB_CBFCB0: begin
                 bin_valid  = 1'b1;
-                bin_value  = eff_real_cbf_en ? cbf_cb_r : 1'b1;
-                bin_ctx_id = 8'd33;
+                bin_value  = rqt_mode_r ? cbf_cb_r : (eff_real_cbf_en ? cbf_cb_r : 1'b1);
+                bin_ctx_id = rqt_mode_r ? (8'd33 + {6'd0, rqt_tr_depth_r}) : 8'd33;
             end
             S_STUB_CBFCR0: begin
                 bin_valid  = 1'b1;
-                bin_value  = eff_real_cbf_en ? cbf_cr_r : 1'b1;
-                bin_ctx_id = 8'd33;
+                bin_value  = rqt_mode_r ? cbf_cr_r : (eff_real_cbf_en ? cbf_cr_r : 1'b1);
+                bin_ctx_id = rqt_mode_r ? (8'd33 + {6'd0, rqt_tr_depth_r}) : 8'd33;
             end
             S_STUB_SPLIT: begin
                 bin_valid  = 1'b1;
-                bin_value  = 1'b0; // do not split TU
+                bin_value  = rqt_mode_r ? rqt_split_val_r : 1'b0;
                 bin_ctx_id = (tu_size_log2_r >= 3'd5) ? 8'd38 : (8'd38 + {5'd0, (3'd5 - tu_size_log2_r)});
             end
             S_STUB_CBFCB1: begin
@@ -609,11 +643,12 @@ module syntax_coeff #(
             S_STUB_CBFLUMA: begin
                 bin_valid  = 1'b1;
                 bin_value  = cbf_r;
-                bin_ctx_id = (cu_depth_r == 2'd0) ? 8'd28 : 8'd29;
+                bin_ctx_id = rqt_mode_r ? ((rqt_tr_depth_r == 2'd0) ? 8'd29 : 8'd28)
+                                        : ((cu_depth_r == 2'd0) ? 8'd28 : 8'd29);
             end
             S_STUB_ROOT: begin
                 bin_valid  = 1'b1;
-                bin_value  = eff_real_cbf_en ? any_cbf_r : cbf_r;
+                bin_value  = rqt_mode_r ? cbf_r : (eff_real_cbf_en ? any_cbf_r : cbf_r);
                 bin_ctx_id = 8'd41;
             end
             S_DQP_TU: begin
@@ -851,6 +886,16 @@ module syntax_coeff #(
             cbf_cr_r            <= 1'b1;
             any_cbf_r           <= 1'b0;
             tu_ts_r             <= 1'b0;
+            rqt_mode_r          <= 1'b0;
+            rqt_emit_root_r     <= 1'b0;
+            rqt_hdr_only_r      <= 1'b0;
+            rqt_tr_depth_r      <= 2'd0;
+            rqt_emit_split_r    <= 1'b0;
+            rqt_split_val_r     <= 1'b0;
+            rqt_emit_cb_r       <= 1'b0;
+            rqt_emit_cr_r       <= 1'b0;
+            rqt_infer_luma_r    <= 1'b0;
+            rqt_valid_cbf_r     <= 1'b0;
             code_dqp_r          <= 1'b0;
             dqp_abs_r           <= 6'd0;
             dqp_sign_r          <= 1'b0;
@@ -936,8 +981,51 @@ module syntax_coeff #(
                         prev_cg_had_gt1 <= 1'b0;
                         ctx_set         <= 2'd0;
                         cg_sdh_active   <= 1'b0;
+                        rqt_mode_r      <= eff_rqt_mode;
+                        rqt_emit_root_r <= eff_rqt_emit_root;
+                        rqt_hdr_only_r  <= eff_rqt_hdr_only;
+                        rqt_tr_depth_r  <= eff_rqt_tr_depth;
+                        rqt_emit_split_r<= eff_rqt_emit_split;
+                        rqt_split_val_r <= eff_rqt_split_val;
+                        rqt_emit_cb_r   <= eff_rqt_emit_cb;
+                        rqt_emit_cr_r   <= eff_rqt_emit_cr;
+                        rqt_infer_luma_r<= eff_rqt_infer_luma;
+                        rqt_valid_cbf_r <= eff_rqt_valid_cbf;
 
-                        if (comp_id == 2'd0) begin
+                        if (eff_rqt_mode) begin
+                            cbf_cb_r      <= eff_cu_cbf_cb;
+                            cbf_cr_r      <= eff_cu_cbf_cr;
+                            any_cbf_r     <= eff_rqt_valid_cbf;
+                            code_dqp_r    <= eff_dqp_en && eff_cu_code_dqp;
+                            dqp_abs_r     <= w_dqp_abs;
+                            dqp_sign_r    <= w_dqp_sign;
+                            dqp_tu_cnt    <= 3'd0;
+                            dqp_tu_target <= (w_dqp_abs >= 6'd5) ? 3'd5 : w_dqp_abs[2:0];
+
+                            if (eff_rqt_emit_root) begin
+                                state <= S_STUB_ROOT;
+                            end else if ((comp_id != 2'd0) && !eff_rqt_hdr_only) begin
+                                state <= (eff_ts_en && (tu_size_log2 == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            end else if (eff_rqt_emit_split) begin
+                                state <= S_STUB_SPLIT;
+                            end else if (eff_rqt_emit_cb) begin
+                                state <= S_STUB_CBFCB0;
+                            end else if (eff_rqt_emit_cr) begin
+                                state <= S_STUB_CBFCR0;
+                            end else if (eff_rqt_hdr_only) begin
+                                coeff_done <= 1'b1;
+                                state      <= S_IDLE;
+                            end else if (!eff_rqt_infer_luma) begin
+                                state <= S_STUB_CBFLUMA;
+                            end else if (eff_dqp_en && eff_cu_code_dqp && eff_rqt_valid_cbf) begin
+                                state <= S_DQP_TU;
+                            end else if (tu_cbf) begin
+                                state <= (eff_ts_en && (tu_size_log2 == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            end else begin
+                                coeff_done <= 1'b1;
+                                state      <= S_IDLE;
+                            end
+                        end else if (comp_id == 2'd0) begin
                             cbf_cb_r   <= eff_real_cbf_en ? eff_cu_cbf_cb : 1'b1;
                             cbf_cr_r   <= eff_real_cbf_en ? eff_cu_cbf_cr : 1'b1;
                             any_cbf_r  <= eff_real_cbf_en ? (tu_cbf | eff_cu_cbf_cb | eff_cu_cbf_cr) : tu_cbf;
@@ -965,9 +1053,43 @@ module syntax_coeff #(
                 end
 
                 // --- Slice/CU TU Header States ---
-                S_STUB_CBFCB0: if (bin_rdy) state <= S_STUB_CBFCR0;
+                S_STUB_CBFCB0: if (bin_rdy) begin
+                    if (rqt_mode_r) begin
+                        if (rqt_emit_cr_r) begin
+                            state <= S_STUB_CBFCR0;
+                        end else if (rqt_hdr_only_r) begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end else if (!rqt_infer_luma_r) begin
+                            state <= S_STUB_CBFLUMA;
+                        end else if (code_dqp_r && rqt_valid_cbf_r) begin
+                            state <= S_DQP_TU;
+                        end else if (cbf_r) begin
+                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                        end else begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end
+                    end else begin
+                        state <= S_STUB_CBFCR0;
+                    end
+                end
                 S_STUB_CBFCR0: if (bin_rdy) begin
-                    if (cu_depth_r == 2'd0) state <= S_STUB_SPLIT;
+                    if (rqt_mode_r) begin
+                        if (rqt_hdr_only_r) begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end else if (!rqt_infer_luma_r) begin
+                            state <= S_STUB_CBFLUMA;
+                        end else if (code_dqp_r && rqt_valid_cbf_r) begin
+                            state <= S_DQP_TU;
+                        end else if (cbf_r) begin
+                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                        end else begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end
+                    end else if (cu_depth_r == 2'd0) state <= S_STUB_SPLIT;
                     else if (eff_real_cbf_en && !is_intra_r && !cbf_cb_r && !cbf_cr_r) begin
                         // HEVC Clause 7.3.8.8: cbf_luma inferred = 1 when !intra & cbf_cb==0 & cbf_cr==0
                         if (code_dqp_r && any_cbf_r) state <= S_DQP_TU;
@@ -977,14 +1099,32 @@ module syntax_coeff #(
                     end
                 end
                 S_STUB_SPLIT:  if (bin_rdy) begin
-                    if (cu_depth_r == 2'd0) state <= S_STUB_CBFCB1;
+                    if (rqt_mode_r) begin
+                        if (rqt_emit_cb_r) begin
+                            state <= S_STUB_CBFCB0;
+                        end else if (rqt_emit_cr_r) begin
+                            state <= S_STUB_CBFCR0;
+                        end else if (rqt_hdr_only_r) begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end else if (!rqt_infer_luma_r) begin
+                            state <= S_STUB_CBFLUMA;
+                        end else if (code_dqp_r && rqt_valid_cbf_r) begin
+                            state <= S_DQP_TU;
+                        end else if (cbf_r) begin
+                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                        end else begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end
+                    end else if (cu_depth_r == 2'd0) state <= S_STUB_CBFCB1;
                     else state <= S_STUB_CBFCB0;
                 end
                 S_STUB_CBFCB1: if (bin_rdy) state <= S_STUB_CBFCR1;
                 S_STUB_CBFCR1: if (bin_rdy) state <= S_STUB_CBFLUMA;
                 S_STUB_CBFLUMA: begin
                     if (bin_rdy) begin
-                        if (eff_real_cbf_en && code_dqp_r && any_cbf_r) begin
+                        if ((rqt_mode_r ? rqt_valid_cbf_r : (eff_real_cbf_en && any_cbf_r)) && code_dqp_r) begin
                             state <= S_DQP_TU;
                         end else if (cbf_r) begin
                             state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
@@ -996,7 +1136,10 @@ module syntax_coeff #(
                 end
                 S_STUB_ROOT: begin
                     if (bin_rdy) begin
-                        if (eff_real_cbf_en ? any_cbf_r : cbf_r) begin
+                        if (rqt_mode_r && rqt_emit_root_r) begin
+                            coeff_done <= 1'b1;
+                            state      <= S_IDLE;
+                        end else if (eff_real_cbf_en ? any_cbf_r : cbf_r) begin
                             cu_root_cbf_latched <= 1'b1;
                             if (cu_depth_r == 2'd0) state <= S_STUB_CBFCB0;
                             else state <= S_STUB_SPLIT;

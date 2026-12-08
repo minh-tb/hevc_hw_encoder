@@ -47,6 +47,8 @@ module deblock_top (
     input  wire [1535:0] cu_map_qp,
     input  wire [255:0]  cu_map_edge_ver,
     input  wire [255:0]  cu_map_edge_hor,
+    input  wire [255:0]  cu_map_tu_edge_ver,
+    input  wire [255:0]  cu_map_tu_edge_hor,
 
     //=========================================================================
     // Pixel buffer interface
@@ -91,6 +93,7 @@ module deblock_top (
     input  wire [255:0]   nbr_col_mvy_l1,
     input  wire [95:0]    nbr_col_qp,
     input  wire [15:0]    nbr_col_edge_hor,
+    input  wire [15:0]    nbr_col_tu_edge_hor,
 
     // Above CTU's bottom row (row 15, cols 0..15)
     input  wire [15:0]    nbr_row_pred_mode,
@@ -237,10 +240,25 @@ module deblock_top (
     assign edge_col_cu = is_chroma ? {edge_col[2:0], 1'b0} : edge_col;
     assign edge_row_cu = is_chroma ? {edge_row[2:0], 1'b0} : edge_row;
 
+`ifdef SYNTHESIS
+    wire [255:0] eff_cu_map_tu_edge_ver  = cu_map_tu_edge_ver;
+    wire [255:0] eff_cu_map_tu_edge_hor  = cu_map_tu_edge_hor;
+    wire [15:0]  eff_nbr_col_tu_edge_hor = nbr_col_tu_edge_hor;
+`else
+    wire [255:0] eff_cu_map_tu_edge_ver  = ((^cu_map_tu_edge_ver  === 1'b0) || (^cu_map_tu_edge_ver  === 1'b1)) ? cu_map_tu_edge_ver  : cu_map_edge_ver;
+    wire [255:0] eff_cu_map_tu_edge_hor  = ((^cu_map_tu_edge_hor  === 1'b0) || (^cu_map_tu_edge_hor  === 1'b1)) ? cu_map_tu_edge_hor  : cu_map_edge_hor;
+    wire [15:0]  eff_nbr_col_tu_edge_hor = ((^nbr_col_tu_edge_hor === 1'b0) || (^nbr_col_tu_edge_hor === 1'b1)) ? nbr_col_tu_edge_hor : nbr_col_edge_hor;
+`endif
+
     wire is_boundary_edge = is_ctu_boundary ? 1'b1 :
                             is_corner_stage ? nbr_col_edge_hor[edge_row_cu] :
                             is_vert ? cu_map_edge_ver[(edge_row_cu * 16) + edge_col_cu] :
                                       cu_map_edge_hor[(edge_row_cu * 16) + edge_col_cu];
+
+    wire is_tu_boundary_edge = is_ctu_boundary ? 1'b1 :
+                               is_corner_stage ? eff_nbr_col_tu_edge_hor[edge_row_cu] :
+                               is_vert ? eff_cu_map_tu_edge_ver[(edge_row_cu * 16) + edge_col_cu] :
+                                         eff_cu_map_tu_edge_hor[(edge_row_cu * 16) + edge_col_cu];
 
     // P-side and Q-side 4×4 block indices
     wire [3:0] p_col, p_row, q_col, q_row;
@@ -348,7 +366,7 @@ module deblock_top (
     reg [2:0]         q_ref_l0_r, q_ref_l1_r;
     reg signed [15:0] q_mvx_l0_r, q_mvy_l0_r, q_mvx_l1_r, q_mvy_l1_r;
 
-    reg               is_boundary_edge_r, is_ctu_boundary_r;
+    reg               is_boundary_edge_r, is_ctu_boundary_r, is_tu_boundary_edge_r;
 
     boundary_strength u_bs (
         .clk             (clk),
@@ -357,6 +375,7 @@ module deblock_top (
         .in_ready        (bs_in_ready),
         .is_vertical     (is_vert),
         .is_ctu_boundary (is_ctu_boundary_r),
+        .is_tu_edge      (is_tu_boundary_edge_r),
         
         .p_is_intra      (p_is_intra_r),
         .p_qp            (p_qp_r),
@@ -473,7 +492,7 @@ module deblock_top (
             q_is_intra_r <= 1'b0; q_cbf_l_r <= 1'b0; q_cbf_c_r <= 1'b0; q_bi_pred_r <= 1'b0;
             q_qp_r <= 6'd0; q_ref_l0_r <= 3'd0; q_ref_l1_r <= 3'd0;
             q_mvx_l0_r <= 16'sd0; q_mvy_l0_r <= 16'sd0; q_mvx_l1_r <= 16'sd0; q_mvy_l1_r <= 16'sd0;
-            is_boundary_edge_r <= 1'b0; is_ctu_boundary_r <= 1'b0;
+            is_boundary_edge_r <= 1'b0; is_ctu_boundary_r <= 1'b0; is_tu_boundary_edge_r <= 1'b0;
         end else begin
             ctu_done       <= 1'b0;
             bs_in_valid    <= 1'b0;
@@ -524,9 +543,10 @@ module deblock_top (
                     q_mvy_l0_r         <= q_mvy_l0_sel;
                     q_mvx_l1_r         <= q_mvx_l1_sel;
                     q_mvy_l1_r         <= q_mvy_l1_sel;
-                    is_boundary_edge_r <= is_boundary_edge;
-                    is_ctu_boundary_r  <= is_ctu_boundary;
-                    state              <= S_BS_EVAL;
+                    is_boundary_edge_r    <= is_boundary_edge;
+                    is_ctu_boundary_r     <= is_ctu_boundary;
+                    is_tu_boundary_edge_r <= is_tu_boundary_edge;
+                    state                 <= S_BS_EVAL;
                 end
                 S_BS_EVAL: begin
                     bs_in_valid  <= 1'b0;

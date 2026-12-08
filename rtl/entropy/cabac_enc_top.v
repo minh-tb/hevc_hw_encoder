@@ -69,10 +69,22 @@ module cabac_enc_top #(
     input  wire [2:0]  cu_chroma_pred_mode,
     input  wire [5:0]  cu_left_intra_mode,
     input  wire [5:0]  cu_above_intra_mode,
+    input  wire        cu_is_intra_nxn,
+    input  wire [23:0] cu_intra_modes_nxn,
+    input  wire [5:0]  cu_left2_intra_mode,
+    input  wire [5:0]  cu_above1_intra_mode,
     input  wire [1:0]  cu_part_mode,
     input  wire        cu_cbf,
     input  wire [1:0]  cu_skip_ctx,
     input  wire [1:0]  cu_split_ctx,
+
+    // Phase 4B.2 optional 3-bit part_mode, AMP, and per-PU merge controls (X/Z-safe)
+    input  wire [2:0]  cu_part_mode_3b,
+    input  wire        amp_enabled,
+    input  wire        pu_emit_merge_flag,
+    input  wire        pu_is_merge,
+    input  wire [2:0]  pu_merge_idx,
+    input  wire        pu_bipred_restricted,
 
     // ── Prediction syntax request ────────────────────────────────────────
     input  wire        pred_req,
@@ -109,6 +121,16 @@ module cabac_enc_top #(
     input  wire        dqp_en,
     input  wire        cu_code_dqp,
     input  wire signed [6:0] cu_dqp_val,
+    input  wire        rqt_mode_en,
+    input  wire        rqt_emit_root_only,
+    input  wire        rqt_header_only,
+    input  wire [1:0]  rqt_tr_depth,
+    input  wire        rqt_emit_split,
+    input  wire        rqt_split_val,
+    input  wire        rqt_emit_cbf_cb,
+    input  wire        rqt_emit_cbf_cr,
+    input  wire        rqt_infer_cbf_luma,
+    input  wire        rqt_valid_cbf,
     output wire        coeff_rd_en,
     output wire [11:0] coeff_rd_addr,
     input  wire signed [COEFF_W-1:0] coeff_rd_data,
@@ -261,6 +283,8 @@ module cabac_enc_top #(
         .cu_cbf        (cu_cbf),
         .cu_skip_ctx   (cu_skip_ctx),
         .cu_split_ctx  (cu_split_ctx),
+        .cu_part_mode_3b(cu_part_mode_3b),
+        .amp_enabled   (amp_enabled),
         .bin_valid     (sc_bin_valid),
         .bin_value     (sc_bin_value),
         .bin_ctx_id    (sc_ctx_id),
@@ -323,6 +347,73 @@ module cabac_enc_top #(
                                                            cu_intra_mode;
     wire [4:0] intra_rem_mode     = intra_rem_mode_raw[4:0];
 
+    // Phase 4B.1: 4x 4x4 sub-PU sequential MPM/rem derivation for Intra 8x8 PART_NxN
+    wire        eff_cu_is_intra_nxn = (cu_is_intra_nxn === 1'b1);
+    wire [23:0] eff_intra_modes_nxn = ((^cu_intra_modes_nxn   === 1'b0) || (^cu_intra_modes_nxn   === 1'b1)) ? cu_intra_modes_nxn   : 24'd0;
+    wire [5:0]  eff_left2_intra     = ((^cu_left2_intra_mode  === 1'b0) || (^cu_left2_intra_mode  === 1'b1)) ? cu_left2_intra_mode  : 6'd1;
+    wire [5:0]  eff_above1_intra    = ((^cu_above1_intra_mode === 1'b0) || (^cu_above1_intra_mode === 1'b1)) ? cu_above1_intra_mode : 6'd1;
+
+    wire [5:0]  nxn_m0 = eff_intra_modes_nxn[5:0];
+    wire [5:0]  nxn_m1 = eff_intra_modes_nxn[11:6];
+    wire [5:0]  nxn_m2 = eff_intra_modes_nxn[17:12];
+    wire [5:0]  nxn_m3 = eff_intra_modes_nxn[23:18];
+
+    wire [3:0]  nxn_prev_flags_w;
+    wire [7:0]  nxn_mpm_idx_w;
+    wire [19:0] nxn_rem_mode_w;
+
+    genvar g_nxn;
+    generate
+        for (g_nxn = 0; g_nxn < 4; g_nxn = g_nxn + 1) begin : gen_nxn_mpm
+            wire [5:0] nk_mode  = (g_nxn == 0) ? nxn_m0 : (g_nxn == 1) ? nxn_m1 : (g_nxn == 2) ? nxn_m2 : nxn_m3;
+            wire [5:0] nk_left  = (g_nxn == 0) ? cu_left_intra_mode  : (g_nxn == 1) ? nxn_m0 : (g_nxn == 2) ? eff_left2_intra : nxn_m2;
+            wire [5:0] nk_above = (g_nxn == 0) ? cu_above_intra_mode : (g_nxn == 1) ? eff_above1_intra : (g_nxn == 2) ? nxn_m0 : nxn_m1;
+            wire [4:0] nk_ang_off = nk_left[4:0] - 5'd2;
+            reg  [5:0] nk_c0, nk_c1, nk_c2;
+            always @(*) begin
+                if (nk_left == nk_above) begin
+                    if (nk_left > 6'd1) begin
+                        nk_c0 = nk_left;
+                        nk_c1 = 6'd2 + {1'b0, (nk_ang_off + 5'd31)};
+                        nk_c2 = 6'd2 + {1'b0, (nk_ang_off + 5'd1)};
+                    end else begin
+                        nk_c0 = 6'd0;
+                        nk_c1 = 6'd1;
+                        nk_c2 = 6'd26;
+                    end
+                end else begin
+                    nk_c0 = nk_left;
+                    nk_c1 = nk_above;
+                    if (nk_left != 6'd0 && nk_above != 6'd0)
+                        nk_c2 = 6'd0;
+                    else if (nk_left != 6'd1 && nk_above != 6'd1)
+                        nk_c2 = 6'd1;
+                    else
+                        nk_c2 = 6'd26;
+                end
+            end
+
+            assign nxn_prev_flags_w[g_nxn] = (nk_mode == nk_c0) || (nk_mode == nk_c1) || (nk_mode == nk_c2);
+            assign nxn_mpm_idx_w[g_nxn*2 +: 2] = (nk_mode == nk_c0) ? 2'd0 : (nk_mode == nk_c1) ? 2'd1 : 2'd2;
+
+            reg [5:0] nk_s0, nk_s1, nk_s2, nk_swap;
+            always @(*) begin
+                nk_swap = 6'd0;
+                nk_s0 = nk_c0;
+                nk_s1 = nk_c1;
+                nk_s2 = nk_c2;
+                if (nk_s0 > nk_s1) begin nk_swap = nk_s0; nk_s0 = nk_s1; nk_s1 = nk_swap; end
+                if (nk_s0 > nk_s2) begin nk_swap = nk_s0; nk_s0 = nk_s2; nk_s2 = nk_swap; end
+                if (nk_s1 > nk_s2) begin nk_swap = nk_s1; nk_s1 = nk_s2; nk_s2 = nk_swap; end
+            end
+
+            wire [5:0] nk_rem_raw = (nk_mode > nk_s2) ? (nk_mode - 6'd3) :
+                                    (nk_mode > nk_s1) ? (nk_mode - 6'd2) :
+                                    (nk_mode > nk_s0) ? (nk_mode - 6'd1) : nk_mode;
+            assign nxn_rem_mode_w[g_nxn*5 +: 5] = nk_rem_raw[4:0];
+        end
+    endgenerate
+
     // synthesis translate_off
 `ifndef QUIET_SIM
     always @(posedge clk) begin
@@ -350,6 +441,10 @@ module cabac_enc_top #(
         .mpm_idx          (intra_mpm_idx),
         .rem_intra_luma_pred_mode  (intra_rem_mode),
         .intra_chroma_pred_mode    (cu_chroma_pred_mode),
+        .is_intra_nxn              (eff_cu_is_intra_nxn),
+        .nxn_prev_flags            (nxn_prev_flags_w),
+        .nxn_mpm_idx               (nxn_mpm_idx_w),
+        .nxn_rem_mode              (nxn_rem_mode_w),
         
         // L0 prediction
         .ref_idx_l0  (ref_idx_l0),
@@ -360,6 +455,10 @@ module cabac_enc_top #(
         .mvp_flag_l1 (mvp_flag_l1),
         .mvd_l1_x    (mvd_l1_x),
         .mvd_l1_y    (mvd_l1_y),
+        .pu_emit_merge_flag   (pu_emit_merge_flag),
+        .pu_is_merge          (pu_is_merge),
+        .pu_merge_idx         (pu_merge_idx),
+        .pu_bipred_restricted (pu_bipred_restricted),
         .bin_valid   (sp_bin_valid),
         .bin_value   (sp_bin_value),
         .bin_ctx_id  (sp_ctx_id),
@@ -398,6 +497,16 @@ module cabac_enc_top #(
         .dqp_en            (dqp_en),
         .cu_code_dqp       (cu_code_dqp),
         .cu_dqp_val        (cu_dqp_val),
+        .rqt_mode_en       (rqt_mode_en),
+        .rqt_emit_root_only(rqt_emit_root_only),
+        .rqt_header_only   (rqt_header_only),
+        .rqt_tr_depth      (rqt_tr_depth),
+        .rqt_emit_split    (rqt_emit_split),
+        .rqt_split_val     (rqt_split_val),
+        .rqt_emit_cbf_cb   (rqt_emit_cbf_cb),
+        .rqt_emit_cbf_cr   (rqt_emit_cbf_cr),
+        .rqt_infer_cbf_luma(rqt_infer_cbf_luma),
+        .rqt_valid_cbf     (rqt_valid_cbf),
         .coeff_rd_en   (coeff_rd_en),
         .coeff_rd_addr (coeff_rd_addr),
         .coeff_rd_data (coeff_rd_data),

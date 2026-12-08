@@ -112,6 +112,7 @@ sys.path.insert(0, os.path.join(WORKSPACE, "scripts"))
 from calc_psnr_ssim import evaluate_yuv_sequence
 from calc_bd_rate import bd_rate, bd_psnr
 import plot_rd_curves
+import run_verilator
 import run_xsim
 
 def verify_bit_exact(hw_yuv, dec_yuv, width=128, height=128, frames=3):
@@ -155,7 +156,7 @@ def verify_bit_exact(hw_yuv, dec_yuv, width=128, height=128, frames=3):
     print(f"  [Bit-Exact Conformance] Total Exact: {total_exact}/{total_samples} ({exact_pct:.2f}%) | Max Diff: {global_max_diff}")
     return (global_max_diff == 0), global_max_diff
 
-def run_hw_encoder(qp, force=False, sim="modelsim"):
+def run_hw_encoder(qp, force=False, sim="modelsim", threads=None, build_jobs=None):
     bin_file = os.path.join(WORKSPACE, f"str_b_frame_qp{qp}.bin")
     rec_file = os.path.join(WORKSPACE, f"hw_recon_qp{qp}.yuv")
     dec_file = os.path.join(WORKSPACE, f"dec_hw_qp{qp}.yuv")
@@ -177,6 +178,30 @@ def run_hw_encoder(qp, force=False, sim="modelsim"):
         print(f"      Bitstream: {bin_file} ({os.path.getsize(bin_file)} bytes)")
         print(f"      Recon YUV: {rec_file} ({os.path.getsize(rec_file)} bytes)")
         print(f"=======================================================")
+    elif sim == "verilator":
+        # Clean up stale files before simulation
+        for f in [bin_file, rec_file, dec_file, default_bin, default_rec]:
+            if os.path.exists(f):
+                try: os.remove(f)
+                except: pass
+
+        v_threads = threads or run_verilator.DEFAULT_MAX_THREADS
+        v_jobs = build_jobs or run_verilator.DEFAULT_MAX_THREADS
+        print(f"\n=======================================================")
+        print(f" [HW] Running HW Encoder Simulation (Verilator --threads {v_threads}): QP = {qp}")
+        print(f"=======================================================")
+        try:
+            run_verilator.run_verilator_profile(
+                mode=f"qp{qp}",
+                frames=FRAMES,
+                threads=v_threads,
+                build_jobs=v_jobs,
+                verify=False,
+                verbose=False,
+            )
+        except Exception as e:
+            print(f"  [ERROR] Verilator failed for QP={qp}: {e}")
+            return None
     elif sim == "xsim":
         # Clean up stale files before simulation
         for f in [bin_file, rec_file, dec_file, default_bin, default_rec]:
@@ -386,13 +411,33 @@ def main():
     parser.add_argument("-f", "--force", action="store_true", help="Force re-running HW simulation and HM encoder")
     parser.add_argument(
         "--sim",
-        choices=("auto", "xsim", "modelsim"),
+        choices=("auto", "verilator", "xsim", "modelsim"),
         default="auto",
-        help="RTL simulator backend (default: auto, prefers Vivado xsim if installed)",
+        help="RTL simulator backend (default: auto, prefers Verilator then Vivado xsim)",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=run_verilator.DEFAULT_MAX_THREADS,
+        help=f"Verilator runtime threads (default: {run_verilator.DEFAULT_MAX_THREADS})",
+    )
+    parser.add_argument(
+        "--build-jobs",
+        type=int,
+        default=run_verilator.DEFAULT_MAX_THREADS,
+        help=f"Parallel C++ build jobs for Verilator (default: {run_verilator.DEFAULT_MAX_THREADS})",
     )
     args = parser.parse_args()
 
-    active_sim = "xsim" if (args.sim == "xsim" or (args.sim == "auto" and run_xsim.has_xsim())) else "modelsim"
+    if args.sim == "auto":
+        if run_verilator.has_verilator():
+            active_sim = "verilator"
+        elif run_xsim.has_xsim():
+            active_sim = "xsim"
+        else:
+            active_sim = "modelsim"
+    else:
+        active_sim = args.sim
 
     print("================================================================================")
     print("      MULTI-QP RATE-DISTORTION (RD) BENCHMARKING & BD-RATE EVALUATION           ")
@@ -400,6 +445,8 @@ def main():
     print(f"Sequence: Foreman 128x128 10-bit ({FRAMES} frames)")
     print(f"QPs to evaluate: {QP_LIST}")
     print(f"Simulator: {active_sim}")
+    if active_sim == "verilator":
+        print(f"Verilator Threads/Jobs: --threads {args.threads}, -j {args.build_jobs}")
     if args.force:
         print("Mode: FORCED RE-SIMULATION (ignoring cached outputs)")
 
@@ -407,11 +454,22 @@ def main():
     hm_results = []
 
     try:
-        # 1. Run HW sweeps concurrently across all QPs
+        # 1. Run HW sweeps (single worker when Verilator already fans across all CPU threads)
         import concurrent.futures
-        print(f"\n[ORCHESTRATOR] Launching concurrent HW simulation workers for QPs: {QP_LIST}...")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            future_to_qp = {executor.submit(run_hw_encoder, qp, force=args.force, sim=active_sim): qp for qp in QP_LIST}
+        workers = 1 if active_sim == "verilator" else 2
+        print(f"\n[ORCHESTRATOR] Launching HW simulation workers (max_workers={workers}) for QPs: {QP_LIST}...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            future_to_qp = {
+                executor.submit(
+                    run_hw_encoder,
+                    qp,
+                    force=args.force,
+                    sim=active_sim,
+                    threads=args.threads,
+                    build_jobs=args.build_jobs,
+                ): qp
+                for qp in QP_LIST
+            }
             res_dict = {}
             for future in concurrent.futures.as_completed(future_to_qp):
                 qp = future_to_qp[future]
