@@ -416,10 +416,11 @@ module tb_sub_pu_part;
     // -------------------------------------------------------------------------
     logic        mvp_valid_in, mvp_valid_out, mvp_mrg_valid_out;
     logic        mvp_mask_a1, mvp_mask_b1;
-    logic [4:0]  mvp_nbr_inter, mvp_mrg_valid_s2;
-    logic [59:0] mvp_nbr_mvx, mvp_nbr_mvy;
+    logic        mvp_slice_b, mvp_bipred_res;
+    logic [4:0]  mvp_nbr_inter, mvp_nbr_pred_l0, mvp_nbr_pred_l1, mvp_mrg_valid_s2;
+    logic [59:0] mvp_nbr_mvx, mvp_nbr_mvy, mvp_nbr_mv1_x, mvp_nbr_mv1_y;
     logic [23:0] mvp_amvp_mvx, mvp_amvp_mvy;
-    logic [59:0] mvp_mrg_mvx_s2, mvp_mrg_mvy_s2;
+    logic [59:0] mvp_mrg_mvx_s2, mvp_mrg_mvy_s2, mvp_mrg_mv1_x_s2, mvp_mrg_mv1_y_s2;
     logic [9:0]  mvp_mrg_dir_s2;
 
     mvp_predictor #(.MV_W(12)) u_mvp_dut (
@@ -438,16 +439,17 @@ module tb_sub_pu_part;
         .merge_mv_x_flat       (),
         .merge_mv_y_flat       (),
         .merge_ref_flat        (),
-        .slice_is_b            (1'b0),
+        .slice_is_b            (mvp_slice_b),
         .target_ref_idx_l1     (4'd0),
         .same_ref_poc_l0_l1    (1'b1),
-        .nbr_pred_l0           (mvp_nbr_inter),
-        .nbr_pred_l1           (5'd0),
-        .nbr_mv_l1_x_flat      (60'd0),
-        .nbr_mv_l1_y_flat      (60'd0),
+        .nbr_pred_l0           (mvp_slice_b ? mvp_nbr_pred_l0 : mvp_nbr_inter),
+        .nbr_pred_l1           (mvp_nbr_pred_l1),
+        .nbr_mv_l1_x_flat      (mvp_nbr_mv1_x),
+        .nbr_mv_l1_y_flat      (mvp_nbr_mv1_y),
         .nbr_ref_l1_flat       (20'd0),
         .mask_a1               (mvp_mask_a1),
         .mask_b1               (mvp_mask_b1),
+        .bipred_restricted     (mvp_bipred_res),
         .amvp_mv_l1_x_flat     (),
         .amvp_mv_l1_y_flat     (),
         .merge_valid_out       (mvp_mrg_valid_out),
@@ -455,8 +457,8 @@ module tb_sub_pu_part;
         .merge_dir_s2_flat     (mvp_mrg_dir_s2),
         .merge_mv_l0_x_s2_flat (mvp_mrg_mvx_s2),
         .merge_mv_l0_y_s2_flat (mvp_mrg_mvy_s2),
-        .merge_mv_l1_x_s2_flat (),
-        .merge_mv_l1_y_s2_flat (),
+        .merge_mv_l1_x_s2_flat (mvp_mrg_mv1_x_s2),
+        .merge_mv_l1_y_s2_flat (mvp_mrg_mv1_y_s2),
         .merge_ref_l0_s2_flat  (),
         .merge_ref_l1_s2_flat  ()
     );
@@ -537,9 +539,15 @@ module tb_sub_pu_part;
         mvp_valid_in      = 1'b0;
         mvp_mask_a1       = 1'b0;
         mvp_mask_b1       = 1'b0;
+        mvp_slice_b       = 1'b0;
+        mvp_bipred_res    = 1'b0;
         mvp_nbr_inter     = 5'd0;
+        mvp_nbr_pred_l0   = 5'd0;
+        mvp_nbr_pred_l1   = 5'd0;
         mvp_nbr_mvx       = 60'd0;
         mvp_nbr_mvy       = 60'd0;
+        mvp_nbr_mv1_x     = 60'd0;
+        mvp_nbr_mv1_y     = 60'd0;
         mcwf_start        = 1'b0;
         mcwf_rect_en      = 1'b0;
         mcwf_comp         = 2'd0;
@@ -1031,6 +1039,123 @@ module tb_sub_pu_part;
             end
             if (err_cnt == 0)
                 $display("[PASS] Test 7: mc_window_fetch rect_en=1 24x16 Luma (384) & 12x8 Chroma (96) verified.");
+        end
+
+        // =====================================================================
+        // Test 8 (Phase 4D.1): mvp_predictor 8x4/4x8 isBipredRestriction in B-slice
+        // =====================================================================
+        begin
+            mvp_slice_b     = 1'b1;
+            mvp_mask_a1     = 1'b0;
+            mvp_mask_b1     = 1'b0;
+            mvp_nbr_inter   = 5'b00101;
+            mvp_nbr_pred_l0 = 5'b00001;
+            mvp_nbr_pred_l1 = 5'b00101;
+            mvp_nbr_mvx     = 60'd0;
+            mvp_nbr_mvy     = 60'd0;
+            mvp_nbr_mv1_x   = 60'd0;
+            mvp_nbr_mv1_y   = 60'd0;
+            mvp_nbr_mvx[0*12 +: 12]   = 12'sd16;
+            mvp_nbr_mvy[0*12 +: 12]   = 12'sd8;
+            mvp_nbr_mv1_x[0*12 +: 12] = -12'sd12;
+            mvp_nbr_mv1_y[0*12 +: 12] = 12'sd4;
+            mvp_nbr_mv1_x[2*12 +: 12] = 12'sd8;
+            mvp_nbr_mv1_y[2*12 +: 12] = -12'sd4;
+
+            mvp_bipred_res = 1'b0;
+            @(negedge clk); mvp_valid_in = 1'b1;
+            @(negedge clk); mvp_valid_in = 1'b0;
+            to = 0;
+            while (!mvp_mrg_valid_out && to < 10) begin @(posedge clk); to++; end
+            if (!mvp_mrg_valid_out || (mvp_mrg_dir_s2[1:0] !== 2'd2) || !mvp_mrg_valid_s2[2] || (mvp_mrg_dir_s2[5:4] !== 2'd2)) begin
+                $display("[FAIL] Test 8 ctrl bipred_res=0 v=%b d0=%0d d2=%0d", mvp_mrg_valid_s2, mvp_mrg_dir_s2[1:0], mvp_mrg_dir_s2[5:4]);
+                err_cnt++;
+            end
+
+            mvp_bipred_res = 1'b1;
+            @(negedge clk); mvp_valid_in = 1'b1;
+            @(negedge clk); mvp_valid_in = 1'b0;
+            to = 0;
+            while (!mvp_mrg_valid_out && to < 10) begin @(posedge clk); to++; end
+            if (!mvp_mrg_valid_out || (mvp_mrg_dir_s2[1:0] !== 2'd0) || (mvp_mrg_dir_s2[3:2] !== 2'd1) ||
+                ($signed(mvp_mrg_mvx_s2[0*12 +: 12]) !== 12'sd16) || ($signed(mvp_mrg_mvy_s2[0*12 +: 12]) !== 12'sd8)) begin
+                $display("[FAIL] Test 8 bipred_res=1 demotion d0=%0d d1=%0d mv0=(%0d,%0d)",
+                         mvp_mrg_dir_s2[1:0], mvp_mrg_dir_s2[3:2],
+                         $signed(mvp_mrg_mvx_s2[0*12 +: 12]), $signed(mvp_mrg_mvy_s2[0*12 +: 12]));
+                err_cnt++;
+            end
+            for (k = 0; k < 5; k++) begin
+                if (mvp_mrg_valid_s2[k] && (mvp_mrg_dir_s2[k*2 +: 2] == 2'd2)) begin
+                    $display("[FAIL] Test 8 bipred_res=1 allowed BI in Merge slot %0d!", k);
+                    err_cnt++;
+                end
+            end
+            mvp_slice_b    = 1'b0;
+            mvp_bipred_res = 1'b0;
+            if (err_cnt == 0)
+                $display("[PASS] Test 8: mvp_predictor 8x4/4x8 bipred_restricted demotes PF_BI->PF_L0 & suppresses combined BI.");
+        end
+
+        // =====================================================================
+        // Test 9 (Phase 4D.1): mc_window_fetch 2-px Chroma & 16x16 AMP bounds
+        // =====================================================================
+        begin : mcwf_4d1_blk
+            int cnt, max_wx, max_wy;
+            logic [5:0] dims_w [0:7];
+            logic [5:0] dims_h [0:7];
+            logic [1:0] dims_c [0:7];
+            dims_c[0]=2'd0; dims_w[0]=6'd8;  dims_h[0]=6'd4;
+            dims_c[1]=2'd0; dims_w[1]=6'd4;  dims_h[1]=6'd16;
+            dims_c[2]=2'd0; dims_w[2]=6'd12; dims_h[2]=6'd16;
+            dims_c[3]=2'd1; dims_w[3]=6'd4;  dims_h[3]=6'd2;
+            dims_c[4]=2'd2; dims_w[4]=6'd2;  dims_h[4]=6'd4;
+            dims_c[5]=2'd1; dims_w[5]=6'd2;  dims_h[5]=6'd8;
+            dims_c[6]=2'd2; dims_w[6]=6'd6;  dims_h[6]=6'd8;
+            dims_c[7]=2'd1; dims_w[7]=6'd8;  dims_h[7]=6'd2;
+
+            for (int c_idx = 0; c_idx < 8; c_idx++) begin
+                @(negedge clk);
+                mcwf_comp    = dims_c[c_idx];
+                mcwf_l2      = (dims_c[c_idx] == 2'd0) ? 3'd4 : 3'd3;
+                mcwf_rect_en = 1'b1;
+                mcwf_ww      = dims_w[c_idx];
+                mcwf_wh      = dims_h[c_idx];
+                mcwf_bx      = 13'sd16;
+                mcwf_by      = 13'sd16;
+                mcwf_fx      = (dims_c[c_idx] == 2'd0) ? 3'd2 : 3'd5;
+                mcwf_fy      = (dims_c[c_idx] == 2'd0) ? 3'd1 : 3'd3;
+                mcwf_start   = 1'b1;
+                @(negedge clk);
+                mcwf_start   = 1'b0;
+                cnt = 0; max_wx = -1; max_wy = -1;
+                to  = 0;
+                while (to < 1200) begin
+                    @(posedge clk);
+                    to++;
+                    if (mcwf_win_valid) begin
+                        cnt++;
+                        if (int'(mcwf_wx) >= int'(dims_w[c_idx]) || int'(mcwf_wy) >= int'(dims_h[c_idx])) begin
+                            $display("[FAIL] Test 9 case %0d out-of-bounds (%0d,%0d) >= (%0d,%0d)",
+                                     c_idx, mcwf_wx, mcwf_wy, dims_w[c_idx], dims_h[c_idx]);
+                            err_cnt++;
+                        end
+                        if (int'(mcwf_wx) > max_wx) max_wx = int'(mcwf_wx);
+                        if (int'(mcwf_wy) > max_wy) max_wy = int'(mcwf_wy);
+                        if (mcwf_win_last) break;
+                    end
+                end
+                @(posedge clk);
+                if (cnt !== (int'(dims_w[c_idx]) * int'(dims_h[c_idx])) ||
+                    max_wx !== (int'(dims_w[c_idx]) - 1) || max_wy !== (int'(dims_h[c_idx]) - 1)) begin
+                    $display("[FAIL] Test 9 case %0d comp=%0d (%0dx%0d) cnt=%0d exp=%0d max=(%0d,%0d)",
+                             c_idx, dims_c[c_idx], dims_w[c_idx], dims_h[c_idx], cnt,
+                             int'(dims_w[c_idx])*int'(dims_h[c_idx]), max_wx, max_wy);
+                    err_cnt++;
+                end
+            end
+            mcwf_rect_en = 1'b0;
+            if (err_cnt == 0)
+                $display("[PASS] Test 9: mc_window_fetch 8x4/16x16-AMP Luma & 2-px Chroma (4x2/2x4/2x8/6x8/8x2) verified.");
         end
 
         if (err_cnt == 0) begin

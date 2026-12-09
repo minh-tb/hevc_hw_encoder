@@ -93,7 +93,7 @@ module tb_phase2_inter_rdo;
     logic signed [MV_W-1:0]  mvp_x = 10'sd0, mvp_y = 10'sd0;
     logic                    search_done;
     logic signed [MV_QP_W-1:0] best_mv_x, best_mv_y, best_mv_l1_x, best_mv_l1_y;
-    logic [19:0]             best_sad;
+    logic [21:0]             best_sad;
     logic [1:0]              best_inter_dir;
     logic                    best_mvp_flag_l0, best_mvp_flag_l1;
 
@@ -118,7 +118,7 @@ module tb_phase2_inter_rdo;
     logic [MV_QP_W*5-1:0]    ip_mrg_mv1_y = {MV_QP_W*5{1'b0}};
     logic                    best_merge_valid;
     logic [2:0]              best_merge_idx;
-    logic [19:0]             best_merge_sad;
+    logic [21:0]             best_merge_sad;
 
     logic        axi_arvalid, axi_arready = 1'b1, axi_rvalid = 1'b0, axi_rready, axi_rlast = 1'b0;
     logic [32:0] axi_araddr;
@@ -129,7 +129,8 @@ module tb_phase2_inter_rdo;
 
     inter_pred_top #(
         .FRAME_W_Y(FRAME_W), .FRAME_H_Y(FRAME_H),
-        .FRAME_W_C(FRAME_W/2), .FRAME_H_C(FRAME_H/2)
+        .FRAME_W_C(FRAME_W/2), .FRAME_H_C(FRAME_H/2),
+        .COST_W   (22)
     ) dut (
         .clk                   (clk),
         .rst_n                 (rst_n),
@@ -373,7 +374,7 @@ module tb_phase2_inter_rdo;
         amvp_l1_c0_x = -12'sd8; amvp_l1_c0_y = 12'sd0;
         ip_mrg_valid = 5'd0;
         run_search();
-        if (best_inter_dir !== 2'd1 || best_mv_l1_x !== -12'sd8 || best_mv_l1_y !== 12'sd0 || best_sad !== 20'd0) begin
+        if (best_inter_dir !== 2'd1 || best_mv_l1_x !== -12'sd8 || best_mv_l1_y !== 12'sd0 || best_sad !== 22'd0) begin
             $display("FAIL [T2 L1_uni] dir=%0d mv1=(%0d,%0d) sad=%0d", best_inter_dir, best_mv_l1_x, best_mv_l1_y, best_sad);
             err_cnt++;
         end else begin
@@ -397,7 +398,7 @@ module tb_phase2_inter_rdo;
         ip_mrg_mv0_x = mrg_l0_x; ip_mrg_mv0_y = mrg_l0_y;
         ip_mrg_mv1_x = mrg_l1_x; ip_mrg_mv1_y = mrg_l1_y;
         run_search();
-        if (best_inter_dir !== 2'd2 || best_sad > 20'd16 || !best_merge_valid || best_merge_idx !== 3'd2 || best_merge_sad > 20'd16) begin
+        if (best_inter_dir !== 2'd2 || best_sad > 22'd16 || !best_merge_valid || best_merge_idx !== 3'd2 || best_merge_sad > 22'd16) begin
             $display("FAIL [T3 BI+Merge] dir=%0d sad=%0d mrg_v=%b mrg_idx=%0d mrg_sad=%0d",
                      best_inter_dir, best_sad, best_merge_valid, best_merge_idx, best_merge_sad);
             err_cnt++;
@@ -427,7 +428,7 @@ module tb_phase2_inter_rdo;
         ip_mrg_mv1_x = {MV_QP_W*5{1'b0}};
         ip_mrg_mv1_y = {MV_QP_W*5{1'b0}};
         run_search();
-        if (best_sad !== 20'd1024 || !best_merge_valid || best_merge_sad !== 20'd1024 || best_merge_idx !== 3'd0) begin
+        if (best_sad !== 22'd1024 || !best_merge_valid || best_merge_sad !== 22'd1024 || best_merge_idx !== 3'd0) begin
             $display("FAIL [T4 Catch2_32x32] expected sad=1024, got best_sad=%0d mrg_v=%b mrg_idx=%0d mrg_sad=%0d",
                      best_sad, best_merge_valid, best_merge_idx, best_merge_sad);
             err_cnt++;
@@ -482,6 +483,39 @@ module tb_phase2_inter_rdo;
             err_cnt++;
         end else begin
             $display("PASS [T5 same_avail_mv_change] B1 pruned cleanly when A1 MV changed to match B1");
+        end
+
+        // =====================================================================
+        // TEST 6 (Phase 4D.2): Full 64x64 Inter ME (16-tile TZ + 4-tile FME + Merge)
+        // Set orig = slot0 +/- 4 (checkerboard residual) on 64x64 -> exact SAD = 4096 at MV=(0,0)
+        // =====================================================================
+        flush_cache();
+        for (int y = 0; y < 64; y++)
+            for (int x = 0; x < 64; x++)
+                orig_ctu[y][x] = ((x[0] ^ y[0]) != 1'b0) ? (ref_luma[0][y][x] - 10'd4)
+                                                         : (ref_luma[0][y][x] + 10'd4);
+
+        cu_x = 'd0; cu_y = 'd0; cu_size_log2 = 3'd6; // 64x64
+        slice_is_b = 1'b0; mvd_l1_zero_flag = 1'b0;
+        ref_slot_in = 3'd0;
+        amvp_l0_c0_x = 12'sd0; amvp_l0_c0_y = 12'sd0;
+        lambda_motion_q8 = 18'd32768; // Penalize sub-pel MVD so zero-MV area scaling (4096) wins cleanly
+        ip_mrg_valid = 5'b00001;
+        ip_mrg_dir   = 10'd0;
+        ip_mrg_mv0_x = {MV_QP_W*5{1'b0}};
+        ip_mrg_mv0_y = {MV_QP_W*5{1'b0}};
+        ip_mrg_mv1_x = {MV_QP_W*5{1'b0}};
+        ip_mrg_mv1_y = {MV_QP_W*5{1'b0}};
+        run_search(80000);
+        lambda_motion_q8 = 18'd1024;
+        if (best_sad !== 22'd4096 || !best_merge_valid || best_merge_sad !== 22'd4096 || best_merge_idx !== 3'd0 ||
+            best_mv_x !== 12'sd0 || best_mv_y !== 12'sd0) begin
+            $display("FAIL [T6 64x64_ME] expected sad=4096 mv=(0,0), got sad=%0d mrg_v=%b mrg_idx=%0d mrg_sad=%0d mv=(%0d,%0d)",
+                     best_sad, best_merge_valid, best_merge_idx, best_merge_sad, best_mv_x, best_mv_y);
+            err_cnt++;
+        end else begin
+            $display("PASS [T6 64x64_ME] 64x64 AMVP SAD=%0d, Merge SAD=%0d, MV=(%0d,%0d) verified",
+                     best_sad, best_merge_sad, best_mv_x, best_mv_y);
         end
 
         if (err_cnt == 0) begin

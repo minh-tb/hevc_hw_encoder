@@ -7,7 +7,7 @@
 
   <!-- Title & Subtitle -->
   <text x="400.0" y="35" fill="#cdd6f4" font-size="18" font-weight="bold" text-anchor="middle">HEVC Hardware Video Encoder vs. HM 18.0 Rate-Distortion</text>
-  <text x="400.0" y="56" fill="#a6adc8" font-size="12" text-anchor="middle">Foreman 128x128 10-bit (Main10 Profile) | BD-Rate: +54.33% | BD-PSNR: -2.56 dB (vs HM 18.0 Anchor)</text>
+  <text x="400.0" y="56" fill="#a6adc8" font-size="12" text-anchor="middle">Foreman 128x128 10-bit (Main10 Profile) | BD-Rate: +61.07% | BD-PSNR: -2.76 dB (vs HM 18.0 Anchor)</text>
 
   <!-- Grid Lines & Axes -->
   <line x1="80" y1="450" x2="740" y2="450" stroke="#45475a" stroke-width="1.5" />
@@ -17,54 +17,54 @@
   <line x1="80" y1="388.3" x2="740" y2="388.3" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
   <text x="68" y="392.3" fill="#a6adc8" font-size="11" text-anchor="end">34.2</text>
   <line x1="80" y1="326.7" x2="740" y2="326.7" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="68" y="330.7" fill="#a6adc8" font-size="11" text-anchor="end">36.4</text>
+  <text x="68" y="330.7" fill="#a6adc8" font-size="11" text-anchor="end">36.3</text>
   <line x1="80" y1="265.0" x2="740" y2="265.0" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="68" y="269.0" fill="#a6adc8" font-size="11" text-anchor="end">38.5</text>
+  <text x="68" y="269.0" fill="#a6adc8" font-size="11" text-anchor="end">38.4</text>
   <line x1="80" y1="203.3" x2="740" y2="203.3" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="68" y="207.3" fill="#a6adc8" font-size="11" text-anchor="end">40.6</text>
+  <text x="68" y="207.3" fill="#a6adc8" font-size="11" text-anchor="end">40.5</text>
   <line x1="80" y1="141.7" x2="740" y2="141.7" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="68" y="145.7" fill="#a6adc8" font-size="11" text-anchor="end">42.8</text>
+  <text x="68" y="145.7" fill="#a6adc8" font-size="11" text-anchor="end">42.6</text>
   <line x1="80" y1="80.0" x2="740" y2="80.0" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="68" y="84.0" fill="#a6adc8" font-size="11" text-anchor="end">44.9</text>
+  <text x="68" y="84.0" fill="#a6adc8" font-size="11" text-anchor="end">44.7</text>
   <line x1="80.0" y1="80" x2="80.0" y2="450" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
   <text x="80.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">32.6</text>
   <line x1="190.0" y1="80" x2="190.0" y2="450" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="190.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">93.4</text>
+  <text x="190.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">95.1</text>
   <line x1="300.0" y1="80" x2="300.0" y2="450" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="300.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">154.2</text>
+  <text x="300.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">157.5</text>
   <line x1="410.0" y1="80" x2="410.0" y2="450" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="410.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">215.0</text>
+  <text x="410.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">219.9</text>
   <line x1="520.0" y1="80" x2="520.0" y2="450" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="520.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">275.8</text>
+  <text x="520.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">282.3</text>
   <line x1="630.0" y1="80" x2="630.0" y2="450" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="630.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">336.6</text>
+  <text x="630.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">344.8</text>
   <line x1="740.0" y1="80" x2="740.0" y2="450" stroke="#313244" stroke-dasharray="4,4" stroke-width="1" />
-  <text x="740.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">397.4</text>
+  <text x="740.0" y="470" fill="#a6adc8" font-size="11" text-anchor="middle">407.2</text>
 
   <text x="410.0" y="500" fill="#cdd6f4" font-size="13" font-weight="600" text-anchor="middle">Bitrate (kbps)</text>
   <text x="25" y="265.0" fill="#cdd6f4" font-size="13" font-weight="600" text-anchor="middle" transform="rotate(-90 25 265.0)">Luma PSNR-Y (dB)</text>
 
   <!-- HM 18.0 Reference Curve -->
-  <polyline points="90.4,406.5 136.7,320.7 208.8,231.8 358.5,139.6" fill="none" stroke="#a6e3a1" stroke-width="2.5" stroke-dasharray="6,4" />
-  <rect x="85.4" y="401.5" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
-  <text x="82.4" y="394.5" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP37</text>
-  <rect x="131.7" y="315.7" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
-  <text x="128.7" y="308.7" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP32</text>
-  <rect x="203.8" y="226.8" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
-  <text x="200.8" y="219.8" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP27</text>
-  <rect x="353.5" y="134.6" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
-  <text x="350.5" y="127.6" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP22</text>
+  <polyline points="90.1,406.0 135.3,319.3 205.5,229.5 351.2,136.3" fill="none" stroke="#a6e3a1" stroke-width="2.5" stroke-dasharray="6,4" />
+  <rect x="85.1" y="401.0" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
+  <text x="82.1" y="394.0" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP37</text>
+  <rect x="130.3" y="314.3" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
+  <text x="127.3" y="307.3" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP32</text>
+  <rect x="200.5" y="224.5" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
+  <text x="197.5" y="217.5" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP27</text>
+  <rect x="346.2" y="131.3" width="10" height="10" fill="#a6e3a1" filter="url(#shadow)" />
+  <text x="343.2" y="124.3" fill="#a6e3a1" font-size="11" font-weight="bold" text-anchor="end">HM QP22</text>
 
   <!-- HW Encoder Curve -->
-  <polyline points="127.8,396.7 212.0,307.8 351.1,211.7 646.2,123.5" fill="none" stroke="#89b4fa" stroke-width="3" />
-  <circle cx="127.8" cy="396.7" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
-  <text x="137.8" y="400.7" fill="#fab387" font-size="11" font-weight="bold">HW QP37 (59.0k, 33.96dB)</text>
-  <circle cx="212.0" cy="307.8" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
-  <text x="222.0" y="311.8" fill="#fab387" font-size="11" font-weight="bold">HW QP32 (105.6k, 37.03dB)</text>
-  <circle cx="351.1" cy="211.7" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
-  <text x="361.1" y="215.7" fill="#fab387" font-size="11" font-weight="bold">HW QP27 (182.5k, 40.34dB)</text>
-  <circle cx="646.2" cy="123.5" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
-  <text x="656.2" y="127.5" fill="#fab387" font-size="11" font-weight="bold">HW QP22 (345.6k, 43.38dB)</text>
+  <polyline points="127.9,401.7 215.6,304.2 355.0,213.3 646.4,124.0" fill="none" stroke="#89b4fa" stroke-width="3" />
+  <circle cx="127.9" cy="401.7" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
+  <text x="137.9" y="405.7" fill="#fab387" font-size="11" font-weight="bold">HW QP37 (59.8k, 33.77dB)</text>
+  <circle cx="215.6" cy="304.2" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
+  <text x="225.6" y="308.2" fill="#fab387" font-size="11" font-weight="bold">HW QP32 (109.6k, 37.10dB)</text>
+  <circle cx="355.0" cy="213.3" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
+  <text x="365.0" y="217.3" fill="#fab387" font-size="11" font-weight="bold">HW QP27 (188.7k, 40.20dB)</text>
+  <circle cx="646.4" cy="124.0" r="6" fill="#f38ba8" stroke="#89b4fa" stroke-width="2" filter="url(#shadow)" />
+  <text x="656.4" y="128.0" fill="#fab387" font-size="11" font-weight="bold">HW QP22 (354.1k, 43.25dB)</text>
 
   <!-- Legend Box -->
   <rect x="500" y="385" width="230" height="55" rx="6" fill="#1e1e2e" stroke="#45475a" stroke-width="1.5" />

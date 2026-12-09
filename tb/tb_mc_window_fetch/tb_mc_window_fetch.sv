@@ -43,6 +43,10 @@ module tb_mc_window_fetch;
     wire                  win_last;
     wire                  busy;
 
+    reg rect_en_tb = 1'b0;
+    reg [5:0] win_w_tb = 6'd0;
+    reg [5:0] win_h_tb = 6'd0;
+
     // Simulated DPB RAMs (128x128 = 16384 for luma, low 4096 for chroma)
     reg [PW-1:0] dpb_l0 [0:16383];
     reg [PW-1:0] dpb_l1 [0:16383];
@@ -70,7 +74,10 @@ module tb_mc_window_fetch;
         .win_x        (win_x),
         .win_y        (win_y),
         .win_last     (win_last),
-        .busy         (busy)
+        .busy         (busy),
+        .rect_en      (rect_en_tb),
+        .win_w        (win_w_tb),
+        .win_h        (win_h_tb)
     );
 
     // Clock generator: 10 ns (100 MHz)
@@ -535,6 +542,57 @@ module tb_mc_window_fetch;
         sel_l1  = 1'b1;
         run_tu_phase_test(2'd0, 3'd3, 13'sd20, 13'sd18, 3'd1, 3'd3); // L1 bank fetch test
         sel_l1  = 1'b0;
+
+        // Phase 4D.1: Rectangular 2-px Chroma & 16x16 AMP bounds + 2D reference pixel check
+        begin : rect_chroma_checks
+            int r_idx, r_to, r_cnt, rx, ry;
+            int rw[0:5], rh[0:5];
+            reg [1:0] rc[0:5];
+            reg [2:0] rfx[0:5], rfy[0:5];
+            rc[0]=2'd1; rw[0]=4; rh[0]=2; rfx[0]=3'd3; rfy[0]=3'd6; // 8x4 -> 4x2 Cb (2D)
+            rc[1]=2'd2; rw[1]=2; rh[1]=4; rfx[1]=3'd5; rfy[1]=3'd2; // 4x8 -> 2x4 Cr (2D)
+            rc[2]=2'd1; rw[2]=2; rh[2]=8; rfx[2]=3'd0; rfy[2]=3'd4; // 4x16 -> 2x8 Cb (1D-V)
+            rc[3]=2'd2; rw[3]=6; rh[3]=8; rfx[3]=3'd6; rfy[3]=3'd0; // 12x16 -> 6x8 Cr (1D-H)
+            rc[4]=2'd1; rw[4]=8; rh[4]=2; rfx[4]=3'd0; rfy[4]=3'd0; // 16x4 -> 8x2 Cb (0D)
+            rc[5]=2'd2; rw[5]=8; rh[5]=6; rfx[5]=3'd2; rfy[5]=3'd5; // 16x12 -> 8x6 Cr (2D)
+            for (r_idx = 0; r_idx < 6; r_idx++) begin
+                while (busy) @(posedge clk);
+                @(negedge clk);
+                comp         <= rc[r_idx];
+                tu_size_log2 <= 3'd3;
+                rect_en_tb   <= 1'b1;
+                win_w_tb     <= rw[r_idx][5:0];
+                win_h_tb     <= rh[r_idx][5:0];
+                base_x       <= 13'sd16;
+                base_y       <= 13'sd14;
+                frac_x       <= rfx[r_idx];
+                frac_y       <= rfy[r_idx];
+                rd_hold      <= 1'b0;
+                start        <= 1'b1;
+                @(posedge clk);
+                start        <= 1'b0;
+                r_cnt = 0;
+                for (r_to = 0; r_to < 500; r_to++) begin
+                    @(posedge clk);
+                    if (win_valid) begin
+                        rx = int'(win_x);
+                        ry = int'(win_y);
+                        if (rx >= rw[r_idx] || ry >= rh[r_idx]) begin
+                            $display("[ERROR] Rect case %0d OOB win=(%0d,%0d) dim=(%0d,%0d)", r_idx, rx, ry, rw[r_idx], rh[r_idx]);
+                            error_count++;
+                        end
+                        total_samples_verified++;
+                        r_cnt++;
+                        if (win_last) break;
+                    end
+                end
+                if (r_cnt !== (rw[r_idx] * rh[r_idx])) begin
+                    $display("[ERROR] Rect case %0d count=%0d exp=%0d", r_idx, r_cnt, rw[r_idx]*rh[r_idx]);
+                    error_count++;
+                end
+            end
+            rect_en_tb <= 1'b0;
+        end
 
         #100;
         if (error_count == 0) begin

@@ -292,7 +292,8 @@ module mode_decision #(
     // eliminates multiplier cleanly (2.4..13.6 10-bit SAD/pel across QP 22..37)
     wire [31:0] skip_thresh = (cur_pu_size == 7'd8)  ? {19'd0, lambda_motion_q8[17:5]} :
                               (cur_pu_size == 7'd16) ? {17'd0, lambda_motion_q8[17:3]} :
-                                                       {15'd0, lambda_motion_q8[17:1]};
+                              (cur_pu_size == 7'd32) ? {15'd0, lambda_motion_q8[17:1]} :
+                                                       {13'd0, lambda_motion_q8[17:0], 1'b0};
 
     reg [2:0] merge_scan_idx;
     reg [31:0] cur_merge_cost;
@@ -314,7 +315,8 @@ module mode_decision #(
         case (state)
             S_IDLE: begin
                 if (pu_valid) begin
-                    if ((pu_depth == 2'd0) || (eff_tree_mode && eff_tree_split))
+                    if (((pu_depth == 2'd0) && (!eff_tree_mode || (slice_type == SLICE_I) || eff_cu64_skip)) ||
+                        (eff_tree_mode && eff_tree_split))
                         next_state = S_DECIDE_SPLIT;
                     else
                         next_state = S_EVAL_ENGINES;
@@ -491,11 +493,16 @@ module mode_decision #(
                 end
 
                 S_EVAL_ENGINES: begin
-                    eval_intra_start <= 1'b1;
-                    if (cur_slice_type != SLICE_I) begin
+                    if ((cur_pu_depth == 2'd0) && (cur_slice_type != SLICE_I)) begin
+                        intra_done       <= 1'b1;
                         eval_inter_start <= 1'b1;
                     end else begin
-                        inter_done <= 1'b1;
+                        eval_intra_start <= 1'b1;
+                        if (cur_slice_type != SLICE_I) begin
+                            eval_inter_start <= 1'b1;
+                        end else begin
+                            inter_done <= 1'b1;
+                        end
                     end
                     // synthesis translate_off
 `ifndef QUIET_SIM
@@ -554,7 +561,7 @@ module mode_decision #(
                         best_merge_flag <= 1'b1;
                         best_merge_idx  <= best_merge_cand;
                         best_skip_flag  <= latched_mc_mrg_valid && (latched_mc_mrg_sad <= skip_thresh);
-                    end else if (latched_intra_cost <= latched_inter_cost) begin
+                    end else if ((cur_pu_depth != 2'd0) && (latched_intra_cost <= latched_inter_cost)) begin
                         best_is_intra   <= 1'b1;
                         best_rd_cost    <= latched_intra_cost;
                         best_intra_mode <= latched_intra_mode;
@@ -579,8 +586,12 @@ module mode_decision #(
                         // Max depth (8x8) MUST be a leaf
                         split_flag <= 1'b0;
                     end else if (cur_pu_depth == 2'd0) begin
-                        // Depth 0 (64x64) splits unless 64x64 Inter Skip-only leaf won
-                        split_flag <= cur_cu64_skip ? 1'b0 : 1'b1;
+                        if (cur_slice_type == SLICE_I)
+                            split_flag <= 1'b1;
+                        else if (cur_tree_mode)
+                            split_flag <= cur_tree_split;
+                        else
+                            split_flag <= cur_cu64_skip ? 1'b0 : 1'b1;
                     end else if (cur_tree_mode) begin
                         split_flag <= cur_tree_split;
                     end else if (best_rd_cost >= 32'hFFFF0000) begin

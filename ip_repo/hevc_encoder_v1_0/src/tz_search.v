@@ -32,7 +32,8 @@ module tz_search #(
 
     // Derived
     parameter SAD_W        = 12,                          // sad_4x4 output width
-    parameter BEST_SAD_W   = SAD_W                        // 12 default; override 20 in inter_pred_top
+    parameter COST_W       = 20,                          // Internal cost/SAD accumulator width
+    parameter BEST_SAD_W   = SAD_W                        // 12 default; override in inter_pred_top
 )(
     input  wire                        clk,
     input  wire                        rst_n,
@@ -83,7 +84,7 @@ module tz_search #(
     input  wire                        fast_prepass_en
 );
 
-    localparam integer COST_W = 20; // Holds up to 261,888 + rate (< 2^20)
+    // COST_W parameterized above (20 default; 22 for 64x64 Inter)
 
     // =========================================================================
     // FSM state encoding
@@ -155,28 +156,30 @@ module tz_search #(
     // =========================================================================
     // Tile offset decoder from tile index & size_mode_r
     // =========================================================================
-    function automatic [4:0] get_tile_off_x;
-        input [1:0] smode;
+    function automatic [5:0] get_tile_off_x;
+        input [2:0] smode;
         input [3:0] tidx;
         begin
             case (smode)
-                2'd1:    get_tile_off_x = {2'b00, tidx[0],   2'b00}; // 8x8: 0,4
-                2'd2:    get_tile_off_x = {1'b0,  tidx[1:0], 2'b00}; // 16x16: 0,4,8,12
-                2'd3:    get_tile_off_x = {       tidx[1:0], 3'b000}; // 32x32: 0,8,16,24
-                default: get_tile_off_x = 5'd0;
+                3'd1:    get_tile_off_x = {3'b000, tidx[0],   2'b00}; // 8x8: 0,4
+                3'd2:    get_tile_off_x = {2'b00,  tidx[1:0], 2'b00}; // 16x16: 0,4,8,12
+                3'd3:    get_tile_off_x = {1'b0,   tidx[1:0], 3'b000}; // 32x32: 0,8,16,24
+                3'd4:    get_tile_off_x = {        tidx[1:0], 4'b0000}; // 64x64: 0,16,32,48
+                default: get_tile_off_x = 6'd0;
             endcase
         end
     endfunction
 
-    function automatic [4:0] get_tile_off_y;
-        input [1:0] smode;
+    function automatic [5:0] get_tile_off_y;
+        input [2:0] smode;
         input [3:0] tidx;
         begin
             case (smode)
-                2'd1:    get_tile_off_y = {2'b00, tidx[1],   2'b00}; // 8x8: 0,4
-                2'd2:    get_tile_off_y = {1'b0,  tidx[3:2], 2'b00}; // 16x16: 0,4,8,12
-                2'd3:    get_tile_off_y = {       tidx[3:2], 3'b000}; // 32x32: 0,8,16,24
-                default: get_tile_off_y = 5'd0;
+                3'd1:    get_tile_off_y = {3'b000, tidx[1],   2'b00}; // 8x8: 0,4
+                3'd2:    get_tile_off_y = {2'b00,  tidx[3:2], 2'b00}; // 16x16: 0,4,8,12
+                3'd3:    get_tile_off_y = {1'b0,   tidx[3:2], 3'b000}; // 32x32: 0,8,16,24
+                3'd4:    get_tile_off_y = {        tidx[3:2], 4'b0000}; // 64x64: 0,16,32,48
+                default: get_tile_off_y = 6'd0;
             endcase
         end
     endfunction
@@ -241,7 +244,7 @@ module tz_search #(
     reg [CU_COORD_W-1:0]      cu_x_r, cu_y_r;
     reg signed [MV_W-1:0]     mvp_x_r, mvp_y_r;
     reg signed [MV_W+1:0]     mvp_x_qp_r, mvp_y_qp_r;
-    reg [1:0]                 size_mode_r;      // 0=1tile, 1=8x8(4), 2=16x16(16), 3=32x32(16<<2)
+    reg [2:0]                 size_mode_r;      // 0=1tile, 1=8x8(4), 2=16x16(16), 3=32x32(16<<2), 4=64x64(16<<4)
     reg [17:0]                lambda_motion_r;
     reg                       rt_fast_mode_r;
     reg                       fast_prepass_r;
@@ -264,8 +267,8 @@ module tz_search #(
 `endif
 
     wire [4:0] num_tiles = rect_en_r ? rect_num_tiles_r :
-                           (size_mode_r == 2'd0) ? 5'd1 :
-                           (size_mode_r == 2'd1) ? 5'd4 : 5'd16;
+                           (size_mode_r == 3'd0) ? 5'd1 :
+                           (size_mode_r == 3'd1) ? 5'd4 : 5'd16;
     wire [2:0] max_refine_round = rt_fast_mode_r ? 3'd1 : (N_REFINE - 1);
 
     // Search schedule state
@@ -358,7 +361,8 @@ module tz_search #(
     wire [6:0] cand_mvd_bits            = {1'b0, calc_mvd_bits_13(mvd_x_diff_c)} +
                                           {1'b0, calc_mvd_bits_13(mvd_y_diff_c)};
     wire [27:0] cand_rate_prod_r        = {10'd0, lambda_motion_r} * {21'd0, cand_mvd_bits_r};
-    wire [COST_W-1:0] cand_rate_cost_r  = cand_rate_prod_r[COST_W+7:8];
+    wire [27:0] cand_rate_cost_28       = {8'd0, cand_rate_prod_r[27:8]};
+    wire [COST_W-1:0] cand_rate_cost_r  = cand_rate_cost_28[COST_W-1:0];
 
     // S_CAND_RUN pipeline signals
     wire eff_ref_req_ready = (ref_req_ready !== 1'b0);
@@ -366,10 +370,12 @@ module tz_search #(
     wire resp_fire         = ref_resp_valid;
     wire [2:0] pending_next = pending_cnt + (req_accepted ? 3'd1 : 3'd0) - (resp_fire ? 3'd1 : 3'd0);
 
-    // Catch #2: 32x32 evaluates 16 stride-2 tiles (1/4 area) -> scale each tile SAD << 2 before cost compare
-    wire [COST_W-1:0] tile_sad_scaled = rect_en_r
-        ? (stride_8_r ? {6'd0, sad_out, 2'b00} : {8'd0, sad_out})
-        : ((size_mode_r == 2'd3) ? {6'd0, sad_out, 2'b00} : {8'd0, sad_out});
+    // Catch #2: normalize stride-8 tiles (1/4 area) or 64x64 stride-16 tiles (1/16 area) before cost compare
+    wire [23:0] tile_sad_scaled_24 = rect_en_r
+        ? (stride_8_r ? {10'd0, sad_out, 2'b00} : {12'd0, sad_out})
+        : ((size_mode_r == 3'd4) ? {8'd0,  sad_out, 4'b0000} :
+           (size_mode_r == 3'd3) ? {10'd0, sad_out, 2'b00}   : {12'd0, sad_out});
+    wire [COST_W-1:0] tile_sad_scaled = tile_sad_scaled_24[COST_W-1:0];
     wire [COST_W-1:0] acc_sad_next    = acc_sad  + tile_sad_scaled;
     wire [COST_W-1:0] acc_cost_next   = acc_cost + tile_sad_scaled;
     wire              sad_fire        = sad_valid_out && sad_pipe_v[3];
@@ -385,14 +391,14 @@ module tz_search #(
     // Next-tile ref request coordinates
     wire [1:0] req_rect_gx = rect_tidx_gx(grid_w_r, tile_req_idx[3:0]);
     wire [1:0] req_rect_gy = rect_tidx_gy(grid_w_r, tile_req_idx[3:0]);
-    wire [4:0] req_tile_off_x = rect_en_r ? (stride_8_r ? {req_rect_gx, 3'b000} : {1'b0, req_rect_gx, 2'b00})
+    wire [5:0] req_tile_off_x = rect_en_r ? (stride_8_r ? {1'b0, req_rect_gx, 3'b000} : {2'b00, req_rect_gx, 2'b00})
                                           : get_tile_off_x(size_mode_r, tile_req_idx[3:0]);
-    wire [4:0] req_tile_off_y = rect_en_r ? (stride_8_r ? {req_rect_gy, 3'b000} : {1'b0, req_rect_gy, 2'b00})
+    wire [5:0] req_tile_off_y = rect_en_r ? (stride_8_r ? {1'b0, req_rect_gy, 3'b000} : {2'b00, req_rect_gy, 2'b00})
                                           : get_tile_off_y(size_mode_r, tile_req_idx[3:0]);
     wire signed [12:0] cand_base_x_13 = $signed({1'b0, cu_x_r}) + $signed({{(13-MV_W){cand_mv_x[MV_W-1]}}, cand_mv_x});
     wire signed [12:0] cand_base_y_13 = $signed({1'b0, cu_y_r}) + $signed({{(13-MV_W){cand_mv_y[MV_W-1]}}, cand_mv_y});
-    wire signed [12:0] next_req_x_13  = cand_base_x_13 + $signed({8'd0, req_tile_off_x});
-    wire signed [12:0] next_req_y_13  = cand_base_y_13 + $signed({8'd0, req_tile_off_y});
+    wire signed [12:0] next_req_x_13  = cand_base_x_13 + $signed({7'd0, req_tile_off_x});
+    wire signed [12:0] next_req_y_13  = cand_base_y_13 + $signed({7'd0, req_tile_off_y});
 
     // =========================================================================
     // Main FSM
@@ -414,7 +420,7 @@ module tz_search #(
             mvp_y_r         <= {MV_W{1'b0}};
             mvp_x_qp_r      <= {(MV_W+2){1'b0}};
             mvp_y_qp_r      <= {(MV_W+2){1'b0}};
-            size_mode_r     <= 2'd0;
+            size_mode_r     <= 3'd0;
             lambda_motion_r  <= 18'd0;
             rt_fast_mode_r   <= 1'b0;
             fast_prepass_r   <= 1'b0;
@@ -485,13 +491,15 @@ module tz_search #(
                     grid_h_r         <= in_grid_h;
                     rect_num_tiles_r <= calc_grid_tiles(in_grid_w, in_grid_h);
                     if ((^cu_size_log2 === 1'bx) || (cu_size_log2 < 3'd3)) begin
-                        size_mode_r <= 2'd0;
+                        size_mode_r <= 3'd0;
                     end else if (cu_size_log2 == 3'd3) begin
-                        size_mode_r <= 2'd1;
+                        size_mode_r <= 3'd1;
                     end else if (cu_size_log2 == 3'd4) begin
-                        size_mode_r <= 2'd2;
+                        size_mode_r <= 3'd2;
+                    end else if (cu_size_log2 == 3'd5) begin
+                        size_mode_r <= 3'd3;
                     end else begin
-                        size_mode_r <= 2'd3;
+                        size_mode_r <= 3'd4;
                     end
                     state <= S_INIT;
                 end
@@ -553,7 +561,7 @@ module tz_search #(
                     q_rd_ptr <= q_rd_ptr + 2'd1;
                     if (!cand_abort && !abort_now && !cand_done_ok) begin
                         sad_ref_flat  <= ref_resp_data;
-                        sad_orig_flat <= ((size_mode_r == 2'd0) && !rect_en_r) ? orig_r : orig_tile_safe;
+                        sad_orig_flat <= ((size_mode_r == 3'd0) && !rect_en_r) ? orig_r : orig_tile_safe;
                         sad_valid_in  <= 1'b1;
                         sad_pipe_v[0] <= 1'b1;
                     end

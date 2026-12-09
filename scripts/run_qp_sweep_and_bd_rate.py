@@ -18,15 +18,19 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import plot_rd_curves
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-def _resolve_hm_path(rel_path):
-    for root in (WORKSPACE, r"D:\UIT_Doc\hevc_hw_encoder"):
-        cand = os.path.join(root, rel_path)
-        if os.path.exists(cand):
-            return cand
+def _resolve_hm_path(rel_path, fallbacks=()):
+    for rel in (rel_path,) + tuple(fallbacks):
+        for root in (WORKSPACE, r"D:\UIT_Doc\hevc_hw_encoder"):
+            cand = os.path.join(root, rel)
+            if os.path.exists(cand):
+                return cand
     return os.path.join(WORKSPACE, rel_path)
 
 HM_ENC = _resolve_hm_path(r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppEncoder.exe")
-HM_DEC = _resolve_hm_path(r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe")
+HM_DEC = _resolve_hm_path(
+    r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe",
+    fallbacks=(r"demo\TAppDecoder.exe",),
+)
 HM_CFG = _resolve_hm_path(r"HM\cfg\encoder_lowdelay_main10.cfg")
 ORIG_YUV = os.path.join(WORKSPACE, "orig_foreman_128x128_10b.yuv")
 TB_PATH = "tb/tb_full_encoder/tb_b_frame_encoder.v"
@@ -322,7 +326,19 @@ def run_hw_encoder(qp, force=False, sim="modelsim", threads=None, build_jobs=Non
         "max_diff": max_diff
     }
 
-def run_hm_encoder(qp, force=False):
+def _load_cached_hm_results():
+    json_out = os.path.join(WORKSPACE, "qp_sweep_results.json")
+    if not os.path.isfile(json_out):
+        return {}
+    try:
+        with open(json_out, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return {int(r["qp"]): r for r in data.get("hm_results", []) if "qp" in r}
+    except Exception as exc:
+        print(f"  [WARNING] Could not load cached HM anchors from {json_out}: {exc}")
+        return {}
+
+def run_hm_encoder(qp, force=False, cached_hm=None):
     bin_file = os.path.join(WORKSPACE, f"hm_foreman_qp{qp}.bin")
     rec_file = os.path.join(WORKSPACE, f"hm_rec_foreman_qp{qp}.yuv")
 
@@ -344,6 +360,17 @@ def run_hm_encoder(qp, force=False):
             "psnr_y": psnr_y,
             "psnr_yuv": psnr_yuv
         }
+
+    if not os.path.isfile(HM_ENC):
+        if cached_hm and qp in cached_hm:
+            entry = dict(cached_hm[qp])
+            print(f"\n=======================================================")
+            print(f" [HM] TAppEncoder.exe missing — reusing cached HM 18.0 anchor from qp_sweep_results.json: QP = {qp}")
+            print(f"=======================================================")
+            print(f"  [HM] Size: {entry['bytes']} bytes ({entry['bitrate_kbps']:.2f} kbps), PSNR-Y = {entry['psnr_y']:.2f} dB")
+            return entry
+        print(f"  [ERROR] HM Encoder not found at {HM_ENC} and no cached anchor for QP={qp}")
+        return None
 
     print(f"\n=======================================================")
     print(f" [HM] Running HM 18.0 Reference Encoder: QP = {qp}")
@@ -452,6 +479,7 @@ def main():
 
     hw_results = []
     hm_results = []
+    cached_hm_by_qp = _load_cached_hm_results()
 
     try:
         # 1. Run HW sweeps (single worker when Verilator already fans across all CPU threads)
@@ -481,9 +509,9 @@ def main():
                     sys.exit(1)
             hw_results = [res_dict[qp] for qp in QP_LIST]
 
-        # 2. Run HM reference sweeps
+        # 2. Run HM reference sweeps (or reuse cached HM 18.0 anchors if TAppEncoder.exe is absent)
         for qp in QP_LIST:
-            res = run_hm_encoder(qp, force=args.force)
+            res = run_hm_encoder(qp, force=args.force, cached_hm=cached_hm_by_qp)
             if res:
                 hm_results.append(res)
             else:

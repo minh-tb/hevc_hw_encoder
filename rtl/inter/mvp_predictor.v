@@ -67,6 +67,8 @@ module mvp_predictor #(
     // Phase 4B.2 optional PU1 redundant merge suppression (Clause 8.5.3.2.2, X/Z-safe)
     input  wire                    mask_a1,
     input  wire                    mask_b1,
+    // Phase 4D.1 optional 8x4/4x8 isBipredRestriction (Clause 8.5.3.2, X/Z-safe)
+    input  wire                    bipred_restricted,
 
     // Phase 2 dual-list AMVP L1 (Stage 1) and Combined Bi-Pred Merge (Stage 2)
     output reg  [MV_W*2-1:0]       amvp_mv_l1_x_flat,
@@ -95,6 +97,7 @@ module mvp_predictor #(
     wire [RIF_W*N_NBR-1:0] eff_ref_l1_flat  = (^nbr_ref_l1_flat  === 1'bx) ? {(RIF_W*N_NBR){1'b0}} : nbr_ref_l1_flat;
     wire                   eff_mask_a1      = (mask_a1 === 1'b1);
     wire                   eff_mask_b1      = (mask_b1 === 1'b1);
+    wire                   eff_bipred_res   = (bipred_restricted === 1'b1);
 
     wire signed [MV_W-1:0] mvx0 [0:N_NBR-1];
     wire signed [MV_W-1:0] mvy0 [0:N_NBR-1];
@@ -356,7 +359,7 @@ module mvp_predictor #(
     reg [RIF_W-1:0]        s1_ref1  [0:N_MERGE-1];
     reg [N_MERGE-1:0]      s1_v, s1_hl0, s1_hl1;
     reg [2:0]              s1_cnt;
-    reg                    s1_slice_b, s1_same_poc;
+    reg                    s1_slice_b, s1_same_poc, s1_bipred_res;
 
     always @(posedge clk or negedge rst_n) begin : stage1_reg
         integer i;
@@ -376,6 +379,7 @@ module mvp_predictor #(
             s1_cnt            <= 3'd0;
             s1_slice_b        <= 1'b0;
             s1_same_poc       <= 1'b0;
+            s1_bipred_res     <= 1'b0;
             for (i = 0; i < N_MERGE; i = i + 1) begin
                 s1_mv0_x[i] <= {MV_W{1'b0}}; s1_mv0_y[i] <= {MV_W{1'b0}}; s1_ref0[i] <= {RIF_W{1'b0}};
                 s1_mv1_x[i] <= {MV_W{1'b0}}; s1_mv1_y[i] <= {MV_W{1'b0}}; s1_ref1[i] <= {RIF_W{1'b0}};
@@ -407,8 +411,9 @@ module mvp_predictor #(
                 s1_hl0      <= mc_hl0;
                 s1_hl1      <= mc_hl1;
                 s1_cnt      <= mc_cnt;
-                s1_slice_b  <= eff_slice_b;
-                s1_same_poc <= eff_same_poc;
+                s1_slice_b    <= eff_slice_b;
+                s1_same_poc   <= eff_same_poc;
+                s1_bipred_res <= eff_bipred_res;
             end
         end
     end
@@ -539,6 +544,13 @@ module mvp_predictor #(
                 s2_mv1_x[i] = {MV_W{1'b0}}; s2_mv1_y[i] = {MV_W{1'b0}}; s2_ref1[i] = {RIF_W{1'b0}};
                 s2_dir[i]   = s1_slice_b ? 2'd2 : 2'd0;
                 if (i == final_cnt) s2_v[i] = 1'b1; // At least zero-pad candidate available
+            end
+            // Clause 8.5.3.2 isBipredRestriction: demote bi-pred candidates on 8x4/4x8 to Pred_L0
+            if (s1_bipred_res && (s2_dir[i] == 2'd2)) begin
+                s2_dir[i]   = 2'd0;
+                s2_mv1_x[i] = {MV_W{1'b0}};
+                s2_mv1_y[i] = {MV_W{1'b0}};
+                s2_ref1[i]  = {RIF_W{1'b0}};
             end
         end
     end

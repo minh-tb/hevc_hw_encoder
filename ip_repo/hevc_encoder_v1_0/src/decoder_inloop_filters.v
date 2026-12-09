@@ -481,12 +481,14 @@ module decoder_inloop_filters #(
                                     if (map_update_comp == 2'd0) begin
                                         cu_map_cbf_luma_0[(map_i*16)+map_j] <= map_update_cbf;
                                         if (map_j[3:0] == map_cx) begin
-                                            cu_map_edge_ver_0[(map_i*16)+map_j]    <= 1'b1;
-                                            cu_map_tu_edge_ver_0[(map_i*16)+map_j] <= 1'b1;
+                                            cu_map_edge_ver_0[(map_i*16)+map_j] <= 1'b1;
+                                            if (!eff_map_no_tu_ver)
+                                                cu_map_tu_edge_ver_0[(map_i*16)+map_j] <= 1'b1;
                                         end
                                         if (map_i[3:0] == map_cy) begin
-                                            cu_map_edge_hor_0[(map_i*16)+map_j]    <= 1'b1;
-                                            cu_map_tu_edge_hor_0[(map_i*16)+map_j] <= 1'b1;
+                                            cu_map_edge_hor_0[(map_i*16)+map_j] <= 1'b1;
+                                            if (!eff_map_no_tu_hor)
+                                                cu_map_tu_edge_hor_0[(map_i*16)+map_j] <= 1'b1;
                                         end
                                     end else if (map_update_comp == 2'd1) begin
                                         cu_map_cbf_chroma_0[(map_i*16)+map_j] <= cu_map_cbf_chroma_0[(map_i*16)+map_j] | map_update_cbf;
@@ -523,12 +525,14 @@ module decoder_inloop_filters #(
                                     if (map_update_comp == 2'd0) begin
                                         cu_map_cbf_luma_1[(map_i*16)+map_j] <= map_update_cbf;
                                         if (map_j[3:0] == map_cx) begin
-                                            cu_map_edge_ver_1[(map_i*16)+map_j]    <= 1'b1;
-                                            cu_map_tu_edge_ver_1[(map_i*16)+map_j] <= 1'b1;
+                                            cu_map_edge_ver_1[(map_i*16)+map_j] <= 1'b1;
+                                            if (!eff_map_no_tu_ver)
+                                                cu_map_tu_edge_ver_1[(map_i*16)+map_j] <= 1'b1;
                                         end
                                         if (map_i[3:0] == map_cy) begin
-                                            cu_map_edge_hor_1[(map_i*16)+map_j]    <= 1'b1;
-                                            cu_map_tu_edge_hor_1[(map_i*16)+map_j] <= 1'b1;
+                                            cu_map_edge_hor_1[(map_i*16)+map_j] <= 1'b1;
+                                            if (!eff_map_no_tu_hor)
+                                                cu_map_tu_edge_hor_1[(map_i*16)+map_j] <= 1'b1;
                                         end
                                     end else if (map_update_comp == 2'd1) begin
                                         cu_map_cbf_chroma_1[(map_i*16)+map_j] <= cu_map_cbf_chroma_1[(map_i*16)+map_j] | map_update_cbf;

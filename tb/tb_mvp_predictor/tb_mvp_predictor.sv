@@ -58,6 +58,53 @@ module tb_mvp_predictor;
         .merge_ref_flat  (merge_ref_flat)
     );
 
+    // Phase 4D.1: Dedicated B-slice mvp_predictor DUT verifying 8x4/4x8 isBipredRestriction
+    logic        bp_valid_in = 1'b0, bp_bipred_res = 1'b0, bp_mrg_valid_out;
+    logic [4:0]  bp_pred_l0 = 5'd0, bp_pred_l1 = 5'd0, bp_mrg_valid_s2;
+    logic [59:0] bp_mv0_x = 60'd0, bp_mv0_y = 60'd0, bp_mv1_x = 60'd0, bp_mv1_y = 60'd0;
+    logic [59:0] bp_s2_mv0_x, bp_s2_mv0_y, bp_s2_mv1_x, bp_s2_mv1_y;
+    logic [9:0]  bp_s2_dir;
+
+    mvp_predictor #(.MV_W(MV_W), .RIF_W(RIF_W), .N_MERGE(N_MERGE), .N_NBR(N_NBR)) u_mvp_bipred (
+        .clk                   (clk),
+        .rst_n                 (rst_n),
+        .valid_in              (bp_valid_in),
+        .target_ref_idx        (4'd0),
+        .nbr_inter             (bp_pred_l0 | bp_pred_l1),
+        .nbr_mv_x_flat         (bp_mv0_x),
+        .nbr_mv_y_flat         (bp_mv0_y),
+        .nbr_ref_flat          (20'd0),
+        .valid_out             (),
+        .amvp_mv_x_flat        (),
+        .amvp_mv_y_flat        (),
+        .merge_valid           (),
+        .merge_mv_x_flat       (),
+        .merge_mv_y_flat       (),
+        .merge_ref_flat        (),
+        .slice_is_b            (1'b1),
+        .target_ref_idx_l1     (4'd0),
+        .same_ref_poc_l0_l1    (1'b1),
+        .nbr_pred_l0           (bp_pred_l0),
+        .nbr_pred_l1           (bp_pred_l1),
+        .nbr_mv_l1_x_flat      (bp_mv1_x),
+        .nbr_mv_l1_y_flat      (bp_mv1_y),
+        .nbr_ref_l1_flat       (20'd0),
+        .mask_a1               (1'b0),
+        .mask_b1               (1'b0),
+        .bipred_restricted     (bp_bipred_res),
+        .amvp_mv_l1_x_flat     (),
+        .amvp_mv_l1_y_flat     (),
+        .merge_valid_out       (bp_mrg_valid_out),
+        .merge_valid_s2        (bp_mrg_valid_s2),
+        .merge_dir_s2_flat     (bp_s2_dir),
+        .merge_mv_l0_x_s2_flat (bp_s2_mv0_x),
+        .merge_mv_l0_y_s2_flat (bp_s2_mv0_y),
+        .merge_mv_l1_x_s2_flat (bp_s2_mv1_x),
+        .merge_mv_l1_y_s2_flat (bp_s2_mv1_y),
+        .merge_ref_l0_s2_flat  (),
+        .merge_ref_l1_s2_flat  ()
+    );
+
     // Clock Generation
     initial begin
         clk = 0;
@@ -145,6 +192,46 @@ module tb_mvp_predictor;
                 end
             end
         end
+        // Phase 4D.1 B-slice isBipredRestriction tests (8x4/4x8 demotion & combined BI suppression)
+        begin
+            int bi_k;
+            bp_pred_l0 = 5'b00001; // A1 = BI
+            bp_pred_l1 = 5'b00101; // A1 = BI, B1 = L1
+            bp_mv0_x[0*MV_W +: MV_W] = 12'sd20;  bp_mv0_y[0*MV_W +: MV_W] = -12'sd8;
+            bp_mv1_x[0*MV_W +: MV_W] = -12'sd16; bp_mv1_y[0*MV_W +: MV_W] = 12'sd12;
+            bp_mv1_x[2*MV_W +: MV_W] = 12'sd4;   bp_mv1_y[2*MV_W +: MV_W] = 12'sd4;
+
+            // Unrestricted: BI kept + combined pair formed
+            bp_bipred_res = 1'b0;
+            @(negedge clk); bp_valid_in = 1'b1;
+            @(negedge clk); bp_valid_in = 1'b0;
+            wait(bp_mrg_valid_out);
+            @(negedge clk);
+            total_tested++;
+            if (bp_s2_dir[1:0] !== 2'd2 || !bp_mrg_valid_s2[2] || bp_s2_dir[5:4] !== 2'd2) begin
+                $display("ERROR Phase 4D ctrl bipred_res=0: v=%b d0=%0d d2=%0d", bp_mrg_valid_s2, bp_s2_dir[1:0], bp_s2_dir[5:4]);
+                total_errors++;
+            end
+
+            // Restricted (8x4/4x8): BI demoted to L0, combined BI pairs suppressed
+            bp_bipred_res = 1'b1;
+            @(negedge clk); bp_valid_in = 1'b1;
+            @(negedge clk); bp_valid_in = 1'b0;
+            wait(bp_mrg_valid_out);
+            @(negedge clk);
+            total_tested++;
+            if (bp_s2_dir[1:0] !== 2'd0 || bp_s2_dir[3:2] !== 2'd1) begin
+                $display("ERROR Phase 4D bipred_res=1 demotion: d0=%0d d1=%0d", bp_s2_dir[1:0], bp_s2_dir[3:2]);
+                total_errors++;
+            end
+            for (bi_k = 0; bi_k < 5; bi_k++) begin
+                if (bp_mrg_valid_s2[bi_k] && (bp_s2_dir[bi_k*2 +: 2] == 2'd2)) begin
+                    $display("ERROR Phase 4D bipred_res=1 emitted Pred_BI at slot %0d", bi_k);
+                    total_errors++;
+                end
+            end
+        end
+
         $display("=== TEST COMPLETED: %0d Tests Run, %0d Errors ===", total_tested, total_errors);
         $finish;
     end

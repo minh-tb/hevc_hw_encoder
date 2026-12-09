@@ -608,7 +608,7 @@ module mc_window_fetch #(
                                 issue_y    <= 6'd0;
                                 issue_step <= 5'd1;
                             end
-                            state <= S_ACTIVE;
+                            state <= comb_last ? S_WAIT_LAST : S_ACTIVE;
                         end
                     end
 

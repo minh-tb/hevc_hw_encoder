@@ -21,7 +21,8 @@ module fme_search #(
     parameter PIXEL_WIDTH  = `PIXEL_WIDTH,
     parameter CU_COORD_W   = 6,
     parameter MV_W         = `MV_TOTAL_BITS - `MV_FRAC_BITS, // 10
-    parameter BEST_SAD_W   = 12,                             // Override 20 in inter_pred_top
+    parameter BEST_SAD_W   = 12,                             // Override in inter_pred_top
+    parameter COST_W       = 20,                             // 20 default; override 22 for 64x64
     parameter MV_TOTAL_BITS= `MV_TOTAL_BITS                  // 12
 )(
     input  wire                         clk,
@@ -74,7 +75,7 @@ module fme_search #(
     input  wire                            pu_stride_8
 );
 
-    localparam integer COST_W = 20;
+    // COST_W parameterized above (20 default; 22 for 64x64 Inter)
 
     // =========================================================================
     // FSM States
@@ -102,7 +103,7 @@ module fme_search #(
     reg [COST_W-1:0]               tz_best_sad_r;
     reg signed [MV_TOTAL_BITS-1:0] mvp_x_qp_r, mvp_y_qp_r;
     reg [17:0]                     lambda_motion_r;
-    reg [1:0]                      size_mode_r;
+    reg [2:0]                      size_mode_r;
     reg [1:0]                      mode_r;
     reg                            bi_ref_r;
     reg                            single_pass_r;
@@ -131,6 +132,7 @@ module fme_search #(
                 {3'd4, 3'd3}, {3'd3, 3'd4}: calc_grid_tiles = 5'd12;
                 {3'd4, 3'd4}:               calc_grid_tiles = 5'd16;
                 {3'd2, 3'd2}:               calc_grid_tiles = 5'd4;
+                {3'd2, 3'd1}, {3'd1, 3'd2}: calc_grid_tiles = 5'd2;
                 default:                    calc_grid_tiles = 5'd16;
             endcase
         end
@@ -157,7 +159,7 @@ module fme_search #(
         begin
             case (gh)
                 3'd1:    fme_rect_gy = 2'd0;
-                3'd2:    fme_rect_gy = {1'b0, tidx[1]};
+                3'd2:    fme_rect_gy = (gw == 3'd1) ? {1'b0, tidx[0]} : {1'b0, tidx[1]};
                 3'd3:    fme_rect_gy = tidx[1] ? 2'd2 : 2'd0;
                 default: fme_rect_gy = (gw == 3'd1) ? tidx[1:0] :
                                        (gw == 3'd4) ? (tidx[1] ? 2'd2 : 2'd0) :
@@ -215,27 +217,31 @@ module fme_search #(
     reg [COST_W-1:0]               p2_sad_scaled;
     reg [COST_W-1:0]               p2_rate_cost;
 
-    wire [1:0] num_tiles_m1   = ((size_mode_r == 2'd0) && !rect_en_r) ? 2'd0 : 2'd3;
+    wire [1:0] num_tiles_m1   = ((size_mode_r == 3'd0) && !rect_en_r) ? 2'd0 :
+                                (rect_en_r && (rect_tiles_r == 5'd2)) ? 2'd1 : 2'd3;
     wire [3:0] max_pt_idx     = (mode_r != 2'd0) ? 4'd8 :
-                                (!is_qpel && ((size_mode_r != 2'd0) || rect_en_r)) ? 4'd8 : 4'd7;
-    wire [2:0] fme_area_shift = (size_mode_r == 2'd2) ? 3'd2 :
-                                (size_mode_r == 2'd3) ? 3'd4 : 3'd0;
+                                (!is_qpel && ((size_mode_r != 3'd0) || rect_en_r)) ? 4'd8 : 4'd7;
+    wire [2:0] fme_area_shift = (size_mode_r == 3'd2) ? 3'd2 :
+                                (size_mode_r == 3'd3) ? 3'd4 :
+                                (size_mode_r == 3'd4) ? 3'd6 : 3'd0;
 
     wire [1:0] cur_rect_gx = fme_rect_gx(grid_w_r, grid_h_r, tile_idx);
     wire [1:0] cur_rect_gy = fme_rect_gy(grid_w_r, grid_h_r, tile_idx);
-    wire [4:0] cur_tile_off_x = rect_en_r ? (stride_8_r ? {cur_rect_gx, 3'b000} : {1'b0, cur_rect_gx, 2'b00}) :
-        ((size_mode_r == 2'd1) ? {2'b00, tile_idx[0], 2'b00} :
-         (size_mode_r == 2'd2) ? {1'b0,  tile_idx[0], 3'b000} :
-         (size_mode_r == 2'd3) ? {       tile_idx[0], 4'b0000} : 5'd0);
+    wire [5:0] cur_tile_off_x = rect_en_r ? (stride_8_r ? {1'b0, cur_rect_gx, 3'b000} : {2'b00, cur_rect_gx, 2'b00}) :
+        ((size_mode_r == 3'd1) ? {3'b000, tile_idx[0], 2'b00} :
+         (size_mode_r == 3'd2) ? {2'b00,  tile_idx[0], 3'b000} :
+         (size_mode_r == 3'd3) ? {1'b0,   tile_idx[0], 4'b0000} :
+         (size_mode_r == 3'd4) ? {        tile_idx[0], 5'b00000} : 6'd0);
 
-    wire [4:0] cur_tile_off_y = rect_en_r ? (stride_8_r ? {cur_rect_gy, 3'b000} : {1'b0, cur_rect_gy, 2'b00}) :
-        ((size_mode_r == 2'd1) ? {2'b00, tile_idx[1], 2'b00} :
-         (size_mode_r == 2'd2) ? {1'b0,  tile_idx[1], 3'b000} :
-         (size_mode_r == 2'd3) ? {       tile_idx[1], 4'b0000} : 5'd0);
+    wire [5:0] cur_tile_off_y = rect_en_r ? (stride_8_r ? {1'b0, cur_rect_gy, 3'b000} : {2'b00, cur_rect_gy, 2'b00}) :
+        ((size_mode_r == 3'd1) ? {3'b000, tile_idx[1], 2'b00} :
+         (size_mode_r == 3'd2) ? {2'b00,  tile_idx[1], 3'b000} :
+         (size_mode_r == 3'd3) ? {1'b0,   tile_idx[1], 4'b0000} :
+         (size_mode_r == 3'd4) ? {        tile_idx[1], 5'b00000} : 6'd0);
 
     assign orig_tile_idx = rect_en_r ? fme_rect_orig_idx(grid_w_r, grid_h_r, tile_idx) :
-                           (size_mode_r == 2'd1) ? {2'b00, tile_idx} :
-                           (size_mode_r >= 2'd2) ? {tile_idx[1], 1'b0, tile_idx[0], 1'b0} :
+                           (size_mode_r == 3'd1) ? {2'b00, tile_idx} :
+                           (size_mode_r >= 3'd2) ? {tile_idx[1], 1'b0, tile_idx[0], 1'b0} :
                                                    4'd0;
 
     wire [PIXEL_WIDTH*16-1:0] orig_tile_safe = (^orig_tile_data === 1'bx) ? orig_r : orig_tile_data;
@@ -389,17 +395,21 @@ module fme_search #(
                                        $signed({mvp_y_qp_r[MV_TOTAL_BITS-1], mvp_y_qp_r});
     wire [6:0]  pick_mvd_bits_s0     = {1'b0, calc_mvd_bits_13(pick_mvd_x_13)} +
                                        {1'b0, calc_mvd_bits_13(pick_mvd_y_13)};
-    // Catch #2: normalize 4-tile SAD up to full-PU/CU area BEFORE adding MVD rate
-    wire [COST_W-1:0] pick_sad_stride_s0 = stride_8_r ? {4'd0, cand_sad[pick_idx], 2'b00} : {6'd0, cand_sad[pick_idx]};
-    wire [COST_W-1:0] pick_sad_rect_s0   = (rect_tiles_r == 5'd4)  ? pick_sad_stride_s0 :
-                                           (rect_tiles_r == 5'd8)  ? {pick_sad_stride_s0[COST_W-2:0], 1'b0} :
-                                           (rect_tiles_r == 5'd12) ? ({pick_sad_stride_s0[COST_W-2:0], 1'b0} + pick_sad_stride_s0) :
-                                                                     {pick_sad_stride_s0[COST_W-3:0], 2'b00};
-    wire [COST_W-1:0] pick_sad_scaled_s0 = rect_en_r ? pick_sad_rect_s0 : ({6'd0, cand_sad[pick_idx]} << fme_area_shift);
+    // Catch #2: normalize evaluated tile SAD up to full-PU/CU area BEFORE adding MVD rate
+    wire [23:0] pick_sad_stride_24 = stride_8_r ? {8'd0, cand_sad[pick_idx], 2'b00} : {10'd0, cand_sad[pick_idx]};
+    wire [23:0] pick_sad_rect_24   = ((rect_tiles_r == 5'd2) || (rect_tiles_r == 5'd4)) ? pick_sad_stride_24 :
+                                     (rect_tiles_r == 5'd8)  ? {pick_sad_stride_24[22:0], 1'b0} :
+                                     (rect_tiles_r == 5'd12) ? ({pick_sad_stride_24[22:0], 1'b0} + pick_sad_stride_24) :
+                                                               {pick_sad_stride_24[21:0], 2'b00};
+    wire [23:0] pick_sad_sq_24     = {10'd0, cand_sad[pick_idx]} << fme_area_shift;
+    wire [COST_W-1:0] pick_sad_scaled_s0 = rect_en_r ? pick_sad_rect_24[COST_W-1:0] : pick_sad_sq_24[COST_W-1:0];
 
-    wire [27:0]       p2_rate_prod_w = {10'd0, lambda_motion_r} * {21'd0, p1_mvd_bits};
-    wire [COST_W-1:0] p2_cost        = p2_sad_scaled + p2_rate_cost;
-    wire              p2_improves    = p2_is_pt8 ? (p2_cost <= best_cost) : (p2_cost < best_cost);
+    wire [27:0]       p2_rate_prod_w  = {10'd0, lambda_motion_r} * {21'd0, p1_mvd_bits};
+    wire [27:0]       p2_rate_cost_28 = {8'd0, p2_rate_prod_w[27:8]};
+    wire [27:0]       tz_rate_cost_28 = {8'd0, tz_rate_prod_r[27:8]};
+    wire [23:0]       tz_best_sad_24  = {{(24-BEST_SAD_W){1'b0}}, tz_best_sad};
+    wire [COST_W-1:0] p2_cost         = p2_sad_scaled + p2_rate_cost;
+    wire              p2_improves     = p2_is_pt8 ? (p2_cost <= best_cost) : (p2_cost < best_cost);
 
     // Initial base TZ rate cost bits (pipelined across S_REQ so S_IDLE->best_cost adds 0 extra latency cycles)
     wire signed [12:0] tz_mvd_x_13   = $signed({tz_best_mv_x[MV_W-1], tz_best_mv_x, 2'b00}) -
@@ -433,7 +443,7 @@ module fme_search #(
             mvp_x_qp_r        <= {MV_TOTAL_BITS{1'b0}};
             mvp_y_qp_r        <= {MV_TOTAL_BITS{1'b0}};
             lambda_motion_r   <= 18'd0;
-            size_mode_r       <= 2'd0;
+            size_mode_r       <= 3'd0;
             mode_r            <= 2'd0;
             bi_ref_r          <= 1'b0;
             single_pass_r     <= 1'b0;
@@ -485,7 +495,7 @@ module fme_search #(
                 tz_cost_stage1_r <= 1'b0;
                 tz_cost_stage2_r <= 1'b1;
             end else if (tz_cost_stage2_r) begin
-                best_cost        <= best_cost + tz_rate_prod_r[COST_W+7:8];
+                best_cost        <= best_cost + tz_rate_cost_28[COST_W-1:0];
                 tz_cost_stage2_r <= 1'b0;
             end
 
@@ -534,7 +544,7 @@ module fme_search #(
                             init_base_y = tz_best_mv_y;
                             base_mv_x         <= tz_best_mv_x;
                             base_mv_y         <= tz_best_mv_y;
-                            tz_best_sad_r     <= {{(COST_W-BEST_SAD_W){1'b0}}, tz_best_sad};
+                            tz_best_sad_r     <= tz_best_sad_24[COST_W-1:0];
                             cur_best_mv_x     <= {tz_best_mv_x, 2'b00};
                             cur_best_mv_y     <= {tz_best_mv_y, 2'b00};
                             win_mv_x          <= {tz_best_mv_x, 2'b00};
@@ -545,13 +555,15 @@ module fme_search #(
                         lambda_motion_r   <= (^lambda_motion_q8 === 1'bx) ? 18'd0 : lambda_motion_q8;
 
                         if ((^cu_size_log2 === 1'bx) || (cu_size_log2 < 3'd3)) begin
-                            size_mode_r <= 2'd0;
+                            size_mode_r <= 3'd0;
                         end else if (cu_size_log2 == 3'd3) begin
-                            size_mode_r <= 2'd1;
+                            size_mode_r <= 3'd1;
                         end else if (cu_size_log2 == 3'd4) begin
-                            size_mode_r <= 2'd2;
+                            size_mode_r <= 3'd2;
+                        end else if (cu_size_log2 == 3'd5) begin
+                            size_mode_r <= 3'd3;
                         end else begin
-                            size_mode_r <= 2'd3;
+                            size_mode_r <= 3'd4;
                         end
 
                         for (c = 0; c < 9; c = c + 1) cand_sad[c] <= 14'd0;
@@ -565,11 +577,11 @@ module fme_search #(
                             tz_cost_stage2_r <= 1'b0;
                             state            <= S_IDLE;
                         end else begin
-                            best_cost         <= (eff_mode != 2'd0) ? {COST_W{1'b1}} : {{(COST_W-BEST_SAD_W){1'b0}}, tz_best_sad};
+                            best_cost         <= (eff_mode != 2'd0) ? {COST_W{1'b1}} : tz_best_sad_24[COST_W-1:0];
                             tz_mvd_bits_r     <= tz_mvd_bits;
                             tz_cost_stage1_r  <= (eff_mode == 2'd0);
                             tz_cost_stage2_r  <= 1'b0;
-                            best_sad_scaled_r <= (eff_mode != 2'd0) ? {COST_W{1'b0}} : {{(COST_W-BEST_SAD_W){1'b0}}, tz_best_sad};
+                            best_sad_scaled_r <= (eff_mode != 2'd0) ? {COST_W{1'b0}} : tz_best_sad_24[COST_W-1:0];
                             is_qpel           <= (eff_mode == 2'd2) && eff_bi_ref;
                             tile_idx          <= 2'd0;
                             ref_req_x         <= $signed({1'b0, cu_x}) + $signed({{(12-MV_W){init_base_x[MV_W-1]}}, init_base_x}) - 12'sd4;
@@ -590,7 +602,7 @@ module fme_search #(
                 S_WAIT_REF: begin
                     if (ref_resp_valid) begin
                         ref_12x12   <= ref_resp_y_flat;
-                        orig_tile_r <= ((size_mode_r == 2'd0) && !rect_en_r) ? orig_r : orig_tile_safe;
+                        orig_tile_r <= ((size_mode_r == 3'd0) && !rect_en_r) ? orig_r : orig_tile_safe;
                         pt_cnt      <= single_pass_r ? 4'd8 : 4'd0;
                         state       <= S_FEED;
                     end
@@ -619,21 +631,23 @@ module fme_search #(
                             begin : next_tile_req
                                 reg [1:0] nxt;
                                 reg [1:0] nxt_gx, nxt_gy;
-                                reg [4:0] nx_off, ny_off;
+                                reg [5:0] nx_off, ny_off;
                                 nxt    = tile_idx + 2'd1;
                                 nxt_gx = fme_rect_gx(grid_w_r, grid_h_r, nxt);
                                 nxt_gy = fme_rect_gy(grid_w_r, grid_h_r, nxt);
-                                nx_off = rect_en_r ? (stride_8_r ? {nxt_gx, 3'b000} : {1'b0, nxt_gx, 2'b00}) :
-                                         ((size_mode_r == 2'd1) ? {2'b00, nxt[0], 2'b00} :
-                                          (size_mode_r == 2'd2) ? {1'b0,  nxt[0], 3'b000} :
-                                          (size_mode_r == 2'd3) ? {       nxt[0], 4'b0000} : 5'd0);
-                                ny_off = rect_en_r ? (stride_8_r ? {nxt_gy, 3'b000} : {1'b0, nxt_gy, 2'b00}) :
-                                         ((size_mode_r == 2'd1) ? {2'b00, nxt[1], 2'b00} :
-                                          (size_mode_r == 2'd2) ? {1'b0,  nxt[1], 3'b000} :
-                                          (size_mode_r == 2'd3) ? {       nxt[1], 4'b0000} : 5'd0);
-                                ref_req_x     <= $signed({1'b0, cu_x_r}) + $signed({7'd0, nx_off}) +
+                                nx_off = rect_en_r ? (stride_8_r ? {1'b0, nxt_gx, 3'b000} : {2'b00, nxt_gx, 2'b00}) :
+                                         ((size_mode_r == 3'd1) ? {3'b000, nxt[0], 2'b00} :
+                                          (size_mode_r == 3'd2) ? {2'b00,  nxt[0], 3'b000} :
+                                          (size_mode_r == 3'd3) ? {1'b0,   nxt[0], 4'b0000} :
+                                          (size_mode_r == 3'd4) ? {        nxt[0], 5'b00000} : 6'd0);
+                                ny_off = rect_en_r ? (stride_8_r ? {1'b0, nxt_gy, 3'b000} : {2'b00, nxt_gy, 2'b00}) :
+                                         ((size_mode_r == 3'd1) ? {3'b000, nxt[1], 2'b00} :
+                                          (size_mode_r == 3'd2) ? {2'b00,  nxt[1], 3'b000} :
+                                          (size_mode_r == 3'd3) ? {1'b0,   nxt[1], 4'b0000} :
+                                          (size_mode_r == 3'd4) ? {        nxt[1], 5'b00000} : 6'd0);
+                                ref_req_x     <= $signed({1'b0, cu_x_r}) + $signed({6'd0, nx_off}) +
                                                  $signed({{(12-MV_W){base_mv_x[MV_W-1]}}, base_mv_x}) - 12'sd4;
-                                ref_req_y     <= $signed({1'b0, cu_y_r}) + $signed({7'd0, ny_off}) +
+                                ref_req_y     <= $signed({1'b0, cu_y_r}) + $signed({6'd0, ny_off}) +
                                                  $signed({{(12-MV_W){base_mv_y[MV_W-1]}}, base_mv_y}) - 12'sd4;
                             end
                             ref_req_valid <= 1'b1;
@@ -643,7 +657,7 @@ module fme_search #(
                             pick_issue_en <= 1'b1;
                             p1_valid      <= 1'b0;
                             p2_valid      <= 1'b0;
-                            if ((!is_qpel && ((size_mode_r != 2'd0) || rect_en_r)) || (mode_r != 2'd0)) begin
+                            if ((!is_qpel && ((size_mode_r != 3'd0) || rect_en_r)) || (mode_r != 2'd0)) begin
                                 best_cost <= {COST_W{1'b1}}; // Exact 4-tile apples-to-apples comparison
                             end
                             state <= S_PICK_BEST;
@@ -678,7 +692,7 @@ module fme_search #(
                         p2_mv_x       <= p1_mv_x;
                         p2_mv_y       <= p1_mv_y;
                         p2_sad_scaled <= p1_sad_scaled;
-                        p2_rate_cost  <= p2_rate_prod_w[COST_W+7:8];
+                        p2_rate_cost  <= p2_rate_cost_28[COST_W-1:0];
                     end
 
                     // Stage 2 -> Stage 3 (Compare against running best & transition on last)
@@ -709,7 +723,7 @@ module fme_search #(
                     end else begin
                         fme_mv_x <= win_mv_x;
                         fme_mv_y <= win_mv_y;
-                        if ((mode_r == 2'd0) && (win_mv_x == {base_mv_x, 2'b00}) && (win_mv_y == {base_mv_y, 2'b00}) && ((size_mode_r != 2'd0) || rect_en_r)) begin
+                        if ((mode_r == 2'd0) && (win_mv_x == {base_mv_x, 2'b00}) && (win_mv_y == {base_mv_y, 2'b00}) && ((size_mode_r != 3'd0) || rect_en_r)) begin
                             fme_sad <= tz_best_sad_r[BEST_SAD_W-1:0];
                         end else begin
                             fme_sad <= best_sad_scaled_r[BEST_SAD_W-1:0];
