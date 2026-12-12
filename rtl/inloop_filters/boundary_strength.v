@@ -72,8 +72,9 @@ module boundary_strength (
     input  wire [5:0]   p_qp,
     input  wire         p_cbf_luma,      // coded block flag (luma)
     input  wire         p_cbf_chroma,
-    input  wire [2:0]   p_ref_idx_l0,   // reference index list 0
-    input  wire [2:0]   p_ref_idx_l1,
+    // Each reference is {inactive, physical_slot}. Slot 7 is legal.
+    input  wire [3:0]   p_ref_idx_l0,   // reference index list 0
+    input  wire [3:0]   p_ref_idx_l1,
     input  wire         p_bi_pred,       // 1=bi-prediction (both L0+L1 active)
     input  wire signed [15:0] p_mvx_l0, // MV in quarter-pel units (16-bit = TComMv)
     input  wire signed [15:0] p_mvy_l0,
@@ -85,8 +86,8 @@ module boundary_strength (
     input  wire [5:0]   q_qp,
     input  wire         q_cbf_luma,
     input  wire         q_cbf_chroma,
-    input  wire [2:0]   q_ref_idx_l0,
-    input  wire [2:0]   q_ref_idx_l1,
+    input  wire [3:0]   q_ref_idx_l0,
+    input  wire [3:0]   q_ref_idx_l1,
     input  wire         q_bi_pred,
     input  wire signed [15:0] q_mvx_l0,
     input  wire signed [15:0] q_mvy_l0,
@@ -152,10 +153,10 @@ module boundary_strength (
     // Step 3: Reference picture difference → BS=1
     // Supports sentinel 3'd7 on unused list for uni-L0 vs uni-L1 edges
     // -----------------------------------------------------------------------
-    wire p_has_l1 = p_bi_pred || ((p_ref_idx_l0 == 3'd7) && (p_ref_idx_l1 != 3'd7));
-    wire q_has_l1 = q_bi_pred || ((q_ref_idx_l0 == 3'd7) && (q_ref_idx_l1 != 3'd7));
-    wire [2:0]         p_uni_ref = p_has_l1 ? p_ref_idx_l1 : p_ref_idx_l0;
-    wire [2:0]         q_uni_ref = q_has_l1 ? q_ref_idx_l1 : q_ref_idx_l0;
+    wire p_has_l1 = p_bi_pred || ((p_ref_idx_l0[3]) && (!p_ref_idx_l1[3]));
+    wire q_has_l1 = q_bi_pred || ((q_ref_idx_l0[3]) && (!q_ref_idx_l1[3]));
+    wire [3:0]         p_uni_ref = p_has_l1 ? p_ref_idx_l1 : p_ref_idx_l0;
+    wire [3:0]         q_uni_ref = q_has_l1 ? q_ref_idx_l1 : q_ref_idx_l0;
     wire signed [15:0] p_uni_mvx = p_has_l1 ? p_mvx_l1     : p_mvx_l0;
     wire signed [15:0] p_uni_mvy = p_has_l1 ? p_mvy_l1     : p_mvy_l0;
     wire signed [15:0] q_uni_mvx = q_has_l1 ? q_mvx_l1     : q_mvx_l0;

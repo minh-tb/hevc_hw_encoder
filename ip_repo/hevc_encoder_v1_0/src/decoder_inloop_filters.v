@@ -53,8 +53,8 @@ module decoder_inloop_filters #(
     input  wire [15:0]  map_update_mvy,
     input  wire [15:0]  map_update_mvx_l1,
     input  wire [15:0]  map_update_mvy_l1,
-    input  wire [2:0]   map_update_ref_l0,
-    input  wire [2:0]   map_update_ref_l1,
+    input  wire [3:0]   map_update_ref_l0,
+    input  wire [3:0]   map_update_ref_l1,
     input  wire         map_update_bi_pred,
     input  wire signed [3:0] beta_offset_div2,
     input  wire signed [3:0] tc_offset_div2,
@@ -164,8 +164,8 @@ module decoder_inloop_filters #(
     reg [15:0]   left_map_pred_mode;
     reg [15:0]   left_map_cbf_luma;
     reg [15:0]   left_map_cbf_chroma;
-    reg [47:0]   left_map_ref_l0;
-    reg [47:0]   left_map_ref_l1;
+    reg [63:0]   left_map_ref_l0;
+    reg [63:0]   left_map_ref_l1;
     reg [15:0]   left_map_bi_pred;
     reg [255:0]  left_map_mvx_l0;
     reg [255:0]  left_map_mvy_l0;
@@ -179,8 +179,8 @@ module decoder_inloop_filters #(
     reg [15:0]   top_map_pred_mode  [0:CTU_COLS-1];
     reg [15:0]   top_map_cbf_luma   [0:CTU_COLS-1];
     reg [15:0]   top_map_cbf_chroma [0:CTU_COLS-1];
-    reg [47:0]   top_map_ref_l0     [0:CTU_COLS-1];
-    reg [47:0]   top_map_ref_l1     [0:CTU_COLS-1];
+    reg [63:0]   top_map_ref_l0     [0:CTU_COLS-1];
+    reg [63:0]   top_map_ref_l1     [0:CTU_COLS-1];
     reg [15:0]   top_map_bi_pred    [0:CTU_COLS-1];
     reg [255:0]  top_map_mvx_l0     [0:CTU_COLS-1];
     reg [255:0]  top_map_mvy_l0     [0:CTU_COLS-1];
@@ -196,8 +196,8 @@ module decoder_inloop_filters #(
     reg [5:0]  corner_qp;
     reg        corner_cbf_luma;
     reg        corner_cbf_chroma;
-    reg [2:0]  corner_ref_l0;
-    reg [2:0]  corner_ref_l1;
+    reg [3:0]  corner_ref_l0;
+    reg [3:0]  corner_ref_l1;
     reg        corner_bi_pred;
     reg signed [15:0] corner_mvx_l0;
     reg signed [15:0] corner_mvy_l0;
@@ -295,8 +295,8 @@ module decoder_inloop_filters #(
     reg [255:0]  cu_map_pred_mode_0,  cu_map_pred_mode_1;
     reg [255:0]  cu_map_cbf_luma_0,   cu_map_cbf_luma_1;
     reg [255:0]  cu_map_cbf_chroma_0, cu_map_cbf_chroma_1;
-    reg [767:0]  cu_map_ref_l0_0,     cu_map_ref_l0_1;
-    reg [767:0]  cu_map_ref_l1_0,     cu_map_ref_l1_1;
+    reg [1023:0]  cu_map_ref_l0_0,     cu_map_ref_l0_1;
+    reg [1023:0]  cu_map_ref_l1_0,     cu_map_ref_l1_1;
     reg [255:0]  cu_map_bi_pred_0,    cu_map_bi_pred_1;
     reg [4095:0] cu_map_mvx_l0_0,     cu_map_mvx_l0_1;
     reg [4095:0] cu_map_mvy_l0_0,     cu_map_mvy_l0_1;
@@ -311,8 +311,8 @@ module decoder_inloop_filters #(
     wire [255:0]  proc_cu_map_pred_mode  = proc_bank ? cu_map_pred_mode_1  : cu_map_pred_mode_0;
     wire [255:0]  proc_cu_map_cbf_luma   = proc_bank ? cu_map_cbf_luma_1   : cu_map_cbf_luma_0;
     wire [255:0]  proc_cu_map_cbf_chroma = proc_bank ? cu_map_cbf_chroma_1 : cu_map_cbf_chroma_0;
-    wire [767:0]  proc_cu_map_ref_l0     = proc_bank ? cu_map_ref_l0_1     : cu_map_ref_l0_0;
-    wire [767:0]  proc_cu_map_ref_l1     = proc_bank ? cu_map_ref_l1_1     : cu_map_ref_l1_0;
+    wire [1023:0]  proc_cu_map_ref_l0     = proc_bank ? cu_map_ref_l0_1     : cu_map_ref_l0_0;
+    wire [1023:0]  proc_cu_map_ref_l1     = proc_bank ? cu_map_ref_l1_1     : cu_map_ref_l1_0;
     wire [255:0]  proc_cu_map_bi_pred    = proc_bank ? cu_map_bi_pred_1    : cu_map_bi_pred_0;
     wire [4095:0] proc_cu_map_mvx_l0     = proc_bank ? cu_map_mvx_l0_1     : cu_map_mvx_l0_0;
     wire [4095:0] proc_cu_map_mvy_l0     = proc_bank ? cu_map_mvy_l0_1     : cu_map_mvy_l0_0;
@@ -354,8 +354,8 @@ module decoder_inloop_filters #(
             cu_map_pred_mode_0  <= 256'd0;  cu_map_pred_mode_1  <= 256'd0;
             cu_map_cbf_luma_0   <= 256'd0;  cu_map_cbf_luma_1   <= 256'd0;
             cu_map_cbf_chroma_0 <= 256'd0;  cu_map_cbf_chroma_1 <= 256'd0;
-            cu_map_ref_l0_0     <= 768'd0;  cu_map_ref_l0_1     <= 768'd0;
-            cu_map_ref_l1_0     <= 768'd0;  cu_map_ref_l1_1     <= 768'd0;
+            cu_map_ref_l0_0     <= 1024'd0;  cu_map_ref_l0_1     <= 1024'd0;
+            cu_map_ref_l1_0     <= 1024'd0;  cu_map_ref_l1_1     <= 1024'd0;
             cu_map_bi_pred_0    <= 256'd0;  cu_map_bi_pred_1    <= 256'd0;
             cu_map_mvx_l0_0     <= 4096'd0; cu_map_mvx_l0_1     <= 4096'd0;
             cu_map_mvy_l0_0     <= 4096'd0; cu_map_mvy_l0_1     <= 4096'd0;
@@ -370,8 +370,8 @@ module decoder_inloop_filters #(
             left_map_pred_mode  <= 16'd0;
             left_map_cbf_luma   <= 16'd0;
             left_map_cbf_chroma <= 16'd0;
-            left_map_ref_l0     <= 48'd0;
-            left_map_ref_l1     <= 48'd0;
+            left_map_ref_l0     <= 64'd0;
+            left_map_ref_l1     <= 64'd0;
             left_map_bi_pred    <= 16'd0;
             left_map_mvx_l0     <= 256'd0;
             left_map_mvy_l0     <= 256'd0;
@@ -385,8 +385,8 @@ module decoder_inloop_filters #(
                 top_map_pred_mode[c_k]   <= 16'd0;
                 top_map_cbf_luma[c_k]    <= 16'd0;
                 top_map_cbf_chroma[c_k]  <= 16'd0;
-                top_map_ref_l0[c_k]      <= 48'd0;
-                top_map_ref_l1[c_k]      <= 48'd0;
+                top_map_ref_l0[c_k]      <= 64'd0;
+                top_map_ref_l1[c_k]      <= 64'd0;
                 top_map_bi_pred[c_k]     <= 16'd0;
                 top_map_mvx_l0[c_k]      <= 256'd0;
                 top_map_mvy_l0[c_k]      <= 256'd0;
@@ -430,8 +430,8 @@ module decoder_inloop_filters #(
                 corner_qp          <= top_map_qp[cur_ctu_x][15*6 +: 6];
                 corner_cbf_luma    <= top_map_cbf_luma[cur_ctu_x][15];
                 corner_cbf_chroma  <= top_map_cbf_chroma[cur_ctu_x][15];
-                corner_ref_l0      <= top_map_ref_l0[cur_ctu_x][15*3 +: 3];
-                corner_ref_l1      <= top_map_ref_l1[cur_ctu_x][15*3 +: 3];
+                corner_ref_l0      <= top_map_ref_l0[cur_ctu_x][15*4 +: 4];
+                corner_ref_l1      <= top_map_ref_l1[cur_ctu_x][15*4 +: 4];
                 corner_bi_pred     <= top_map_bi_pred[cur_ctu_x][15];
                 corner_mvx_l0      <= top_map_mvx_l0[cur_ctu_x][15*16 +: 16];
                 corner_mvy_l0      <= top_map_mvy_l0[cur_ctu_x][15*16 +: 16];
@@ -443,8 +443,8 @@ module decoder_inloop_filters #(
                     left_map_pred_mode[c_k]              <= proc_cu_map_pred_mode[(c_k*16) + 15];
                     left_map_cbf_luma[c_k]               <= proc_cu_map_cbf_luma[(c_k*16) + 15];
                     left_map_cbf_chroma[c_k]             <= proc_cu_map_cbf_chroma[(c_k*16) + 15];
-                    left_map_ref_l0[c_k*3 +: 3]          <= proc_cu_map_ref_l0[((c_k*16) + 15)*3 +: 3];
-                    left_map_ref_l1[c_k*3 +: 3]          <= proc_cu_map_ref_l1[((c_k*16) + 15)*3 +: 3];
+                    left_map_ref_l0[c_k*4 +: 4]          <= proc_cu_map_ref_l0[((c_k*16) + 15)*4 +: 4];
+                    left_map_ref_l1[c_k*4 +: 4]          <= proc_cu_map_ref_l1[((c_k*16) + 15)*4 +: 4];
                     left_map_bi_pred[c_k]                <= proc_cu_map_bi_pred[(c_k*16) + 15];
                     left_map_mvx_l0[c_k*16 +: 16]        <= proc_cu_map_mvx_l0[((c_k*16) + 15)*16 +: 16];
                     left_map_mvy_l0[c_k*16 +: 16]        <= proc_cu_map_mvy_l0[((c_k*16) + 15)*16 +: 16];
@@ -457,8 +457,8 @@ module decoder_inloop_filters #(
                     top_map_pred_mode[cur_ctu_x][c_k]          <= proc_cu_map_pred_mode[(15*16) + c_k];
                     top_map_cbf_luma[cur_ctu_x][c_k]           <= proc_cu_map_cbf_luma[(15*16) + c_k];
                     top_map_cbf_chroma[cur_ctu_x][c_k]         <= proc_cu_map_cbf_chroma[(15*16) + c_k];
-                    top_map_ref_l0[cur_ctu_x][c_k*3 +: 3]      <= proc_cu_map_ref_l0[((15*16) + c_k)*3 +: 3];
-                    top_map_ref_l1[cur_ctu_x][c_k*3 +: 3]      <= proc_cu_map_ref_l1[((15*16) + c_k)*3 +: 3];
+                    top_map_ref_l0[cur_ctu_x][c_k*4 +: 4]      <= proc_cu_map_ref_l0[((15*16) + c_k)*4 +: 4];
+                    top_map_ref_l1[cur_ctu_x][c_k*4 +: 4]      <= proc_cu_map_ref_l1[((15*16) + c_k)*4 +: 4];
                     top_map_bi_pred[cur_ctu_x][c_k]            <= proc_cu_map_bi_pred[(15*16) + c_k];
                     top_map_mvx_l0[cur_ctu_x][c_k*16 +: 16]    <= proc_cu_map_mvx_l0[((15*16) + c_k)*16 +: 16];
                     top_map_mvy_l0[cur_ctu_x][c_k*16 +: 16]    <= proc_cu_map_mvy_l0[((15*16) + c_k)*16 +: 16];
@@ -505,8 +505,8 @@ module decoder_inloop_filters #(
                                     cu_map_cbf_chroma_0[(map_i*16)+map_j] <= 1'b0;
                                     cu_map_mvx_l0_0[((map_i*16)+map_j)*16 +: 16] <= map_update_mvx;
                                     cu_map_mvy_l0_0[((map_i*16)+map_j)*16 +: 16] <= map_update_mvy;
-                                    cu_map_ref_l0_0[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l0;
-                                    cu_map_ref_l1_0[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l1;
+                                    cu_map_ref_l0_0[((map_i*16)+map_j)*4 +: 4] <= map_update_ref_l0;
+                                    cu_map_ref_l1_0[((map_i*16)+map_j)*4 +: 4] <= map_update_ref_l1;
                                     cu_map_bi_pred_0[(map_i*16)+map_j] <= map_update_bi_pred;
                                     cu_map_mvx_l1_0[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvx_l1 === 1'bx) ? 16'd0 : map_update_mvx_l1);
                                     cu_map_mvy_l1_0[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvy_l1 === 1'bx) ? 16'd0 : map_update_mvy_l1);
@@ -549,8 +549,8 @@ module decoder_inloop_filters #(
                                     cu_map_cbf_chroma_1[(map_i*16)+map_j] <= 1'b0;
                                     cu_map_mvx_l0_1[((map_i*16)+map_j)*16 +: 16] <= map_update_mvx;
                                     cu_map_mvy_l0_1[((map_i*16)+map_j)*16 +: 16] <= map_update_mvy;
-                                    cu_map_ref_l0_1[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l0;
-                                    cu_map_ref_l1_1[((map_i*16)+map_j)*3 +: 3] <= map_update_ref_l1;
+                                    cu_map_ref_l0_1[((map_i*16)+map_j)*4 +: 4] <= map_update_ref_l0;
+                                    cu_map_ref_l1_1[((map_i*16)+map_j)*4 +: 4] <= map_update_ref_l1;
                                     cu_map_bi_pred_1[(map_i*16)+map_j] <= map_update_bi_pred;
                                     cu_map_mvx_l1_1[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvx_l1 === 1'bx) ? 16'd0 : map_update_mvx_l1);
                                     cu_map_mvy_l1_1[((map_i*16)+map_j)*16 +: 16] <= ((^map_update_mvy_l1 === 1'bx) ? 16'd0 : map_update_mvy_l1);
@@ -695,8 +695,8 @@ module decoder_inloop_filters #(
         .nbr_row_pred_mode  (db_pix_rd_corner ? {corner_pred_mode, 15'd0}  : top_map_pred_mode[cur_ctu_x]),
         .nbr_row_cbf_luma   (db_pix_rd_corner ? {corner_cbf_luma, 15'd0}   : top_map_cbf_luma[cur_ctu_x]),
         .nbr_row_cbf_chroma (db_pix_rd_corner ? {corner_cbf_chroma, 15'd0} : top_map_cbf_chroma[cur_ctu_x]),
-        .nbr_row_ref_l0     (db_pix_rd_corner ? {corner_ref_l0, 45'd0}     : top_map_ref_l0[cur_ctu_x]),
-        .nbr_row_ref_l1     (db_pix_rd_corner ? {corner_ref_l1, 45'd0}     : top_map_ref_l1[cur_ctu_x]),
+        .nbr_row_ref_l0     (db_pix_rd_corner ? {corner_ref_l0, 60'd0}     : top_map_ref_l0[cur_ctu_x]),
+        .nbr_row_ref_l1     (db_pix_rd_corner ? {corner_ref_l1, 60'd0}     : top_map_ref_l1[cur_ctu_x]),
         .nbr_row_bi_pred    (db_pix_rd_corner ? {corner_bi_pred, 15'd0}    : top_map_bi_pred[cur_ctu_x]),
         .nbr_row_mvx_l0     (db_pix_rd_corner ? {corner_mvx_l0, 240'd0}    : top_map_mvx_l0[cur_ctu_x]),
         .nbr_row_mvy_l0     (db_pix_rd_corner ? {corner_mvy_l0, 240'd0}    : top_map_mvy_l0[cur_ctu_x]),

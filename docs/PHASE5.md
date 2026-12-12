@@ -13,3 +13,9 @@ Run `python scripts/phase5_gate.py --baseline --ablation` with the original Fore
 | dd8e488 excluding both changes | 4320 / 2281 / 1320 / 738 | +54.3251% |
 
 Both exclusions together restore the earlier results. The same pixels and HM anchors reproduce the full 6.7444 percentage point regression. The dominant contributor is the newly eligible 64×64 non-skip branch at the root CU comparison. Its sampled motion cost competes with the sum of child costs before residual coding. The 64×64 integer search multiplies the SAD of 16 tiles by 16 and fractional search multiplies four tiles by 64. Both convert back to 10-bit units like the children. These tests isolate the candidate decision but do not establish a wrong arithmetic shift. Keep the 4D configuration intact as the comparison baseline.
+
+## 5A
+
+Eight DDR slots use 16-bit sample lanes and planar Y, Cb, Cr. Write responses gate reference publication. The read arbiter locks a stalled address and alternates grants at burst boundaries. AW, W and B are independent of the read grant. Cache invalidation occurs on allocation and frame start. Each deblocking reference carries an inactive flag and a 3-bit physical ID.
+
+The QP22 gate reproduced the baseline SHA-256 digests. With +HASH +STALL_DPB, all three DDR checksums passed HM and max_diff was zero (4,492 bytes). The bidirectional deblocking unit bench passed.

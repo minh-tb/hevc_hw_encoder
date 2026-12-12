@@ -30,7 +30,7 @@ module gop_controller #(
     // Interface to CTU Raster Scan (Frame Start Trigger)
     output reg                      frame_start,
     input  wire                     frame_done,
-    output reg  [9:0]               frame_poc,
+    output reg  [15:0]               frame_poc,
     output reg  [1:0]               frame_slice_type,
     
     // NAL Writer Info
@@ -40,7 +40,7 @@ module gop_controller #(
     // Interface to frame_store (DPB Slot Management)
     output reg                      alloc_valid,
     input  wire                     alloc_ready,
-    output reg  [9:0]               alloc_poc,
+    output reg  [15:0]               alloc_poc,
     input  wire [2:0]               alloc_slot,
 
     output reg                      free_valid,
@@ -75,13 +75,14 @@ module gop_controller #(
     reg [2:0] state, next_state;
 
     // GOP Tracking
-    reg [9:0] base_poc;         // POC of the last I-frame (0, 32, 64...)
+    reg [15:0] base_poc;         // POC of the last I-frame (0, 32, 64...)
     reg [4:0] gop_idx;          // 0 to 15 (Index into the 16-frame ROM)
     reg [15:0] frames_encoded;
     
     // Internal POC to Slot Mapping (DPB Cache)
-    reg [9:0] slot_map_poc [0:7];
+    reg [15:0] slot_map_poc [0:7];
     reg       slot_map_valid [0:7];
+    integer clear_idx;
 
     // Active reference slot 0 registers (upper unused slots tied to 0)
     reg [2:0] int_ref_l0_0;
@@ -98,7 +99,7 @@ module gop_controller #(
     // Maps the calculated target reference POC to the slot index (0-7)
     //-------------------------------------------------------------------------
     function [2:0] find_slot;
-        input [9:0] target_poc;
+        input [15:0] target_poc;
         integer i;
         begin
             find_slot = 3'd0; // Default
@@ -161,28 +162,28 @@ module gop_controller #(
             free_valid       <= 1'b0;
             is_intra         <= 1'b0;
             frame_slice_type <= SLICE_I;
-            frame_poc        <= 10'd0;
+            frame_poc        <= 16'd0;
             temporal_id      <= 3'd0;
             nal_type         <= NAL_IDR_W_RADL;
-            alloc_poc        <= 10'd0;
+            alloc_poc        <= 16'd0;
             free_slot        <= 3'd0;
             ref_l0_count     <= 3'd0;
             ref_l1_count     <= 3'd0;
             int_ref_l0_0     <= 3'd0;
             int_ref_l1_0     <= 3'd0;
             
-            base_poc         <= 10'd0;
+            base_poc         <= 16'd0;
             gop_idx          <= 5'd0;
             frames_encoded   <= 16'd0;
             
-            slot_map_valid[0] <= 1'b0; slot_map_poc[0] <= 10'd0;
-            slot_map_valid[1] <= 1'b0; slot_map_poc[1] <= 10'd0;
-            slot_map_valid[2] <= 1'b0; slot_map_poc[2] <= 10'd0;
-            slot_map_valid[3] <= 1'b0; slot_map_poc[3] <= 10'd0;
-            slot_map_valid[4] <= 1'b0; slot_map_poc[4] <= 10'd0;
-            slot_map_valid[5] <= 1'b0; slot_map_poc[5] <= 10'd0;
-            slot_map_valid[6] <= 1'b0; slot_map_poc[6] <= 10'd0;
-            slot_map_valid[7] <= 1'b0; slot_map_poc[7] <= 10'd0;
+            slot_map_valid[0] <= 1'b0; slot_map_poc[0] <= 16'd0;
+            slot_map_valid[1] <= 1'b0; slot_map_poc[1] <= 16'd0;
+            slot_map_valid[2] <= 1'b0; slot_map_poc[2] <= 16'd0;
+            slot_map_valid[3] <= 1'b0; slot_map_poc[3] <= 16'd0;
+            slot_map_valid[4] <= 1'b0; slot_map_poc[4] <= 16'd0;
+            slot_map_valid[5] <= 1'b0; slot_map_poc[5] <= 16'd0;
+            slot_map_valid[6] <= 1'b0; slot_map_poc[6] <= 16'd0;
+            slot_map_valid[7] <= 1'b0; slot_map_poc[7] <= 16'd0;
         end else begin
             // Default pulse clears
             frame_start <= 1'b0;
@@ -193,8 +194,10 @@ module gop_controller #(
             case (state)
                 S_IDLE: begin
                     if (encode_start) begin
-                        base_poc       <= 10'd0;
+                        base_poc       <= 16'd0;
                         gop_idx        <= 5'd0;
+                        for (clear_idx=0;clear_idx<8;clear_idx=clear_idx+1)
+                            slot_map_valid[clear_idx] <= 0;
                         frames_encoded <= 16'd0;
                         is_intra       <= 1'b1;
                     end
@@ -227,8 +230,8 @@ module gop_controller #(
                             
                             ref_l0_count     <= 3'd1;
                             ref_l1_count     <= 3'd1;
-                            int_ref_l0_0     <= find_slot(base_poc - 10'd1);
-                            int_ref_l1_0     <= find_slot(base_poc - 10'd1); // Aligned with HM RefPicList1 (RPS delta=-1)
+                            int_ref_l0_0     <= find_slot(base_poc - 16'd1);
+                            int_ref_l1_0     <= find_slot(base_poc - 16'd1); // Aligned with HM RefPicList1 (RPS delta=-1)
                         end else begin
                             // P-Frame for IP pattern
                             frame_slice_type <= SLICE_P;
@@ -239,7 +242,7 @@ module gop_controller #(
                             
                             ref_l0_count     <= 3'd1;
                             ref_l1_count     <= 3'd0;
-                            int_ref_l0_0     <= find_slot(base_poc - 10'd1);
+                            int_ref_l0_0     <= find_slot(base_poc - 16'd1);
                             int_ref_l1_0     <= 3'd0;
                         end
                     end
@@ -251,7 +254,7 @@ module gop_controller #(
                         slot_map_valid[alloc_slot] <= 1'b1;
                         slot_map_poc[alloc_slot]   <= base_poc;
                         $display("Time=%0t: [GOP] ALLOC slot=%0d poc=%0d is_intra=%0b ref_l0[0]=%0d find_slot(%0d)=%0d", 
-                                 $time, alloc_slot, base_poc, is_intra, find_slot(base_poc - 10'd1), base_poc - 10'd1, find_slot(base_poc - 10'd1));
+                                 $time, alloc_slot, base_poc, is_intra, find_slot(base_poc - 16'd1), base_poc - 16'd1, find_slot(base_poc - 16'd1));
                         $display("Time=%0t: [GOP] slot_map: v[0]=%b p[0]=%0d, v[1]=%b p[1]=%0d, v[2]=%b p[2]=%0d, v[3]=%b p[3]=%0d",
                                  $time, slot_map_valid[0], slot_map_poc[0], slot_map_valid[1], slot_map_poc[1],
                                  slot_map_valid[2], slot_map_poc[2], slot_map_valid[3], slot_map_poc[3]);
@@ -259,18 +262,14 @@ module gop_controller #(
                 end
 
                 S_WAIT_FRAME: begin
-                    // Free the obsolete reference frame (POC - 1) as soon as the current
-                    // frame completes, 2 cycles before S_ALLOC for the next frame.
-                    // Ensures frame_store clears slot_valid[free_slot] before alloc_slot
-                    // is evaluated, enforcing strict 2-slot ping-pong (0 <-> 1) so
-                    // latched_wr_slot[0] never aliases ref_slot_0[0] in the 2-slot DPB BRAMs.
+                    // Release after the final read and DDR write response.
                     if (frame_done && frames_encoded >= 16'd1) begin
                         free_valid <= 1'b1;
-                        free_slot  <= find_slot(base_poc - 10'd1);
-                        slot_map_valid[find_slot(base_poc - 10'd1)] <= 1'b0;
+                        free_slot  <= find_slot(base_poc - 16'd1);
+                        slot_map_valid[find_slot(base_poc - 16'd1)] <= 1'b0;
                         // synthesis translate_off
                         $display("Time=%0t: [GOP] FREE slot=%0d poc=%0d",
-                                 $time, find_slot(base_poc - 10'd1), base_poc - 10'd1);
+                                 $time, find_slot(base_poc - 16'd1), base_poc - 16'd1);
                         // synthesis translate_on
                     end
                 end
@@ -284,9 +283,9 @@ module gop_controller #(
                     frames_encoded <= frames_encoded + 16'd1;
                     
                     // Advance POC
-                    base_poc  <= base_poc + 10'd1;
-                    alloc_poc <= base_poc + 10'd1;
-                    frame_poc <= base_poc + 10'd1;
+                    base_poc  <= base_poc + 16'd1;
+                    alloc_poc <= base_poc + 16'd1;
+                    frame_poc <= base_poc + 16'd1;
                     is_intra  <= 1'b0;
                     if (gop_idx == (`GOP_SIZE - 1)) begin
                         gop_idx <= 5'd0;

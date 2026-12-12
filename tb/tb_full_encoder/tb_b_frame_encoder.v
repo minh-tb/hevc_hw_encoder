@@ -57,6 +57,9 @@ module tb_b_frame_encoder;
     wire [31:0] axi_wstrb;
     wire        axi_wlast;
     reg         axi_bvalid;
+    reg [4:0]   b_delay;
+    reg         delay_writes;
+    initial delay_writes = $test$plusargs("STALL_DPB");
     wire        axi_bready;
 
     wire        axi_arvalid;
@@ -437,6 +440,7 @@ module tb_b_frame_encoder;
             axi_awready <= 1'b1;
             axi_wready  <= 1'b0;
             axi_bvalid  <= 1'b0;
+            b_delay <= 0;
             w_active    <= 1'b0;
         end else begin
             if (axi_awvalid && axi_awready) begin
@@ -463,8 +467,13 @@ module tb_b_frame_encoder;
                     w_active    <= 1'b0;
                     axi_wready  <= 1'b0;
                     axi_awready <= 1'b1;
-                    axi_bvalid  <= 1'b1;
+                    if (delay_writes) b_delay <= 5'd11;
+                    else axi_bvalid <= 1'b1;
                 end
+            end
+            if (b_delay!=0) begin
+                b_delay <= b_delay-1'b1;
+                if (b_delay==1) axi_bvalid<=1;
             end
             if (axi_bvalid && axi_bready) axi_bvalid <= 1'b0;
         end

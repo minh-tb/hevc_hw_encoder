@@ -70,7 +70,9 @@ module frame_store #(
     input  wire [11:0]  wr_y,           // pixel y in frame (0..2159)
     input  wire [1:0]   wr_comp,        // 0=Y, 1=Cb, 2=Cr
     input  wire [2:0]   wr_slot,        // DPB slot 0..7
-    input  wire         wr_last,        // last pixel of frame
+    input  wire         wr_last,        // final sample or explicit end-of-frame drain
+    output wire         frame_committed,
+    input  wire         sequence_clear,
 
     //=========================================================================
     // READ PORT — reference samples for motion compensation
@@ -97,7 +99,7 @@ module frame_store #(
     // Allocate a slot for new frame (called at start of frame encoding)
     input  wire         alloc_valid,
     output wire         alloc_ready,
-    input  wire [9:0]   alloc_poc,      // POC of frame being allocated
+    input  wire [15:0]  alloc_poc,      // POC of frame being allocated
     output wire [2:0]   alloc_slot,     // slot assigned
 
     // Release a slot (called when frame no longer needed as reference)
@@ -184,8 +186,10 @@ module frame_store #(
     //-------------------------------------------------------------------------
     // DPB slot management
     //-------------------------------------------------------------------------
+    reg end_pending;
+    wire write_idle;
     reg [7:0]  slot_valid;          // which slots are allocated
-    reg [9:0]  slot_poc  [0:7];     // POC stored in each slot
+    reg [15:0] slot_poc  [0:7];     // POC stored in each slot
     reg [7:0]  slot_ready;          // slot write complete (frame fully written)
 
     // Find a free slot for allocation
@@ -205,7 +209,7 @@ module frame_store #(
 
     integer si;
     always @(posedge clk) begin
-        if (!rst_n) begin
+        if (!rst_n || sequence_clear) begin
             slot_valid <= 8'b0;
             slot_ready <= 8'b0;
             for (si = 0; si < 8; si = si + 1)
@@ -223,7 +227,7 @@ module frame_store #(
                 slot_ready[free_slot] <= 1'b0;
             end
             // Mark ready when write completes
-            if (wr_valid && wr_ready && wr_last)
+            if (end_pending && write_idle)
                 slot_ready[wr_slot] <= 1'b1;
         end
     end
@@ -282,7 +286,15 @@ module frame_store #(
     wire beat_addr_mismatch = beat_dirty && (beat_addr != cur_beat_addr);
     wire beat_completes_now = (pixel_idx == 4'd15) || wr_last;
     assign wr_ready = !beat_addr_mismatch && (!beat_completes_now || (wr_state == WR_IDLE));
-    assign axi_bready = 1'b1;
+    assign axi_bready = (wr_state==WR_B);
+    assign write_idle = wr_state==WR_IDLE && !beat_dirty && !wr_valid;
+    assign frame_committed = slot_ready[wr_slot];
+    always @(posedge clk) begin
+        if (!rst_n || sequence_clear || (alloc_valid && alloc_ready))
+            end_pending <= 1'b0;
+        else if (wr_last && (!wr_valid || wr_ready)) end_pending <= 1'b1;
+        else if (write_idle) end_pending <= 1'b0;
+    end
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -337,7 +349,7 @@ module frame_store #(
             // 2. AXI4 Write Channel FSM
             case (wr_state)
                 WR_IDLE: begin
-                    if (wr_valid && beat_addr_mismatch) begin
+                    if ((wr_valid && beat_addr_mismatch) || (!wr_valid && beat_dirty && (wr_last || end_pending))) begin
                         // Flush old beat before accepting pixel for next beat
                         wr_state   <= WR_AW;
                         flush_addr <= cur_beat_addr;
@@ -347,29 +359,25 @@ module frame_store #(
                     end
                 end
 
+                // Publish address and data independently. Neither VALID waits on READY.
                 WR_AW: begin
                     axi_awvalid <= 1'b1;
                     axi_awaddr  <= flush_addr;
-                    axi_awlen   <= 8'd0; // 1 beat
-                    axi_awsize  <= 3'b101; // 32 bytes
+                    axi_awlen   <= 0;
+                    axi_awsize  <= 3'b101;
                     axi_awburst <= 2'b01;
-                    if (axi_awready && axi_awvalid) begin
-                        axi_awvalid <= 1'b0;
-                        wr_state    <= WR_W;
-                    end
+                    axi_wvalid  <= 1'b1;
+                    axi_wdata   <= flush_data;
+                    axi_wstrb   <= flush_strb;
+                    axi_wlast   <= 1'b1;
+                    wr_state    <= WR_W;
                 end
-
                 WR_W: begin
-                    axi_wvalid <= 1'b1;
-                    axi_wdata  <= flush_data;
-                    axi_wstrb  <= flush_strb;
-                    axi_wlast  <= 1'b1;
-                    if (axi_wready && axi_wvalid) begin
-                        axi_wvalid <= 1'b0;
-                        wr_state   <= WR_B;
-                    end
+                    if (axi_awready) axi_awvalid <= 1'b0;
+                    if (axi_wready) begin axi_wvalid <= 1'b0; axi_wlast <= 1'b0; end
+                    if ((!axi_awvalid || axi_awready) && (!axi_wvalid || axi_wready))
+                        wr_state <= WR_B;
                 end
-
                 WR_B: begin
                     if (axi_bvalid) begin
                         wr_state <= WR_IDLE;

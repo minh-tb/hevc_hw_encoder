@@ -17,10 +17,10 @@ module tb_bs_bipred_offsets;
     logic [5:0]  p_qp = 6'd26, q_qp = 6'd26;
     logic        p_cbf_luma = 1'b0, p_cbf_chroma = 1'b0;
     logic        q_cbf_luma = 1'b0, q_cbf_chroma = 1'b0;
-    logic [2:0]  p_ref_idx_l0 = 3'd0, p_ref_idx_l1 = 3'd7;
+    logic [3:0]  p_ref_idx_l0 = 3'd0, p_ref_idx_l1 = 4'b1000;
     logic        p_bi_pred = 1'b0;
     logic signed [15:0] p_mvx_l0 = 16'sd0, p_mvy_l0 = 16'sd0, p_mvx_l1 = 16'sd0, p_mvy_l1 = 16'sd0;
-    logic [2:0]  q_ref_idx_l0 = 3'd0, q_ref_idx_l1 = 3'd7;
+    logic [3:0]  q_ref_idx_l0 = 3'd0, q_ref_idx_l1 = 4'b1000;
     logic        q_bi_pred = 1'b0;
     logic signed [15:0] q_mvx_l0 = 16'sd0, q_mvy_l0 = 16'sd0, q_mvx_l1 = 16'sd0, q_mvy_l1 = 16'sd0;
     logic [5:0]  bs_edge_qp;
@@ -219,14 +219,14 @@ module tb_bs_bipred_offsets;
         // 1. Uni-L0 vs Uni-L0 (sentinel L1=7)
         p_is_intra = 0; q_is_intra = 0; p_cbf_luma = 0; q_cbf_luma = 0;
         p_bi_pred = 0; q_bi_pred = 0;
-        p_ref_idx_l0 = 3'd0; p_ref_idx_l1 = 3'd7; q_ref_idx_l0 = 3'd0; q_ref_idx_l1 = 3'd7;
+        p_ref_idx_l0 = 3'd0; p_ref_idx_l1 = 4'b1000; q_ref_idx_l0 = 3'd0; q_ref_idx_l1 = 4'b1000;
         p_mvx_l0 = 16'sd8; p_mvy_l0 = 16'sd0; q_mvx_l0 = 16'sd10; q_mvy_l0 = 16'sd0;
         check_bs("uni_l0_same_mv_lt4", 2'd0);
         q_mvx_l0 = 16'sd12;
         check_bs("uni_l0_mv_ge4", 2'd1);
 
         // 2. Uni-L1 vs Uni-L1 (sentinel L0=7)
-        p_ref_idx_l0 = 3'd7; p_ref_idx_l1 = 3'd1; q_ref_idx_l0 = 3'd7; q_ref_idx_l1 = 3'd1;
+        p_ref_idx_l0 = 4'b1000; p_ref_idx_l1 = 3'd1; q_ref_idx_l0 = 4'b1000; q_ref_idx_l1 = 3'd1;
         p_mvx_l0 = 16'sd0; q_mvx_l0 = 16'sd0;
         p_mvx_l1 = 16'sd4; p_mvy_l1 = 16'sd0; q_mvx_l1 = 16'sd6; q_mvy_l1 = 16'sd0;
         check_bs("uni_l1_same_mv_lt4", 2'd0);
@@ -234,14 +234,14 @@ module tb_bs_bipred_offsets;
         check_bs("uni_l1_mv_ge4", 2'd1);
 
         // 3. Uni-L0 vs Uni-L1 same POC (slot 0 == slot 0)
-        p_ref_idx_l0 = 3'd0; p_ref_idx_l1 = 3'd7; p_mvx_l0 = 16'sd20; p_mvy_l0 = 16'sd0; p_mvx_l1 = 16'sd0; p_mvy_l1 = 16'sd0;
-        q_ref_idx_l0 = 3'd7; q_ref_idx_l1 = 3'd0; q_mvx_l0 = 16'sd0;  q_mvy_l0 = 16'sd0; q_mvx_l1 = 16'sd22; q_mvy_l1 = 16'sd0;
+        p_ref_idx_l0 = 3'd0; p_ref_idx_l1 = 4'b1000; p_mvx_l0 = 16'sd20; p_mvy_l0 = 16'sd0; p_mvx_l1 = 16'sd0; p_mvy_l1 = 16'sd0;
+        q_ref_idx_l0 = 4'b1000; q_ref_idx_l1 = 3'd0; q_mvx_l0 = 16'sd0;  q_mvy_l0 = 16'sd0; q_mvx_l1 = 16'sd22; q_mvy_l1 = 16'sd0;
         check_bs("uni_l0_l1_same_poc_lt4", 2'd0);
         q_mvx_l1 = 16'sd25;
         check_bs("uni_l0_l1_same_poc_ge4", 2'd1);
 
         // 4. Uni-L0 vs Uni-L1 different POC (slot 0 vs slot 1)
-        q_ref_idx_l0 = 3'd7; q_ref_idx_l1 = 3'd1; q_mvx_l1 = 16'sd20;
+        q_ref_idx_l0 = 4'b1000; q_ref_idx_l1 = 3'd1; q_mvx_l1 = 16'sd20;
         check_bs("uni_l0_l1_diff_poc", 2'd1);
 
         // 5. Uni vs Bi -> bS=1

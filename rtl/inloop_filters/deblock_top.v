@@ -37,8 +37,8 @@ module deblock_top (
     input  wire [255:0]  cu_map_pred_mode,  // 0=inter, 1=intra
     input  wire [255:0]  cu_map_cbf_luma,
     input  wire [255:0]  cu_map_cbf_chroma,
-    input  wire [767:0]  cu_map_ref_l0,
-    input  wire [767:0]  cu_map_ref_l1,
+    input  wire [1023:0]  cu_map_ref_l0,
+    input  wire [1023:0]  cu_map_ref_l1,
     input  wire [255:0]  cu_map_bi_pred,
     input  wire [4095:0] cu_map_mvx_l0,
     input  wire [4095:0] cu_map_mvy_l0,
@@ -84,8 +84,8 @@ module deblock_top (
     input  wire [15:0]    nbr_col_pred_mode,
     input  wire [15:0]    nbr_col_cbf_luma,
     input  wire [15:0]    nbr_col_cbf_chroma,
-    input  wire [47:0]    nbr_col_ref_l0,
-    input  wire [47:0]    nbr_col_ref_l1,
+    input  wire [63:0]    nbr_col_ref_l0,
+    input  wire [63:0]    nbr_col_ref_l1,
     input  wire [15:0]    nbr_col_bi_pred,
     input  wire [255:0]   nbr_col_mvx_l0,
     input  wire [255:0]   nbr_col_mvy_l0,
@@ -99,8 +99,8 @@ module deblock_top (
     input  wire [15:0]    nbr_row_pred_mode,
     input  wire [15:0]    nbr_row_cbf_luma,
     input  wire [15:0]    nbr_row_cbf_chroma,
-    input  wire [47:0]    nbr_row_ref_l0,
-    input  wire [47:0]    nbr_row_ref_l1,
+    input  wire [63:0]    nbr_row_ref_l0,
+    input  wire [63:0]    nbr_row_ref_l1,
     input  wire [15:0]    nbr_row_bi_pred,
     input  wire [255:0]   nbr_row_mvx_l0,
     input  wire [255:0]   nbr_row_mvy_l0,
@@ -294,17 +294,17 @@ module deblock_top (
                                   (is_vert ? nbr_col_cbf_chroma[p_row] : nbr_row_cbf_chroma[p_col]) :
                                   cu_map_cbf_chroma[(p_row*16)+p_col]);
 
-    wire [2:0]  p_ref_l0_sel   = is_corner_stage ?
-                                 ((edge_stage == 1'b0) ? nbr_row_ref_l0[15*3 +: 3] : nbr_col_ref_l0[p_row*3 +: 3]) :
+    wire [3:0]  p_ref_l0_sel   = is_corner_stage ?
+                                 ((edge_stage == 1'b0) ? nbr_row_ref_l0[15*4 +: 4] : nbr_col_ref_l0[p_row*4 +: 4]) :
                                  (is_ctu_boundary ?
-                                  (is_vert ? nbr_col_ref_l0[p_row*3 +: 3] : nbr_row_ref_l0[p_col*3 +: 3]) :
-                                  cu_map_ref_l0[((p_row*16)+p_col)*3 +: 3]);
+                                  (is_vert ? nbr_col_ref_l0[p_row*4 +: 4] : nbr_row_ref_l0[p_col*4 +: 4]) :
+                                  cu_map_ref_l0[((p_row*16)+p_col)*4 +: 4]);
 
-    wire [2:0]  p_ref_l1_sel   = is_corner_stage ?
-                                 ((edge_stage == 1'b0) ? nbr_row_ref_l1[15*3 +: 3] : nbr_col_ref_l1[p_row*3 +: 3]) :
+    wire [3:0]  p_ref_l1_sel   = is_corner_stage ?
+                                 ((edge_stage == 1'b0) ? nbr_row_ref_l1[15*4 +: 4] : nbr_col_ref_l1[p_row*4 +: 4]) :
                                  (is_ctu_boundary ?
-                                  (is_vert ? nbr_col_ref_l1[p_row*3 +: 3] : nbr_row_ref_l1[p_col*3 +: 3]) :
-                                  cu_map_ref_l1[((p_row*16)+p_col)*3 +: 3]);
+                                  (is_vert ? nbr_col_ref_l1[p_row*4 +: 4] : nbr_row_ref_l1[p_col*4 +: 4]) :
+                                  cu_map_ref_l1[((p_row*16)+p_col)*4 +: 4]);
 
     wire        p_bi_pred_sel  = is_corner_stage ?
                                  ((edge_stage == 1'b0) ? nbr_row_bi_pred[15] : nbr_col_bi_pred[p_row]) :
@@ -340,8 +340,8 @@ module deblock_top (
     wire [5:0]  q_qp_sel       = is_corner_stage ? nbr_col_qp[q_row*6 +: 6] : cu_map_qp[((q_row*16)+q_col)*6 +: 6];
     wire        q_cbf_l_sel    = is_corner_stage ? nbr_col_cbf_luma[q_row] : cu_map_cbf_luma[(q_row*16)+q_col];
     wire        q_cbf_c_sel    = is_corner_stage ? nbr_col_cbf_chroma[q_row] : cu_map_cbf_chroma[(q_row*16)+q_col];
-    wire [2:0]  q_ref_l0_sel   = is_corner_stage ? nbr_col_ref_l0[q_row*3 +: 3] : cu_map_ref_l0[((q_row*16)+q_col)*3 +: 3];
-    wire [2:0]  q_ref_l1_sel   = is_corner_stage ? nbr_col_ref_l1[q_row*3 +: 3] : cu_map_ref_l1[((q_row*16)+q_col)*3 +: 3];
+    wire [3:0]  q_ref_l0_sel   = is_corner_stage ? nbr_col_ref_l0[q_row*4 +: 4] : cu_map_ref_l0[((q_row*16)+q_col)*4 +: 4];
+    wire [3:0]  q_ref_l1_sel   = is_corner_stage ? nbr_col_ref_l1[q_row*4 +: 4] : cu_map_ref_l1[((q_row*16)+q_col)*4 +: 4];
     wire        q_bi_pred_sel  = is_corner_stage ? nbr_col_bi_pred[q_row] : cu_map_bi_pred[(q_row*16)+q_col];
     wire signed [15:0] q_mvx_l0_sel = is_corner_stage ? nbr_col_mvx_l0[q_row*16 +: 16] : cu_map_mvx_l0[((q_row*16)+q_col)*16 +: 16];
     wire signed [15:0] q_mvy_l0_sel = is_corner_stage ? nbr_col_mvy_l0[q_row*16 +: 16] : cu_map_mvy_l0[((q_row*16)+q_col)*16 +: 16];
@@ -358,12 +358,12 @@ module deblock_top (
 
     reg               p_is_intra_r, p_cbf_l_r, p_cbf_c_r, p_bi_pred_r;
     reg [5:0]         p_qp_r;
-    reg [2:0]         p_ref_l0_r, p_ref_l1_r;
+    reg [3:0]         p_ref_l0_r, p_ref_l1_r;
     reg signed [15:0] p_mvx_l0_r, p_mvy_l0_r, p_mvx_l1_r, p_mvy_l1_r;
 
     reg               q_is_intra_r, q_cbf_l_r, q_cbf_c_r, q_bi_pred_r;
     reg [5:0]         q_qp_r;
-    reg [2:0]         q_ref_l0_r, q_ref_l1_r;
+    reg [3:0]         q_ref_l0_r, q_ref_l1_r;
     reg signed [15:0] q_mvx_l0_r, q_mvy_l0_r, q_mvx_l1_r, q_mvy_l1_r;
 
     reg               is_boundary_edge_r, is_ctu_boundary_r, is_tu_boundary_edge_r;

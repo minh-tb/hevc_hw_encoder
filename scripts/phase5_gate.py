@@ -37,7 +37,7 @@ def compile_sim(src,b,frames=3,defines=()):
     rtl = v.parse_rtl_files_from_tcl(src/'synth/synth_vivado.tcl',src)
     tb = src/'tb/tb_full_encoder/tb_b_frame_encoder.v'
     # Old testbenches use compile-time QPs only. Drive the DUT's runtime CSR instead.
-    s=tb.read_text().replace('.cfg_base_qp(TB_BASE_QP)', '.cfg_base_qp(sim_qp)')
+    s=tb.read_text(encoding='utf8').replace('.cfg_sei_hash_enable(TB_SEI_HASH_EN)', '.cfg_sei_hash_enable(TB_SEI_HASH_EN || $test$plusargs("HASH"))').replace('.cfg_base_qp(TB_BASE_QP)', '.cfg_base_qp(sim_qp)')
     s=s.replace('    // Instantiate Top-Level', '''    reg [5:0] sim_qp;
     initial if (!$value$plusargs("QP=%d",sim_qp)) sim_qp=TB_BASE_QP;
     // Instantiate Top-Level''')
@@ -58,7 +58,7 @@ def compile_sim(src,b,frames=3,defines=()):
         end
     end
     // Instantiate Top-Level''')
-    (b/tb.name).write_text(s)
+    (b/tb.name).write_text(s,encoding='utf8')
     run(b,[perl,veri.as_posix(),'--binary','--timing','--sv','--timescale','1ns/1ps',
         '-O3','--x-assign','0','--x-initial','0','--threads','1','-j','10',
         '--output-split','20000','--output-split-cfuncs','2000','-CFLAGS','-O2',
@@ -98,6 +98,8 @@ def measure(b,qp,exe,env,extra=()):
                '-f','3','-fr','30','-q',str(qp),'--InternalBitDepth=10',
                '--OutputBitDepth=10','--InputBitDepth=10'],'encoder.log')
     run(b,[BIN/'TAppDecoder.exe','-b',bit.name,'-o','decoded.yuv','-d','10'],'decoder.log')
+    if '+HASH' in extra:
+        assert (b/'decoder.log').read_text(errors='replace').count('(OK)')==3
     a=array.array('H',rec.read_bytes())
     h=array.array('H',(b/'decoded.yuv').read_bytes())
     assert len(a)==len(h)==73728 and bit.stat().st_size
@@ -144,8 +146,12 @@ if __name__=='__main__':
     else:
         b=BUILD/ns.name
         exe,env=compile_sim(ROOT,b)
-        r=measure(b/'legacy',22,exe,env)
-        golden=json.loads((BUILD/'baseline.json').read_text())['dd8e488']['sweep'][0]
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            legacy=pool.submit(measure,b/'legacy',22,exe,env)
+            if ns.args:
+                feature=pool.submit(measure,b/'feature',22,exe,env,ns.args)
+                feature.result()
+            r=legacy.result()
+        golden=json.loads((ROOT/'docs/phase5_baseline.json').read_text())['dd8e488']['sweep'][0]
         assert r==golden,(r,golden)
-        if ns.args:
-            measure(b/'feature',22,exe,env,ns.args)
