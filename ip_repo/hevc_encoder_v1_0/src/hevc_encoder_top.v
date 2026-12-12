@@ -192,11 +192,13 @@ module hevc_encoder_top #(
         else if (encode_start) phase5 <= (^cfg_phase5 === 1'bx) ? 0 : cfg_phase5[15:0];
         if (alloc_valid && alloc_ready) pic_order[alloc_slot] <= alloc_poc;
     end
+    wire multi_ref=phase5[1];
     wire use_tmvp = phase5[0];
     wire [14:0] ref_l0;
     wire [14:0] ref_l1;
     wire [2:0]  ref_l0_count;
     wire [2:0]  ref_l1_count;
+    wire two_refs=ref_l0_count==2;
     wire [63:0] ref_pocs = {pic_order[ref_l1[5:3]], pic_order[ref_l1[2:0]],
                             pic_order[ref_l0[5:3]], pic_order[ref_l0[2:0]]};
     wire [3:0] ref_long = 4'b0000;
@@ -550,6 +552,7 @@ module hevc_encoder_top #(
     ) u_gop_controller (
         .clk              (clk),
         .rst_n            (rst_n),
+        .multi_ref(multi_ref),
         .cfg_gop_structure(cfg_gop_structure),
         .encode_start     (encode_start),
         .total_frames     (total_frames),
@@ -698,6 +701,7 @@ module hevc_encoder_top #(
         .cfg_max_th_inter       ({1'b0, eff_rqt_max_depth}),
         .cfg_max_th_intra       ({1'b0, eff_rqt_max_depth}),
         .cfg_amp_en             (eff_inter_amp_en),
+        .cfg_multi(multi_ref),.two_refs(two_refs),
         .cfg_tmvp_en            (use_tmvp),
         .col_from_l0            (col_from_l0),
         .pic_hash_valid     (pic_hash_valid),
@@ -916,9 +920,10 @@ module hevc_encoder_top #(
     reg                spu_done_pulse;
     // Logical per-list index bits {L1,L0}. These follow both PU paths and
     // both CABAC queues even when a slice has a single active reference.
-    wire [1:0] md_cu_eff_refs = 2'b00;
-    wire [1:0] spu_best_pu1_refs = 2'b00;
-    wire [1:0] spu_cand_pu0_refs = 2'b00;
+    reg [1:0] p2n_mrg_refs,p2n_amvp_refs,bup_cu64_refs;
+    reg [1:0] spu_cand_pu0_refs,spu_cand_pu1_refs,spu_best_pu0_refs,spu_best_pu1_refs;
+    wire [63:0] alt0,alt1;
+    wire [1:0] search_refs;
     reg [1:0] ctu_nbr_refs [0:15][0:15];
     reg [1:0] left_col_refs [0:15], cur_right_col_refs [0:15];
     reg [1:0] above_row_refs [0:CTU_COLS*16-1];
@@ -1023,6 +1028,8 @@ module hevc_encoder_top #(
                                            (md_mode_valid ? ((!md_best_skip_flag && !md_best_merge_flag) ? spu_best_part : 3'd0) : md_latched_part_mode);
     wire        md_is_subpu              = !md_eff_is_intra && (md_eff_part_mode != 3'd0);
 
+    wire [1:0] md_cu_eff_refs=md_eff_is_intra ? 0 : md_is_cu64_skip ? bup_cu64_refs :
+        md_is_subpu ? spu_best_pu0_refs : md_eff_merge_flag ? p2n_mrg_refs : p2n_amvp_refs;
     wire [1:0]  md_cu_eff_inter_dir = md_eff_is_intra   ? 2'd0 :
                                       md_is_cu64_skip   ? bup_cu64_dir :
                                       md_is_subpu       ? spu_best_pu0_dir :
@@ -1560,6 +1567,7 @@ module hevc_encoder_top #(
         .clk                   (clk),
         .rst_n                 (rst_n),
         .valid_in              (bup_active ? bup_mvp_valid_in : (spu_active ? spu_mvp_valid_in : cu_valid)),
+        .two_refs(two_refs),.alt0(alt0),.alt1(alt1),
         .temporal_enable(use_tmvp && ctu_slice_type!=SLICE_I),
         .cur_poc(gop_frame_poc),.col_poc(pic_order[col_slot]),
         .ref_pocs(ref_pocs),.ref_long(ref_long),
@@ -1610,14 +1618,20 @@ module hevc_encoder_top #(
     wire signed [11:0] spu_mrg_sel_mv1_x = merge_mv_l1_x_s2_flat[search_best_merge_idx*12 +: 12];
     wire signed [11:0] spu_mrg_sel_mv1_y = merge_mv_l1_y_s2_flat[search_best_merge_idx*12 +: 12];
 
+    wire [1:0] merge_refs={merge_ref_l1_s2_flat[4*search_best_merge_idx],merge_ref_l0_s2_flat[4*search_best_merge_idx]};
+    wire [1:0] spu_cur_refs=spu_cur_mrg_wins ? merge_refs : search_refs;
     wire signed [11:0] spu_amvp_mvd0_x_w = (search_best_inter_dir == 2'd1) ? 12'sd0 :
-        ($signed(search_best_mv_x) - (search_best_mvp_flag_l0 ? mvp_x_qp_c1 : mvp_x_qp));
+        ($signed(search_best_mv_x) - (search_refs[0] ? (search_best_mvp_flag_l0 ? alt0[59 -: 12] : alt0[27 -: 12]) :
+         (search_best_mvp_flag_l0 ? mvp_x_qp_c1 : mvp_x_qp)));
     wire signed [11:0] spu_amvp_mvd0_y_w = (search_best_inter_dir == 2'd1) ? 12'sd0 :
-        ($signed(search_best_mv_y) - (search_best_mvp_flag_l0 ? mvp_y_qp_c1 : mvp_y_qp));
+        ($signed(search_best_mv_y) - (search_refs[0] ? (search_best_mvp_flag_l0 ? alt0[43 -: 12] : alt0[11 -: 12]) :
+         (search_best_mvp_flag_l0 ? mvp_y_qp_c1 : mvp_y_qp)));
     wire signed [11:0] spu_amvp_mvd1_x_w = (eff_mvd_l1_zero && (search_best_inter_dir == 2'd2)) ? 12'sd0 :
-        ((search_best_inter_dir == 2'd0) ? 12'sd0 : ($signed(search_best_mv_l1_x) - (search_best_mvp_flag_l1 ? mvp_l1_x_qp_c1 : mvp_l1_x_qp_c0)));
+        ((search_best_inter_dir == 2'd0) ? 12'sd0 : ($signed(search_best_mv_l1_x) - (search_refs[1] ? (search_best_mvp_flag_l1 ? alt1[59 -: 12] : alt1[27 -: 12]) :
+         (search_best_mvp_flag_l1 ? mvp_l1_x_qp_c1 : mvp_l1_x_qp_c0))));
     wire signed [11:0] spu_amvp_mvd1_y_w = (eff_mvd_l1_zero && (search_best_inter_dir == 2'd2)) ? 12'sd0 :
-        ((search_best_inter_dir == 2'd0) ? 12'sd0 : ($signed(search_best_mv_l1_y) - (search_best_mvp_flag_l1 ? mvp_l1_y_qp_c1 : mvp_l1_y_qp_c0)));
+        ((search_best_inter_dir == 2'd0) ? 12'sd0 : ($signed(search_best_mv_l1_y) - (search_refs[1] ? (search_best_mvp_flag_l1 ? alt1[43 -: 12] : alt1[11 -: 12]) :
+         (search_best_mvp_flag_l1 ? mvp_l1_y_qp_c1 : mvp_l1_y_qp_c0))));
 
     wire [21:0] spu_p2n_best_cost_w = (search_best_merge_valid && (search_best_merge_cost <= search_best_amvp_cost))
                                     ? search_best_merge_cost : search_best_amvp_cost;
@@ -1728,6 +1742,7 @@ module hevc_encoder_top #(
 
                 SPU_2NX2N_WAIT: begin
                     if (search_done) begin
+                        p2n_amvp_refs <= search_refs;
                         p2n_amvp_dir    <= search_best_inter_dir;
                         p2n_amvp_mvp0   <= search_best_mvp_flag_l0;
                         p2n_amvp_mvp1   <= search_best_mvp_flag_l1;
@@ -1746,6 +1761,7 @@ module hevc_encoder_top #(
                         p2n_mrg_idx     <= search_best_merge_idx;
                         p2n_mrg_sad     <= search_best_merge_sad;
                         p2n_mrg_cost    <= search_best_merge_cost;
+                        p2n_mrg_refs <= merge_refs;
                         p2n_mrg_dir     <= spu_mrg_sel_dir;
                         p2n_mrg_mv0_x   <= spu_mrg_sel_mv0_x;
                         p2n_mrg_mv0_y   <= spu_mrg_sel_mv0_y;
@@ -1795,6 +1811,7 @@ module hevc_encoder_top #(
                         if (!spu_pu_idx) begin
                             spu_cand_pu0_merge     <= spu_cur_mrg_wins;
                             spu_cand_pu0_merge_idx <= spu_cur_mrg_wins ? search_best_merge_idx : 3'd0;
+                            spu_cand_pu0_refs <= spu_cur_refs;
                             spu_cand_pu0_dir       <= spu_cur_mrg_wins ? spu_mrg_sel_dir       : search_best_inter_dir;
                             spu_cand_pu0_mvp0      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd1)) ? search_best_mvp_flag_l0 : 1'b0;
                             spu_cand_pu0_mvp1      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd0)) ? search_best_mvp_flag_l1 : 1'b0;
@@ -1813,6 +1830,7 @@ module hevc_encoder_top #(
                         end else begin
                             spu_cand_pu1_merge     <= spu_cur_mrg_wins;
                             spu_cand_pu1_merge_idx <= spu_cur_mrg_wins ? search_best_merge_idx : 3'd0;
+                            spu_cand_pu1_refs <= spu_cur_refs;
                             spu_cand_pu1_dir       <= spu_cur_mrg_wins ? spu_mrg_sel_dir       : search_best_inter_dir;
                             spu_cand_pu1_mvp0      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd1)) ? search_best_mvp_flag_l0 : 1'b0;
                             spu_cand_pu1_mvp1      <= (!spu_cur_mrg_wins && (search_best_inter_dir != 2'd0)) ? search_best_mvp_flag_l1 : 1'b0;
@@ -1839,6 +1857,7 @@ module hevc_encoder_top #(
                         spu_best_part          <= spu_cand_part;
                         spu_best_pu0_merge     <= spu_cand_pu0_merge;
                         spu_best_pu0_merge_idx <= spu_cand_pu0_merge_idx;
+                        spu_best_pu0_refs <= spu_cand_pu0_refs;
                         spu_best_pu0_dir       <= spu_cand_pu0_dir;
                         spu_best_pu0_mvp0      <= spu_cand_pu0_mvp0;
                         spu_best_pu0_mvp1      <= spu_cand_pu0_mvp1;
@@ -1852,6 +1871,7 @@ module hevc_encoder_top #(
                         spu_best_pu0_mvd1_y    <= spu_cand_pu0_mvd1_y;
                         spu_best_pu1_merge     <= spu_cand_pu1_merge;
                         spu_best_pu1_merge_idx <= spu_cand_pu1_merge_idx;
+                        spu_best_pu1_refs <= spu_cand_pu1_refs;
                         spu_best_pu1_dir       <= spu_cand_pu1_dir;
                         spu_best_pu1_mvp0      <= spu_cand_pu1_mvp0;
                         spu_best_pu1_mvp1      <= spu_cand_pu1_mvp1;
@@ -2577,6 +2597,7 @@ module hevc_encoder_top #(
 
                 BUP_64_DECIDE: begin
                     bup_mvp_mode64 <= 1'b0;
+                    bup_cu64_refs <= {merge_ref_l1_s2_flat[4*bup_cu64_best_idx],merge_ref_l0_s2_flat[4*bup_cu64_best_idx]};
                     bup_cu64_dir   <= merge_dir_s2_flat     [bup_cu64_best_idx*2  +: 2];
                     bup_cu64_mv0_x <= merge_mv_l0_x_s2_flat [bup_cu64_best_idx*12 +: 12];
                     bup_cu64_mv0_y <= merge_mv_l0_y_s2_flat [bup_cu64_best_idx*12 +: 12];
@@ -4467,6 +4488,10 @@ module hevc_encoder_top #(
         .clk              (clk),
         .rst_n            (rst_n),
         .cache_invalidate (gop_frame_start || (alloc_valid && alloc_ready)),
+        .two_refs(two_refs),.alt0(alt0),.alt1(alt1),
+        .slot_alt0(ref_l0[5:3]),.slot_alt1(ref_l1[5:3]),
+        .merge_ref0(merge_ref_l0_s2_flat),.merge_ref1(merge_ref_l1_s2_flat),
+        .best_refs(search_refs),
         .ref_slot_in      (ref_l0[2:0]),   // DPB slot for ref frame L0[0]
         .ref_slot_l1      (ref_l1[2:0]),   // DPB slot for ref frame L1[0]
         .inter_pred_idc   (ctu_slice_type == 2'd0 ? 2'd2 : 2'd0), // B-slice: Bi-prediction
@@ -8249,6 +8274,7 @@ module hevc_encoder_top #(
         .slice_is_b       (cabac_in_slice_type == SLICE_B),
         .mvd_l1_zero_flag (eff_mvd_l1_zero),
         .inter_dir        (cabac_in_inter_dir),
+        .two_refs(two_refs),
         .ref_idx_l0       ({2'b00,cabac_in_refs[0]}),
         .mvp_flag_l0      (cabac_in_mvp_flag_l0),
         .mvd_l0_x         (cabac_in_cu_mvd_x),

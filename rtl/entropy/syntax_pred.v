@@ -79,6 +79,7 @@ module syntax_pred #(
     input  wire [19:0]           nxn_rem_mode,
 
     // L0 prediction
+    input wire two_refs,
     input  wire [2:0]            ref_idx_l0,   // reference frame index (0..MAX_REF-1)
     input  wire                  mvp_flag_l0,  // AMVP candidate index (0 or 1)
     input  wire signed [MVD_W-1:0] mvd_l0_x,  // motion vector difference X
@@ -571,7 +572,7 @@ module syntax_pred #(
                         if (in_emit_merge) begin
                             state <= S_MERGE_FLAG;
                         end else begin
-                            state <= slice_is_b ? (in_bipred_res ? S_INTER_DIR_B1 : S_INTER_DIR) : (MAX_REF > 1 ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                            state <= slice_is_b ? (in_bipred_res ? S_INTER_DIR_B1 : S_INTER_DIR) : ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0);
                         end
                     end
                 end
@@ -580,7 +581,7 @@ module syntax_pred #(
             S_MERGE_FLAG: begin
                 if (bin_rdy) begin
                     if (is_merge_r) state <= S_MERGE_IDX0;
-                    else state <= is_b_r ? (bipred_res_r ? S_INTER_DIR_B1 : S_INTER_DIR) : (MAX_REF > 1 ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                    else state <= is_b_r ? (bipred_res_r ? S_INTER_DIR_B1 : S_INTER_DIR) : ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0);
                 end
             end
 
@@ -601,14 +602,14 @@ module syntax_pred #(
             end
 
             S_INTER_DIR: begin
-                if (bin_rdy) state <= (inter_dir_r == 2'd2) ? (MAX_REF > 1 ? S_REF0_BIN0 : S_MVD0_X_GT0) : S_INTER_DIR_B1;
+                if (bin_rdy) state <= (inter_dir_r == 2'd2) ? ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0) : S_INTER_DIR_B1;
             end
 
             S_INTER_DIR_B1: begin
-                if (bin_rdy) state <= (inter_dir_r == 2'd1) ? (MAX_REF > 1 ? S_REF1_BIN0 : S_MVD1_X_GT0) : (MAX_REF > 1 ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                if (bin_rdy) state <= (inter_dir_r == 2'd1) ? ((two_refs===1'b1 || MAX_REF > 1) ? S_REF1_BIN0 : S_MVD1_X_GT0) : ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0);
             end
             S_REF0_BIN0: begin
-                if (bin_rdy) state <= (ref_l0_r == 3'd0) ? S_MVD0_X_GT0 : S_REF0_BIN1;
+                if (bin_rdy) state <= (ref_l0_r == 3'd0 || two_refs===1'b1 || MAX_REF==2) ? S_MVD0_X_GT0 : S_REF0_BIN1;
             end
 
             S_REF0_BIN1: begin
@@ -739,11 +740,11 @@ module syntax_pred #(
 
             S_MVP0: begin
                 if (bin_rdy) state <= (is_b_r && inter_dir_r == 2'd2)
-                                      ? (MAX_REF > 1 ? S_REF1_BIN0 : (mvd_l1_zero_r ? S_MVP1 : S_MVD1_X_GT0))
+                                      ? ((two_refs===1'b1 || MAX_REF > 1) ? S_REF1_BIN0 : (mvd_l1_zero_r ? S_MVP1 : S_MVD1_X_GT0))
                                       : S_DONE;
             end
             S_REF1_BIN0: begin
-                if (bin_rdy) state <= (ref_l1_r == 3'd0) ? ((mvd_l1_zero_r && inter_dir_r == 2'd2) ? S_MVP1 : S_MVD1_X_GT0) : S_REF1_BIN1;
+                if (bin_rdy) state <= (ref_l1_r == 3'd0 || two_refs===1'b1 || MAX_REF==2) ? ((mvd_l1_zero_r && inter_dir_r == 2'd2) ? S_MVP1 : S_MVD1_X_GT0) : S_REF1_BIN1;
             end
 
             S_REF1_BIN1: begin

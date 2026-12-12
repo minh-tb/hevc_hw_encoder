@@ -34,6 +34,8 @@ module mvp_predictor #(
     input  wire clk,
     input  wire rst_n,
     input  wire valid_in,
+    input wire two_refs,
+    output reg [63:0] alt0,alt1,
     input  wire temporal_enable, no_backward, col_from_l0,
     input  wire [15:0] cur_poc, col_poc,
     input  wire [63:0] ref_pocs,
@@ -400,6 +402,18 @@ module mvp_predictor #(
     wire [63:0] p1_pair=predictor_pair(2,col1,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
         nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
 
+    wire multi=two_refs===1'b1;
+    wire [32:0] alt_col0=temporal_candidate(1,col_br,col_ctr,no_backward,col_from_l0,
+                            cur_poc,col_poc,ref_pocs[31:16],ref_long[1],t_en);
+    wire [32:0] alt_col1=temporal_candidate(3,col_br,col_ctr,no_backward,col_from_l0,
+                            cur_poc,col_poc,ref_pocs[63:48],ref_long[3],t_en && eff_slice_b);
+    always @(posedge clk) if (valid_in) begin
+        alt0<=predictor_pair(1,alt_col0,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+            nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
+        alt1<=predictor_pair(3,alt_col1,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+            nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
+    end
+
     // Stage 1A: Dual-List AMVP Derivation (L0 & L1)
     // Checks same list unscaled first, then opposite list unscaled when same_ref_poc
     // =========================================================================
@@ -492,7 +506,7 @@ module mvp_predictor #(
         end else if (l1_c1_found) begin
             amvp_l1_out0_x = l1_c1_x; amvp_l1_out0_y = l1_c1_y;
         end
-        if (t_en) begin
+        if (t_en || multi) begin
             amvp_l0_out0_x=p0_pair[31:16]; amvp_l0_out0_y=p0_pair[15:0];
             amvp_l0_out1_x=p0_pair[63:48]; amvp_l0_out1_y=p0_pair[47:32];
             amvp_l1_out0_x=p1_pair[31:16]; amvp_l1_out0_y=p1_pair[15:0];
@@ -751,8 +765,9 @@ module mvp_predictor #(
             for (k = 0; k < 12; k = k + 1) begin
                 p0 = comb_p0(k);
                 p1 = comb_p1(k);
-                pair_same_motion = s1_same_poc &&
-                                   (s1_ref0[p0] == s1_ref1[p1]) &&
+                pair_same_motion = (multi ?
+                    (ref_pocs[16*s1_ref0[p0][0] +: 16]==ref_pocs[32+16*s1_ref1[p1][0] +: 16]) :
+                    (s1_same_poc && s1_ref0[p0]==s1_ref1[p1])) &&
                                    (s1_mv0_x[p0] == s1_mv1_x[p1]) &&
                                    (s1_mv0_y[p0] == s1_mv1_y[p1]);
                 pair_ok_raw[k] = s1_v[p0] && s1_v[p1] && s1_hl0[p0] && s1_hl1[p1] && !pair_same_motion;
@@ -813,7 +828,12 @@ module mvp_predictor #(
                 s2_mv0_x[i] = {MV_W{1'b0}}; s2_mv0_y[i] = {MV_W{1'b0}}; s2_ref0[i] = {RIF_W{1'b0}};
                 s2_mv1_x[i] = {MV_W{1'b0}}; s2_mv1_y[i] = {MV_W{1'b0}}; s2_ref1[i] = {RIF_W{1'b0}};
                 s2_dir[i]   = s1_slice_b ? 2'd2 : 2'd0;
-                if (i == final_cnt) s2_v[i] = 1'b1; // At least zero-pad candidate available
+                // zeroIdx increments only through numRefIdx-1, then stays at 0.
+                if (multi && i == final_cnt+1) begin
+                    s2_ref0[i]=1;
+                    s2_ref1[i]=s1_slice_b ? 1 : 0;
+                end
+                s2_v[i]=(i==final_cnt) || multi;
             end
             // Clause 8.5.3.2 isBipredRestriction: demote bi-pred candidates on 8x4/4x8 to Pred_L0
             if (s1_bipred_res && (s2_dir[i] == 2'd2)) begin

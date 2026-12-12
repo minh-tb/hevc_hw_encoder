@@ -22,6 +22,11 @@ module inter_pred_top #(
     input  wire                        cache_invalidate,
 
     // DPB reference slots
+    input wire two_refs,
+    input wire [2:0] slot_alt0,slot_alt1,
+    input wire [63:0] alt0,alt1,
+    input wire [19:0] merge_ref0,merge_ref1,
+    output reg [1:0] best_refs,
     input  wire [2:0]                  ref_slot_in,    // Default / L0 slot
     input  wire [2:0]                  ref_slot_l1,    // L1 slot for B-slices
     input  wire [1:0]                  inter_pred_idc, // 0=Pred_L0, 1=Pred_L1, 2=Pred_BI
@@ -414,10 +419,16 @@ module inter_pred_top #(
     wire       l1_flag_w = (l1_b1 < l1_b0);
     wire [6:0] l1_bits_w = l1_flag_w ? l1_b1 : l1_b0;
 
+    wire multi=two_refs===1'b1;
+    reg [1:0] ref_pair;
+    wire [1:0] next_pair=ref_pair+1'b1;
+    wire more_pairs=multi && (ref_pair < (me_slice_b_r && !me_tz_only_r ? 3 : 1));
+    wire signed [MV_QP_W-1:0] next_x0=next_pair[0] ? alt0[31:16] : amvp_l0_c0_x;
+    wire signed [MV_QP_W-1:0] next_y0=next_pair[0] ? alt0[15:0] : amvp_l0_c0_y;
     // ME_COMPARE RD costs (Catch #2 full-CU scale + lambda_motion * syntax_bits)
-    wire [27:0] rate_l0_prod = {10'd0, me_lambda_r} * {20'd0, ({1'b0, l0_mvd_bits_r} + 8'd3)};
-    wire [27:0] rate_l1_prod = {10'd0, me_lambda_r} * {20'd0, ({1'b0, l1_mvd_bits_r} + 8'd3)};
-    wire [7:0]  bi_bits_w    = {1'b0, l0_mvd_bits_r} + 8'd3 + (me_mvd_l1_zero_r ? 8'd0 : {1'b0, bi_l1_mvd_bits_r});
+    wire [27:0] rate_l0_prod = {10'd0, me_lambda_r} * {20'd0, ({1'b0, l0_mvd_bits_r} + 8'd3 + multi)};
+    wire [27:0] rate_l1_prod = {10'd0, me_lambda_r} * {20'd0, ({1'b0, l1_mvd_bits_r} + 8'd3 + multi)};
+    wire [7:0]  bi_bits_w    = {1'b0, l0_mvd_bits_r} + 8'd3 + {multi,1'b0} + (me_mvd_l1_zero_r ? 8'd0 : {1'b0, bi_l1_mvd_bits_r});
     wire [27:0] rate_bi_prod = {10'd0, me_lambda_r} * {20'd0, bi_bits_w};
 
     wire [27:0]       rate_l0_cost_28   = {8'd0, rate_l0_prod[27:8]};
@@ -444,7 +455,13 @@ module inter_pred_top #(
     wire signed [MV_QP_W-1:0] cur_mrg_mv0_y = merge_mv_l0_y_s2_flat[mrg_idx_r*MV_QP_W +: MV_QP_W];
     wire signed [MV_QP_W-1:0] cur_mrg_mv1_x = merge_mv_l1_x_s2_flat[mrg_idx_r*MV_QP_W +: MV_QP_W];
     wire signed [MV_QP_W-1:0] cur_mrg_mv1_y = merge_mv_l1_y_s2_flat[mrg_idx_r*MV_QP_W +: MV_QP_W];
-    wire cur_mrg_bi_same = (cur_mrg_dir == 2'd2) && (ref_slot_l1_r == ref_slot_l0_r) &&
+    wire [2:0] merge_slot0=multi && merge_ref0[4*mrg_idx_r] ? slot_alt0 : ref_slot_in;
+    wire [2:0] merge_slot1=multi && merge_ref1[4*mrg_idx_r] ? slot_alt1 : ref_slot_l1;
+    wire prefer_bi=!me_tz_only_r && me_slice_b_r && !me_bipred_res_r && bi_valid_r &&
+                   cost_bi_cmp<cost_l0_4tile_cmp && cost_bi_cmp<cost_l1_cmp;
+    wire prefer_l1=!me_tz_only_r && me_slice_b_r && cost_l1_cmp<cost_l0_cmp;
+    wire [COST_W-1:0] pair_cost=prefer_bi ? cost_bi_cmp : prefer_l1 ? cost_l1_cmp : cost_l0_cmp;
+    wire cur_mrg_bi_same = (cur_mrg_dir == 2'd2) && (merge_slot0 == merge_slot1) &&
                            (cur_mrg_mv0_x == cur_mrg_mv1_x) && (cur_mrg_mv0_y == cur_mrg_mv1_y);
     wire [3:0]        cur_mrg_bits      = (mrg_idx_r == 3'd4) ? 4'd5 : ({1'b0, mrg_idx_r} + 4'd2);
     wire [27:0]       cur_mrg_rate_prod = {10'd0, me_lambda_r} * {24'd0, cur_mrg_bits};
@@ -592,6 +609,8 @@ module inter_pred_top #(
                         me_lambda_r       <= (^lambda_motion_q8 === 1'bx) ? 18'd0 : lambda_motion_q8;
                         me_cu_x_r         <= cu_x;
                         me_cu_y_r         <= cu_y;
+                        ref_pair <= 0;
+                        best_refs <= 0;
                         ref_slot_l0_r     <= ref_slot_in;
                         ref_slot_l1_r     <= (^ref_slot_l1 === 1'bx) ? ref_slot_in : ref_slot_l1;
                         me_amvp0_c0_x     <= a0_x0; me_amvp0_c0_y <= a0_y0;
@@ -850,38 +869,58 @@ module inter_pred_top #(
                 end
 
                 ME_COMPARE: begin
-                    if (!me_tz_only_r && me_slice_b_r && !me_bipred_res_r && bi_valid_r && (cost_bi_cmp < cost_l0_4tile_cmp) && (cost_bi_cmp < cost_l1_cmp)) begin
-                        best_inter_dir   <= 2'd2;
-                        best_mv_x        <= l0_mv_x_r;
-                        best_mv_y        <= l0_mv_y_r;
-                        best_mv_l1_x     <= bi_l1_mv_x_r;
-                        best_mv_l1_y     <= bi_l1_mv_y_r;
-                        best_mvp_flag_l0 <= l0_mvp_flag_r;
-                        best_mvp_flag_l1 <= bi_mvp_flag_l1_r;
-                        best_sad         <= bi_sad_r;
-                        best_amvp_cost   <= cost_bi_cmp;
-                    end else if (!me_tz_only_r && me_slice_b_r && (cost_l1_cmp < cost_l0_cmp)) begin
-                        best_inter_dir   <= 2'd1;
-                        best_mv_x        <= {MV_QP_W{1'b0}};
-                        best_mv_y        <= {MV_QP_W{1'b0}};
-                        best_mv_l1_x     <= l1_mv_x_r;
-                        best_mv_l1_y     <= l1_mv_y_r;
-                        best_mvp_flag_l0 <= 1'b0;
-                        best_mvp_flag_l1 <= l1_mvp_flag_r;
-                        best_sad         <= l1_sad_r;
-                        best_amvp_cost   <= cost_l1_cmp;
-                    end else begin
-                        best_inter_dir   <= 2'd0;
-                        best_mv_x        <= l0_mv_x_r;
-                        best_mv_y        <= l0_mv_y_r;
-                        best_mv_l1_x     <= {MV_QP_W{1'b0}};
-                        best_mv_l1_y     <= {MV_QP_W{1'b0}};
-                        best_mvp_flag_l0 <= l0_mvp_flag_r;
-                        best_mvp_flag_l1 <= 1'b0;
-                        best_sad         <= l0_sad_r;
-                        best_amvp_cost   <= cost_l0_cmp;
+                    if (ref_pair==0 || pair_cost<best_amvp_cost) begin
+                        best_refs <= prefer_bi ? ref_pair : prefer_l1 ? (ref_pair & 2'b10) : (ref_pair & 2'b01);
+                        if (prefer_bi) begin
+                            best_inter_dir   <= 2'd2;
+                            best_mv_x        <= l0_mv_x_r;
+                            best_mv_y        <= l0_mv_y_r;
+                            best_mv_l1_x     <= bi_l1_mv_x_r;
+                            best_mv_l1_y     <= bi_l1_mv_y_r;
+                            best_mvp_flag_l0 <= l0_mvp_flag_r;
+                            best_mvp_flag_l1 <= bi_mvp_flag_l1_r;
+                            best_sad         <= bi_sad_r;
+                            best_amvp_cost   <= cost_bi_cmp;
+                        end else if (prefer_l1) begin
+                            best_inter_dir   <= 2'd1;
+                            best_mv_x        <= {MV_QP_W{1'b0}};
+                            best_mv_y        <= {MV_QP_W{1'b0}};
+                            best_mv_l1_x     <= l1_mv_x_r;
+                            best_mv_l1_y     <= l1_mv_y_r;
+                            best_mvp_flag_l0 <= 1'b0;
+                            best_mvp_flag_l1 <= l1_mvp_flag_r;
+                            best_sad         <= l1_sad_r;
+                            best_amvp_cost   <= cost_l1_cmp;
+                        end else begin
+                            best_inter_dir   <= 2'd0;
+                            best_mv_x        <= l0_mv_x_r;
+                            best_mv_y        <= l0_mv_y_r;
+                            best_mv_l1_x     <= {MV_QP_W{1'b0}};
+                            best_mv_l1_y     <= {MV_QP_W{1'b0}};
+                            best_mvp_flag_l0 <= l0_mvp_flag_r;
+                            best_mvp_flag_l1 <= 1'b0;
+                            best_sad         <= l0_sad_r;
+                            best_amvp_cost   <= cost_l0_cmp;
+                        end
                     end
-                    if (!me_tz_only_r && mrg_in_known && (me_cu_size_log2_r >= 3'd3)) begin
+                    if (more_pairs) begin
+                        ref_pair <= next_pair;
+                        ref_slot_l0_r <= next_pair[0] ? slot_alt0 : ref_slot_in;
+                        ref_slot_l1_r <= next_pair[1] ? slot_alt1 : ref_slot_l1;
+                        me_amvp0_c0_x<=next_x0; me_amvp0_c0_y<=next_y0;
+                        me_amvp0_c1_x<=next_pair[0] ? alt0[63:48] : amvp_l0_c1_x;
+                        me_amvp0_c1_y<=next_pair[0] ? alt0[47:32] : amvp_l0_c1_y;
+                        me_amvp1_c0_x<=next_pair[1] ? alt1[31:16] : amvp_l1_c0_x;
+                        me_amvp1_c0_y<=next_pair[1] ? alt1[15:0] : amvp_l1_c0_y;
+                        me_amvp1_c1_x<=next_pair[1] ? alt1[63:48] : amvp_l1_c1_x;
+                        me_amvp1_c1_y<=next_pair[1] ? alt1[47:32] : amvp_l1_c1_y;
+                        tz_mvp_x_r<=next_x0>>>2; tz_mvp_y_r<=next_y0>>>2;
+                        tz_mvp_x_qp_r<=next_x0; tz_mvp_y_qp_r<=next_y0;
+                        search_use_l1_slot_r<=0;
+                        bi_valid_r<=0;
+                        tz_start_r<=1;
+                        me_state<=ME_L0_WAIT;
+                    end else if (!me_tz_only_r && mrg_in_known && (me_cu_size_log2_r >= 3'd3)) begin
                         me_state <= ME_MRG_INIT;
                     end else begin
                         best_merge_valid <= 1'b0;
@@ -919,6 +958,8 @@ module inter_pred_top #(
                         mrg_idx_r      <= mrg_idx_r + 3'd1;
                         me_mrg_valid_r <= {1'b0, me_mrg_valid_r[4:1]};
                     end else if (!fme_active_r) begin
+                        ref_slot_l0_r<=merge_slot0;
+                        ref_slot_l1_r<=merge_slot1;
                         if ((mrg_idx_r >= mrg_max_cnt) || !me_mrg_valid_r[0]) begin
                             best_merge_valid     <= mrg_best_valid_r;
                             best_merge_idx       <= mrg_best_idx_r;

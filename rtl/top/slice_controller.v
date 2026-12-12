@@ -44,6 +44,7 @@ module slice_controller #(
     input  wire [2:0]   cfg_max_th_inter,
     input  wire [2:0]   cfg_max_th_intra,
     input  wire         cfg_amp_en,
+    input wire cfg_multi, two_refs,
     input  wire         cfg_tmvp_en,
     input  wire         col_from_l0,
     input  wire         pic_hash_valid,
@@ -210,6 +211,7 @@ module slice_controller #(
         .cfg_sao_en        (1'b1),
         .cfg_pcm_en        (1'b0),
         .cfg_ltrp_en       (1'b0),
+        .cfg_multi         (cfg_multi),
         .cfg_tmvp_en       (tmvp_en),
         .cfg_dep_slice_en  (1'b0),
         .cfg_sdh_en        (latched_sdh_en),
@@ -312,6 +314,18 @@ module slice_controller #(
                 hdr_next_type = CMD_BITS;
                 hdr_next_nbits = tmvp_en ? 6'd2 : 6'd1;
                 hdr_next_val = tmvp_en ? 32'd3 : 32'd1;
+                if (cfg_multi) begin
+                    // st_sps_flag=0, ue(num_negative), ue(0), {ue(0),used} per delta.
+                    hdr_next_nbits=two_refs ? 9 : 7;
+                    hdr_next_val=two_refs ? 9'b001111111 : 7'b0010111;
+                    hdr_next_step=tmvp_en ? 16 : 5;
+                end
+            end
+            5'd16: begin // slice_temporal_mvp_enabled_flag
+                hdr_next_type=CMD_BITS;
+                hdr_next_nbits=1;
+                hdr_next_val=1;
+                hdr_next_step=5;
             end
             5'd5: begin // slice_sao_luma_flag, slice_sao_chroma_flag
                 hdr_next_type  = CMD_BITS;
@@ -324,6 +338,18 @@ module slice_controller #(
                 hdr_next_nbits = latched_slice_type==SLICE_B ? (tmvp_en ? 3 : 2) : 1;
                 hdr_next_val = latched_slice_type!=SLICE_B ? 0 :
                     tmvp_en ? {30'b0,latched_mvd_l1_zero,col_from_l0} : {31'b0,latched_mvd_l1_zero};
+                if (two_refs) begin
+                    hdr_next_nbits=latched_slice_type!=SLICE_B ? 4 : tmvp_en ? 9 : 8;
+                    hdr_next_val=latched_slice_type!=SLICE_B ? 4'b1010 :
+                        tmvp_en ? {7'b1010010,latched_mvd_l1_zero,col_from_l0} :
+                                  {7'b1010010,latched_mvd_l1_zero};
+                    hdr_next_step=tmvp_en ? 17 : 7;
+                end
+            end
+            5'd17: begin // collocated_ref_idx=0
+                hdr_next_type=CMD_UE;
+                hdr_next_val=0;
+                hdr_next_step=7;
             end
             5'd7: begin // five_minus_max_num_merge_cand = 0
                 hdr_next_type = CMD_UE;

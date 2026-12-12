@@ -50,6 +50,7 @@ module param_set_writer #(
     input  wire        cfg_sao_en,
     input  wire        cfg_pcm_en,
     input  wire        cfg_ltrp_en,
+    input  wire        cfg_multi,
     input  wire        cfg_tmvp_en,
 
     // Future-Phase PPS Hooks (X/Z-safe, default to v4.0 values)
@@ -125,6 +126,7 @@ module param_set_writer #(
     wire        eff_sao_en   = (cfg_sao_en !== 1'b0); // default 1 when unconnected
     wire        eff_pcm_en   = (cfg_pcm_en === 1'b1);
     wire        eff_ltrp_en  = (cfg_ltrp_en === 1'b1);
+    wire multi = cfg_multi===1'b1;
     wire        eff_tmvp_en  = (cfg_tmvp_en === 1'b1);
 
     wire        eff_dep_slc  = (cfg_dep_slice_en === 1'b1);
@@ -220,7 +222,7 @@ module param_set_writer #(
                     6'd3:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = 32'h00900000; end // PTL[63:32]
                     6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = 32'h00000000; end // PTL[31:0]
                     6'd5:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd1;  next_cmd_val = 32'd1; end // sub_layer_ordering_info_present_flag
-                    6'd6:  begin next_cmd_type = CMD_UE;    next_cmd_val   = 32'd1; end // vps_max_dec_pic_buffering_minus1[0]
+                    6'd6:  begin next_cmd_type = CMD_UE;    next_cmd_val   = multi ? 32'd2 : 32'd1; end // vps_max_dec_pic_buffering_minus1[0]
                     6'd7:  begin next_cmd_type = CMD_UE;    next_cmd_val   = 32'd0; end // vps_max_num_reorder_pics[0]
                     6'd8:  begin next_cmd_type = CMD_UE;    next_cmd_val   = 32'd0; end // vps_max_latency_increase_plus1[0]
                     6'd9:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd6;  next_cmd_val = 32'd0; end // vps_max_layer_id
@@ -254,7 +256,7 @@ module param_set_writer #(
                     6'd14: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd2; end // bit_depth_chroma_minus8 = 2 (10-bit)
                     6'd15: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd4; end // log2_max_pic_order_cnt_lsb_minus4 = 4 (8-bit POC)
                     6'd16: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd1; end // sps_sub_layer_ordering_info_present_flag
-                    6'd17: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // sps_max_dec_pic_buffering_minus1[0]
+                    6'd17: begin next_cmd_type = CMD_UE;   next_cmd_val   = multi ? 32'd2 : 32'd1; end // sps_max_dec_pic_buffering_minus1[0]
                     6'd18: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // sps_max_num_reorder_pics[0]
                     6'd19: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // sps_max_latency_increase_plus1[0]
                     6'd20: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_min_luma_coding_block_size_minus3 = 0 (8)
@@ -271,7 +273,7 @@ module param_set_writer #(
                     end
                     6'd27: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // sps_scaling_list_data_present_flag = 0 (default)
                     6'd28: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd3;  next_cmd_val = {29'd0, eff_amp_en, eff_sao_en, eff_pcm_en}; end // amp, sao, pcm
-                    6'd29: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // num_short_term_ref_pic_sets = 1
+                    6'd29: begin next_cmd_type = CMD_UE;   next_cmd_val   = multi ? 0 : 1; next_step=multi ? 34 : 30; end // inline RPS for multiple references
                     6'd30: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // st_rps[0]: num_negative_pics = 1
                     6'd31: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // st_rps[0]: num_positive_pics = 0
                     6'd32: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // st_rps[0]: delta_poc_s0_minus1[0] = 0 (-1)

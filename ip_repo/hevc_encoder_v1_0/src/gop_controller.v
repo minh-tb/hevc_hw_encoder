@@ -28,6 +28,7 @@ module gop_controller #(
     output reg                      encode_done,
 
     // Interface to CTU Raster Scan (Frame Start Trigger)
+    input wire multi_ref,
     output reg                      frame_start,
     input  wire                     frame_done,
     output reg  [15:0]               frame_poc,
@@ -88,8 +89,10 @@ module gop_controller #(
     reg [2:0] int_ref_l0_0;
     reg [2:0] int_ref_l1_0;
 
-    assign ref_l0 = {12'd0, int_ref_l0_0};
-    assign ref_l1 = {12'd0, int_ref_l1_0};
+    wire two = multi_ref===1'b1 && frames_encoded>=2;
+    reg [2:0] second_slot;
+    assign ref_l0 = {9'd0, second_slot, int_ref_l0_0};
+    assign ref_l1 = {9'd0, second_slot, int_ref_l1_0};
 
     // Active sequential IP / Low-Delay IPBB control; hierarchical-B ROM removed
     // (can be reconstructed from git history if B-frame reordering is added later).
@@ -219,6 +222,7 @@ module gop_controller #(
                 end
 
                 S_ALLOC: begin
+                    second_slot <= two ? find_slot(base_poc-2) : 0;
                     if (!is_intra) begin
                         if (cfg_gop_structure == 2'd1 && frames_encoded >= 16'd2) begin
                             // B-Slice for IPBB pattern
@@ -228,8 +232,8 @@ module gop_controller #(
                             nal_type         <= NAL_TRAIL_R;
                             alloc_poc        <= base_poc;
                             
-                            ref_l0_count     <= 3'd1;
-                            ref_l1_count     <= 3'd1;
+                            ref_l0_count     <= two ? 3'd2 : 3'd1;
+                            ref_l1_count     <= two ? 3'd2 : 3'd1;
                             int_ref_l0_0     <= find_slot(base_poc - 16'd1);
                             int_ref_l1_0     <= find_slot(base_poc - 16'd1); // Aligned with HM RefPicList1 (RPS delta=-1)
                         end else begin
@@ -240,7 +244,7 @@ module gop_controller #(
                             nal_type         <= NAL_TRAIL_R;
                             alloc_poc        <= base_poc;
                             
-                            ref_l0_count     <= 3'd1;
+                            ref_l0_count     <= two ? 3'd2 : 3'd1;
                             ref_l1_count     <= 3'd0;
                             int_ref_l0_0     <= find_slot(base_poc - 16'd1);
                             int_ref_l1_0     <= 3'd0;
@@ -263,14 +267,10 @@ module gop_controller #(
 
                 S_WAIT_FRAME: begin
                     // Release after the final read and DDR write response.
-                    if (frame_done && frames_encoded >= 16'd1) begin
+                    if (frame_done && frames_encoded >= (multi_ref ? 2 : 1)) begin
                         free_valid <= 1'b1;
-                        free_slot  <= find_slot(base_poc - 16'd1);
-                        slot_map_valid[find_slot(base_poc - 16'd1)] <= 1'b0;
-                        // synthesis translate_off
-                        $display("Time=%0t: [GOP] FREE slot=%0d poc=%0d",
-                                 $time, find_slot(base_poc - 16'd1), base_poc - 16'd1);
-                        // synthesis translate_on
+                        free_slot <= multi_ref ? second_slot : int_ref_l0_0;
+                        slot_map_valid[multi_ref ? second_slot : int_ref_l0_0] <= 1'b0;
                     end
                 end
 

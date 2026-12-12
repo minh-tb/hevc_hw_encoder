@@ -817,6 +817,8 @@ module tb_b_frame_encoder;
 
     localparam MAX_CONSECUTIVE_STALL = `STALL_WATCHDOG_LIMIT;
     localparam MAX_CTU_PROGRESS      = `CTU_WATCHDOG_LIMIT;
+    // Two active references in each B list require four serial search pairs.
+    wire [31:0] ctu_cycle_limit=uut.two_refs ? 4*MAX_CTU_PROGRESS : MAX_CTU_PROGRESS;
     localparam HEARTBEAT_INTERVAL    = `HEARTBEAT_INTERVAL;
 
     wire any_ctu_active = fe_mon_active || (uut.u_inloop_filters.filter_state != 2'd0) || cabac_stage_active;
@@ -867,9 +869,9 @@ module tb_b_frame_encoder;
                 ctu_progress_timer <= 32'd0;
             end else if (any_ctu_active) begin
                 ctu_progress_timer <= ctu_progress_timer + 32'd1;
-                if (ctu_progress_timer >= MAX_CTU_PROGRESS) begin
+                if (ctu_progress_timer >= ctu_cycle_limit) begin
                     $display("\n[ERROR] [STALL_WATCHDOG] CTU progress watchdog tripped! CTU %0d has run for %0d cycles (> %0d limit) at time %0t!",
-                             inloop_mon_ctu, ctu_progress_timer, MAX_CTU_PROGRESS, $time);
+                             inloop_mon_ctu, ctu_progress_timer, ctu_cycle_limit, $time);
                     $display("        Pipeline States: MD state=%0d, TQ active=%b, DB state=%0d, CABAC FE=%0d BE=%0d",
                              uut.u_mode_decision.state, tq_stage_active, uut.u_inloop_filters.filter_state, uut.cabac_state, uut.cabac_be_state);
                     $finish;
