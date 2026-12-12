@@ -1,0 +1,280 @@
+{
+  "input_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e",
+  "frames": 3,
+  "width": 128,
+  "height": 128,
+  "fps": 30,
+  "hm_config_sha256": "f476a3fc273abfa5528476c08fb48f25e116ae3cb373ad448242fec8281489f7",
+  "hm": [
+    {
+      "qp": 22,
+      "bytes": 2332,
+      "bitrate_kbps": 186.56,
+      "psnr_y": 42.826744713816346,
+      "psnr_yuv": 43.65483854773648,
+      "max_diff": 0,
+      "stream_sha256": "d0fbc3756ec043aa521a79865bd40e33210820bd2ad2535a39ead9eb00879d06",
+      "recon_sha256": "1a42ddd06166a3f78bcc7d77939aaa6f18f3299e8d90176633793254e0a111e1"
+    },
+    {
+      "qp": 27,
+      "bytes": 1298,
+      "bitrate_kbps": 103.84,
+      "psnr_y": 39.64725979215263,
+      "psnr_yuv": 40.62572074731764,
+      "max_diff": 0,
+      "stream_sha256": "67f65d97f6a00c998a534964ef4869d0f8b192ef78666afcb184790bcf791b83",
+      "recon_sha256": "733cfc99ad18877c4dbe6fd08c482619af38cf47f8b370dd860c3d656457bc8d"
+    },
+    {
+      "qp": 32,
+      "bytes": 800,
+      "bitrate_kbps": 64.0,
+      "psnr_y": 36.580376228776515,
+      "psnr_yuv": 37.90694101032489,
+      "max_diff": 0,
+      "stream_sha256": "e714a635f27b4f601cfae3983e236c1f87c13a57bd995bd7b6065778b5a80067",
+      "recon_sha256": "fdc65ae2643093a3c3d9e450422a0f8e36290983c546a3e01c38b93d29b04af7"
+    },
+    {
+      "qp": 37,
+      "bytes": 480,
+      "bitrate_kbps": 38.4,
+      "psnr_y": 33.621314053576334,
+      "psnr_yuv": 35.21758369386731,
+      "max_diff": 0,
+      "stream_sha256": "bdaea1f7e550b931209c84846c5dc52865eee431cf55704ccc8506a4bb4dacef",
+      "recon_sha256": "be4006a69a136573570372d39965807d8ac23bb2c911e19ce7405f5c852d2985"
+    }
+  ],
+  "dd8e488": {
+    "sweep": [
+      {
+        "qp": 22,
+        "bytes": 4426,
+        "bitrate_kbps": 354.08,
+        "psnr_y": 43.24914151414098,
+        "psnr_yuv": 43.922337015652325,
+        "max_diff": 0,
+        "stream_sha256": "d419446a8845f2881f3042e7f6d3c9844acd594135565db8f411decbf70ff393",
+        "recon_sha256": "de6a01732be1c8cc51f1fca9f04d604a70b552effb0362ae20040efd4c207ad6"
+      },
+      {
+        "qp": 27,
+        "bytes": 2359,
+        "bitrate_kbps": 188.72,
+        "psnr_y": 40.19898016702276,
+        "psnr_yuv": 40.92185597813278,
+        "max_diff": 0,
+        "stream_sha256": "b1d2cdd0f59bf38746a9a11dd28911fb0c11fabaae0533d2dcdefc1cb0b9869b",
+        "recon_sha256": "4d4a146194a161de2fab16a9544358264507fb8632573dd691c5096bee2c4882"
+      },
+      {
+        "qp": 32,
+        "bytes": 1370,
+        "bitrate_kbps": 109.6,
+        "psnr_y": 37.09663972462672,
+        "psnr_yuv": 38.12079222402496,
+        "max_diff": 0,
+        "stream_sha256": "ced12f0e555fa10e16cb18de3a9c6c643a908bdcc538052f856ec0613b365eb9",
+        "recon_sha256": "5d9cf29cd5f794bb778ed238ab1683ba99d2be4ffbec61e4d3056d79f298119d"
+      },
+      {
+        "qp": 37,
+        "bytes": 748,
+        "bitrate_kbps": 59.84,
+        "psnr_y": 33.770932587887025,
+        "psnr_yuv": 35.2834242521809,
+        "max_diff": 0,
+        "stream_sha256": "3f06de5ea60fa30e75d1dabd91270dff0a18a59b3e4e6e4c81cfe01eb80d695c",
+        "recon_sha256": "1b9dd82f9827976c1c8844a793ebfcd035c827caaeaab656ced9c9f05f9964dd"
+      }
+    ],
+    "bd_rate_pct": 61.0695,
+    "bd_psnr_db": -2.7594
+  },
+  "5832af8": {
+    "sweep": [
+      {
+        "qp": 22,
+        "bytes": 4320,
+        "bitrate_kbps": 345.6,
+        "psnr_y": 43.38335776963535,
+        "psnr_yuv": 44.0158211741119,
+        "max_diff": 0,
+        "stream_sha256": "4530dca3c5c6f6fbf5aa6a7ce40c471c57042863bbfe327a87d907d2cc4634ae",
+        "recon_sha256": "ade7d099eccf548b45c4bd852053ea0fdc08146e99a5937e5002b8ac2f16a1f8"
+      },
+      {
+        "qp": 27,
+        "bytes": 2281,
+        "bitrate_kbps": 182.48,
+        "psnr_y": 40.33945524594438,
+        "psnr_yuv": 41.008455353573204,
+        "max_diff": 0,
+        "stream_sha256": "734154491875a522430f8cd84626151a86e06e9a47b93822e80f81aa529beae5",
+        "recon_sha256": "e827cb5d74567035b60e427e02669ed6da3939192b0e6dea1f0f3f6516592e82"
+      },
+      {
+        "qp": 32,
+        "bytes": 1320,
+        "bitrate_kbps": 105.6,
+        "psnr_y": 37.02728310693183,
+        "psnr_yuv": 38.11663817992604,
+        "max_diff": 0,
+        "stream_sha256": "6b0b76329ea41550a50c4cc126946fe8daa8e98d84408de3717d7b4d4692f3d5",
+        "recon_sha256": "44bad8cffe3cf7e71d12b72ab15c14e8bfc8a00e5d94b46011d516b6dc3c2aaa"
+      },
+      {
+        "qp": 37,
+        "bytes": 738,
+        "bitrate_kbps": 59.04,
+        "psnr_y": 33.95967788462124,
+        "psnr_yuv": 35.431231160276354,
+        "max_diff": 0,
+        "stream_sha256": "b656728cd486f00456d5f0b852c8c991bca4dbf76a36bfa23a782ba564db603d",
+        "recon_sha256": "fda31c7694823c47e25947f5acb9f82683c977cbd72684d3a5ed716c1db5d130"
+      }
+    ],
+    "bd_rate_pct": 54.3251,
+    "bd_psnr_db": -2.5611
+  },
+  "no64": {
+    "sweep": [
+      {
+        "qp": 22,
+        "bytes": 4133,
+        "bitrate_kbps": 330.64,
+        "psnr_y": 43.37069523450347,
+        "psnr_yuv": 44.0292322662032,
+        "max_diff": 0,
+        "stream_sha256": "06fb01b5b301def16a49124aca194cafca98f2aa58ef10316e461f6d410e850f",
+        "recon_sha256": "b65155281a5a7c66b6d66a60ce6bc4c444fb522a3a9ed94d4963520be2fc79ce"
+      },
+      {
+        "qp": 27,
+        "bytes": 2263,
+        "bitrate_kbps": 181.04,
+        "psnr_y": 40.30821758549816,
+        "psnr_yuv": 40.99378510912751,
+        "max_diff": 0,
+        "stream_sha256": "71a9966f666fc4003648ae61dd960f480f873fa800f7d571d6e4af428fd6dd54",
+        "recon_sha256": "05f1676e92e4973f304bd6b37ce342d008bfcd77a1c318537adcba88438a76d9"
+      },
+      {
+        "qp": 32,
+        "bytes": 1319,
+        "bitrate_kbps": 105.52,
+        "psnr_y": 36.904648843874625,
+        "psnr_yuv": 38.027383692345296,
+        "max_diff": 0,
+        "stream_sha256": "d5178e57787d852d9a80f8bc35fd207fdbe6c5059b589628a8826d8d163686ef",
+        "recon_sha256": "018b50830fee8bd955b37a62234cf9a82a7bf7cdebf57dc388cb7100ebaa2941"
+      },
+      {
+        "qp": 37,
+        "bytes": 736,
+        "bitrate_kbps": 58.88,
+        "psnr_y": 33.95534162865885,
+        "psnr_yuv": 35.427491026336305,
+        "max_diff": 0,
+        "stream_sha256": "5a5937aba95b2dd877550b014bcfc6deb2a2e2be6607b11067f783c28e6270dc",
+        "recon_sha256": "4dc37537c3f7cc058162b2def48e8d79c1d5b988a5519d72e87b4b62e5150d7d"
+      }
+    ],
+    "bd_rate_pct": 54.9021,
+    "bd_psnr_db": -2.634
+  },
+  "oldpart": {
+    "sweep": [
+      {
+        "qp": 22,
+        "bytes": 4456,
+        "bitrate_kbps": 356.48,
+        "psnr_y": 43.26942631597003,
+        "psnr_yuv": 43.93368733129895,
+        "max_diff": 0,
+        "stream_sha256": "1edad79983fde8c10219f65b740e96b3c1fe01cf6d3f9d231a356a5b5316e0dc",
+        "recon_sha256": "f97ec90c316a6642a67949dbdbc593ebfbb6c24260a7d309910d325de1b8ef5a"
+      },
+      {
+        "qp": 27,
+        "bytes": 2357,
+        "bitrate_kbps": 188.56,
+        "psnr_y": 40.1733286213718,
+        "psnr_yuv": 40.899052504625196,
+        "max_diff": 0,
+        "stream_sha256": "314aadddb142203116f330fdacadd990936ddca0400006f4388dd5120cc4e3e3",
+        "recon_sha256": "e785e7b12ed0c738738f629e523cb27a89d4ad5e250835646af620d79f01273b"
+      },
+      {
+        "qp": 32,
+        "bytes": 1369,
+        "bitrate_kbps": 109.52,
+        "psnr_y": 37.13815242441992,
+        "psnr_yuv": 38.1503762891712,
+        "max_diff": 0,
+        "stream_sha256": "c01a1b8cadbb99943c347218b91e34c0d06fc9ccc6cd1cfcd2c2631c0c2d3bea",
+        "recon_sha256": "dc5850152fae9ef7b5317f3f954ca2d19fdc452d6bca5da859e4e330d874822a"
+      },
+      {
+        "qp": 37,
+        "bytes": 748,
+        "bitrate_kbps": 59.84,
+        "psnr_y": 33.770932587887025,
+        "psnr_yuv": 35.2834242521809,
+        "max_diff": 0,
+        "stream_sha256": "3f06de5ea60fa30e75d1dabd91270dff0a18a59b3e4e6e4c81cfe01eb80d695c",
+        "recon_sha256": "1b9dd82f9827976c1c8844a793ebfcd035c827caaeaab656ced9c9f05f9964dd"
+      }
+    ],
+    "bd_rate_pct": 60.7872,
+    "bd_psnr_db": -2.7303
+  },
+  "both": {
+    "sweep": [
+      {
+        "qp": 22,
+        "bytes": 4320,
+        "bitrate_kbps": 345.6,
+        "psnr_y": 43.38335776963535,
+        "psnr_yuv": 44.0158211741119,
+        "max_diff": 0,
+        "stream_sha256": "4530dca3c5c6f6fbf5aa6a7ce40c471c57042863bbfe327a87d907d2cc4634ae",
+        "recon_sha256": "ade7d099eccf548b45c4bd852053ea0fdc08146e99a5937e5002b8ac2f16a1f8"
+      },
+      {
+        "qp": 27,
+        "bytes": 2281,
+        "bitrate_kbps": 182.48,
+        "psnr_y": 40.33945524594438,
+        "psnr_yuv": 41.008455353573204,
+        "max_diff": 0,
+        "stream_sha256": "734154491875a522430f8cd84626151a86e06e9a47b93822e80f81aa529beae5",
+        "recon_sha256": "e827cb5d74567035b60e427e02669ed6da3939192b0e6dea1f0f3f6516592e82"
+      },
+      {
+        "qp": 32,
+        "bytes": 1320,
+        "bitrate_kbps": 105.6,
+        "psnr_y": 37.02728310693183,
+        "psnr_yuv": 38.11663817992604,
+        "max_diff": 0,
+        "stream_sha256": "6b0b76329ea41550a50c4cc126946fe8daa8e98d84408de3717d7b4d4692f3d5",
+        "recon_sha256": "44bad8cffe3cf7e71d12b72ab15c14e8bfc8a00e5d94b46011d516b6dc3c2aaa"
+      },
+      {
+        "qp": 37,
+        "bytes": 738,
+        "bitrate_kbps": 59.04,
+        "psnr_y": 33.95967788462124,
+        "psnr_yuv": 35.431231160276354,
+        "max_diff": 0,
+        "stream_sha256": "b656728cd486f00456d5f0b852c8c991bca4dbf76a36bfa23a782ba564db603d",
+        "recon_sha256": "fda31c7694823c47e25947f5acb9f82683c977cbd72684d3a5ed716c1db5d130"
+      }
+    ],
+    "bd_rate_pct": 54.3251,
+    "bd_psnr_db": -2.5611
+  }
+}
