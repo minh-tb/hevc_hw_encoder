@@ -35,6 +35,8 @@ module tz_search #(
     parameter COST_W       = 20,                          // Internal cost/SAD accumulator width
     parameter BEST_SAD_W   = SAD_W                        // 12 default; override in inter_pred_top
 )(
+    input wire weighted,
+    input wire [15:0] tap_current,
     input  wire                        clk,
     input  wire                        rst_n,
 
@@ -308,6 +310,13 @@ module tz_search #(
     wire                      sad_valid_out;
     wire [SAD_W-1:0]          sad_out;
 
+    wire [159:0] integer_weighted;
+    genvar wpi;
+    generate for (wpi=0;wpi<16;wpi=wpi+1) begin : wp_integer
+        wp_blend unit_wp(.pred0({2'b0,sad_ref_flat[10*wpi +: 10],4'b0}),.pred1(16'd0),
+            .tap0(tap_current),.tap1(16'd0),.bi(1'b0),.pixel(integer_weighted[10*wpi +: 10]));
+    end endgenerate
+
     sad_4x4 #(
         .PIXEL_WIDTH (PIXEL_WIDTH),
         .PIPELINED   (1)
@@ -316,7 +325,7 @@ module tz_search #(
         .rst_n     (rst_n),
         .valid_in  (sad_valid_in),
         .orig_flat (sad_orig_flat),
-        .ref_flat  (sad_ref_flat),
+        .ref_flat  (weighted===1'b1 ? integer_weighted : sad_ref_flat),
         .valid_out (sad_valid_out),
         .sad_out   (sad_out)
     );

@@ -198,7 +198,13 @@ module hevc_encoder_top #(
     wire [5:0] st_length;
     wire lt_present,lt_used,source_request,source_ready;
     wire [15:0] lt_poc;
-    wire buffered=hierarchy;
+    wire buffered=hierarchy || phase5[3] || phase5[4];
+    wire wp_active=(gop_frame_slice_type==SLICE_P && phase5[3]) ||
+                   (gop_frame_slice_type==SLICE_B && phase5[4]);
+    wire [29:0] source_mean;
+    reg [29:0] ref_mean[0:7];
+    reg [47:0] pred_weight[0:3];
+    wire [191:0] wp_table={pred_weight[3],pred_weight[2],pred_weight[1],pred_weight[0]};
     wire core_in_valid, core_in_ready;
     wire [9:0] core_in_pixel_y,core_in_pixel_u,core_in_pixel_v;
     wire multi_ref=phase5[1];
@@ -211,6 +217,34 @@ module hevc_encoder_top #(
     wire [63:0] ref_pocs = {pic_order[ref_l1[5:3]], pic_order[ref_l1[2:0]],
                             pic_order[ref_l0[5:3]], pic_order[ref_l0[2:0]]};
     wire [3:0] ref_long = {2'b00,lt_used,1'b0};
+    // Bounded gain estimate from the source picture means. Model the
+    // remaining DC shift in 8-bit offset units. Retain means per DPB slot
+    // so original-ring recycling cannot replace an anchor's statistics.
+    function automatic [15:0] estimate_tap;
+        input [9:0] cur,prev;
+        input chroma;
+        integer gain,offset,delta;
+        begin
+            gain=cur>prev+8 ? 68 : cur+8<prev ? 60 : cur>prev ? 65 : cur<prev ? 63 : 64;
+            // Fit the chroma DC shift around midpoint 128 (Eq. 7-57).
+            delta=($signed({1'b0,cur})-$signed({1'b0,prev})+2)>>>2;
+            offset=chroma ? delta+128-((128*gain)>>>6) :
+                ($signed({1'b0,cur})*64-$signed({1'b0,prev})*gain+128)>>>8;
+            if (offset>127) offset=127;
+            if (offset< -128) offset=-128;
+            estimate_tap={offset[7:0],gain[7:0]};
+        end
+    endfunction
+    integer wi;
+    always @(posedge clk) if (gop_frame_start) begin
+        ref_mean[latched_wr_slot]<=source_mean;
+        for (wi=0;wi<3;wi=wi+1) begin
+            pred_weight[0][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l0[2:0]][10*wi +: 10],wi!=0);
+            pred_weight[1][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l0[5:3]][10*wi +: 10],wi!=0);
+            pred_weight[2][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l1[2:0]][10*wi +: 10],wi!=0);
+            pred_weight[3][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l1[5:3]][10*wi +: 10],wi!=0);
+        end
+    end
     wire col_from_l0 = gop_frame_slice_type!=SLICE_B || ref_pocs[47:32]<=gop_frame_poc;
     wire [2:0] col_slot = col_from_l0 ? ref_l0[2:0] : ref_l1[2:0];
     wire no_backward = (ref_pocs[15:0]<=gop_frame_poc) &&
@@ -713,6 +747,7 @@ module hevc_encoder_top #(
         .cfg_max_th_inter       ({1'b0, eff_rqt_max_depth}),
         .cfg_max_th_intra       ({1'b0, eff_rqt_max_depth}),
         .cfg_amp_en             (eff_inter_amp_en),
+        .wp_p(phase5[3]),.wp_b(phase5[4]),.wp_table(wp_table),
         .cfg_multi(multi_ref || hierarchy),.two_refs(two_refs),
         .hierarchy(hierarchy),.lt_enable(lt_enable),
         .lt_poc(lt_poc),.lt_present(lt_present),.lt_used(lt_used),
@@ -4504,6 +4539,8 @@ module hevc_encoder_top #(
         .rst_n            (rst_n),
         .cache_invalidate (gop_frame_start || (alloc_valid && alloc_ready)),
         .two_refs(two_refs),.alt0(alt0),.alt1(alt1),
+        .wp_active(wp_active),
+        .wp_luma({pred_weight[3][15:0],pred_weight[2][15:0],pred_weight[1][15:0],pred_weight[0][15:0]}),
         .slot_alt0(ref_l0[5:3]),.slot_alt1(ref_l1[5:3]),
         .merge_ref0(merge_ref_l0_s2_flat),.merge_ref1(merge_ref_l1_s2_flat),
         .best_refs(search_refs),
@@ -4617,7 +4654,7 @@ module hevc_encoder_top #(
     wire signed [11:0] mc_cur_mv_l1_x = mc_pu_sel ? latched_cu_pu1_mv_l1_x   : latched_cu_mv_l1_x;
     wire signed [11:0] mc_cur_mv_l1_y = mc_pu_sel ? latched_cu_pu1_mv_l1_y   : latched_cu_mv_l1_y;
 
-    wire mc_bi_same_pass = (mc_cur_dir == 2'd2) && (ref_slot_0 == ref_slot_1) &&
+    wire mc_bi_same_pass = !wp_active && (mc_cur_dir == 2'd2) && (ref_slot_0 == ref_slot_1) &&
                            (mc_cur_mv_x == mc_cur_mv_l1_x) && (mc_cur_mv_y == mc_cur_mv_l1_y);
     wire mc_needs_two_pass = (mc_cur_dir == 2'd2) && !mc_bi_same_pass;
     reg  mc_pass;
@@ -4800,7 +4837,14 @@ module hevc_encoder_top #(
         mc_bi_l0_q <= mc_bi_l0_ram[{win_y_s1[4:0], win_x_s1[4:0]}];
     end
 
-    wire [9:0] pred_inter_val = (mc_needs_two_pass && mc_pass)
+    wire [9:0] weighted_pixel;
+    wp_blend u_wp_final(
+        .pred0(mc_needs_two_pass ? mc_bi_l0_q : interm_val_l0),.pred1(interm_val_l0),
+        .tap0(mc_cur_dir==1 ? pred_weight[2+mc_refs[1]][16*reg_tu_comp +: 16] :
+                               pred_weight[mc_refs[0]][16*reg_tu_comp +: 16]),
+        .tap1(pred_weight[2+mc_refs[1]][16*reg_tu_comp +: 16]),
+        .bi(mc_needs_two_pass),.pixel(weighted_pixel));
+    wire [9:0] pred_inter_val = wp_active ? weighted_pixel : (mc_needs_two_pass && mc_pass)
         ? clip_bd10(($signed({{9{mc_bi_l0_q[15]}}, mc_bi_l0_q}) + $signed({{9{interm_val_l0[15]}}, interm_val_l0}) + 25'sd16) >>> 5)
         : clip_bd10(($signed({{9{interm_val_l0[15]}}, interm_val_l0}) + 25'sd8) >>> 4);
 
@@ -5820,7 +5864,7 @@ module hevc_encoder_top #(
 
     source_reorder #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT)) u_source (
         .clk(clk),.rst_n(rst_n),.start(encode_start),.enable(buffered),
-        .request(source_request),.ready(source_ready),.poc(gop_frame_poc),.play(gop_frame_start),
+        .mean(source_mean),.request(source_request),.ready(source_ready),.poc(gop_frame_poc),.play(gop_frame_start),
         .in_valid(in_valid),.in_ready(in_ready),.pixel({in_pixel_v,in_pixel_u,in_pixel_y}),
         .out_valid(core_in_valid),.out_ready(core_in_ready),
         .sample({core_in_pixel_v,core_in_pixel_u,core_in_pixel_y}),
@@ -8520,6 +8564,7 @@ endmodule
 // Sixteen original pictures follow the eight compact reconstruction slots.
 // Each original uses 32 bits per CTU-raster input sample (including padding).
 module source_reorder #(parameter WIDTH=128,HEIGHT=128)(
+    output wire [29:0] mean,
     input wire clk,rst_n,start,enable,request,play,
     input wire [15:0] poc,
     output wire ready,
@@ -8541,6 +8586,19 @@ module source_reorder #(parameter WIDTH=128,HEIGHT=128)(
     reg [21:0] beat;
     reg [255:0] pixels;
     reg aw_sent,w_sent;
+    reg [29:0] means[0:15];
+    assign mean=means[poc[3:0]];
+    localparam SAMPLES=BEATS*8;
+    reg [34:0] sum[0:2];
+    integer ch;
+    always @(posedge clk) begin
+        for (ch=0;ch<3;ch=ch+1) begin
+            if (start || (state==IDLE && request && !ready)) sum[ch]<=0;
+            if (state==FILL && in_valid) sum[ch]<=sum[ch]+pixel[10*ch +: 10];
+            if (state==RESP && bvalid && beat==BEATS-1)
+                means[captured[3:0]][10*ch +: 10]<=(sum[ch]+SAMPLES/2)/SAMPLES;
+        end
+    end
     assign ready=!enable || (captured>poc && state==IDLE);
     assign capturing=state==FILL || state==WRITE || state==RESP;
     assign in_ready=enable ? state==FILL : out_ready;

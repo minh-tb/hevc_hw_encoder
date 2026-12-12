@@ -41,3 +41,11 @@ Set GOP structure 0x14 to 2 for hierarchical B. Supply CTUs in display order and
 - `python scripts/phase5_gate.py --name 5d --args +GOP=2 +P5=7 +HASH` passed legacy SHA-256 and HM max_diff zero (4,518 bytes, coding order 0,2,1).
 - `python scripts/phase5_sequence.py --name long5d` passed all 33 HM hashes and max_diff zero on a 64×64 ramp in fast mode. HM reported L0 16,0 at POC 32.
 - The Icarus tb_phase5_wrap.sv controller and header test exercised 289 POCs including 144 non-reference leaves and delta_poc_msb_present_flag=1, delta_poc_msb_cycle_lt=1 at POC 256 for anchor 224. This wrap case checks header commands separately from the two-GOP pixel decode.
+
+## 5E
+
+0x34 bits 3 and 4 enable weighted P and B slices independently. Either requests the same original DDR ring described for 5D. The hardware fits a bounded gain from the source means, including CTU padding, with denominator 6 and 8-bit DC offsets. It preserves means for retained pictures independently of the source ring. The table codes both B lists even with zero L1 MVD. Chroma uses the midpoint correction. MC and fractional search weight unclipped prediction values and apply the factor of four to offsets.
+
+- `python scripts/phase5_gate.py --name 5e2 --args +P5=19 +HASH +ZERO_L1` passed both legacy hashes and all HM checksums with max_diff zero (5,460 bytes). This heuristic increased the byte count on this short sample. WP defaults off.
+- `python scripts/phase5_sequence.py --name long5e --frames 17 --args +P5=1f +GOP=2 +ZERO_L1` passed all 17 hashes and max_diff zero.
+- tb_phase5_weight.sv passed 4,000 directed arithmetic comparisons.

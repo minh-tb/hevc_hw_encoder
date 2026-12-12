@@ -22,6 +22,8 @@ module inter_pred_top #(
     input  wire                        cache_invalidate,
 
     // DPB reference slots
+    input wire wp_active,
+    input wire [63:0] wp_luma,
     input wire two_refs,
     input wire [2:0] slot_alt0,slot_alt1,
     input wire [63:0] alt0,alt1,
@@ -420,6 +422,10 @@ module inter_pred_top #(
     wire [6:0] l1_bits_w = l1_flag_w ? l1_b1 : l1_b0;
 
     wire multi=two_refs===1'b1;
+    wire weighted=wp_active===1'b1;
+    wire [15:0] tap0=wp_luma[multi && ref_slot_l0_r==slot_alt0 ? 16 : 0 +: 16];
+    wire [15:0] tap1=wp_luma[multi && ref_slot_l1_r==slot_alt1 ? 48 : 32 +: 16];
+    wire [15:0] tap_current=search_use_l1_slot_r ? tap1 : tap0;
     reg [1:0] ref_pair;
     wire [1:0] next_pair=ref_pair+1'b1;
     wire more_pairs=multi && (ref_pair < (me_slice_b_r && !me_tz_only_r ? 3 : 1));
@@ -461,7 +467,7 @@ module inter_pred_top #(
                    cost_bi_cmp<cost_l0_4tile_cmp && cost_bi_cmp<cost_l1_cmp;
     wire prefer_l1=!me_tz_only_r && me_slice_b_r && cost_l1_cmp<cost_l0_cmp;
     wire [COST_W-1:0] pair_cost=prefer_bi ? cost_bi_cmp : prefer_l1 ? cost_l1_cmp : cost_l0_cmp;
-    wire cur_mrg_bi_same = (cur_mrg_dir == 2'd2) && (merge_slot0 == merge_slot1) &&
+    wire cur_mrg_bi_same = !weighted && (cur_mrg_dir == 2'd2) && (merge_slot0 == merge_slot1) &&
                            (cur_mrg_mv0_x == cur_mrg_mv1_x) && (cur_mrg_mv0_y == cur_mrg_mv1_y);
     wire [3:0]        cur_mrg_bits      = (mrg_idx_r == 3'd4) ? 4'd5 : ({1'b0, mrg_idx_r} + 4'd2);
     wire [27:0]       cur_mrg_rate_prod = {10'd0, me_lambda_r} * {24'd0, cur_mrg_bits};
@@ -729,7 +735,7 @@ module inter_pred_top #(
 
                         if (!me_slice_b_r) begin
                             me_state <= ME_COMPARE;
-                        end else if (ref_slot_l1_r == ref_slot_l0_r) begin
+                        end else if (!weighted && ref_slot_l1_r == ref_slot_l0_r) begin
                             // L1 == L0 reference picture: reuse L0 MV/SAD in 0 extra ME cycles
                             l1_mv_x_r     <= fme_mv_x_w;
                             l1_mv_y_r     <= fme_mv_y_w;
@@ -1144,6 +1150,7 @@ module inter_pred_top #(
         .COST_W           (COST_W),
         .BEST_SAD_W       (COST_W)
     ) u_tz_search (
+        .weighted(weighted),.tap_current(tap_current),
         .clk              (clk),
         .rst_n            (rst_n),
         .search_valid     (tz_start_r),
@@ -1191,6 +1198,7 @@ module inter_pred_top #(
         .BEST_SAD_W       (COST_W),
         .MV_TOTAL_BITS    (MV_QP_W)
     ) u_fme_search (
+        .weighted(weighted),.tap_current(tap_current),.tap0(tap0),
         .clk              (clk),
         .rst_n            (rst_n),
         .fme_start        (fme_start_r),

@@ -44,6 +44,8 @@ module slice_controller #(
     input  wire [2:0]   cfg_max_th_inter,
     input  wire [2:0]   cfg_max_th_intra,
     input  wire         cfg_amp_en,
+    input wire wp_p,wp_b,
+    input wire [191:0] wp_table,
     input wire cfg_multi, two_refs, hierarchy,lt_enable,lt_present,lt_used,
     input wire [15:0] lt_poc,
     input wire [31:0] st_rps,
@@ -229,8 +231,8 @@ module slice_controller #(
         .cfg_cb_qp_off     (latched_pps_cb_off),
         .cfg_cr_qp_off     (latched_pps_cr_off),
         .cfg_slice_chroma_qp_en(latched_slc_cqp_en),
-        .cfg_wp_en         (1'b0),
-        .cfg_wbp_en        (1'b0),
+        .cfg_wp_en         (wp_p),
+        .cfg_wbp_en        (wp_b),
         .cfg_tq_bypass_en  (1'b0),
         .cfg_tiles_en      (1'b0),
         .cfg_wpp_en        (1'b0),
@@ -278,6 +280,17 @@ module slice_controller #(
         .packer_idle   (hdr_packer_idle)
     );
 
+    wire weighted=(latched_slice_type==SLICE_P && wp_p===1'b1) ||
+                  (latched_slice_type==SLICE_B && wp_b===1'b1);
+    reg [1:0] wp_idx;
+    reg [2:0] wp_field;
+    wire [15:0] tap=wp_table[48*wp_idx+16*wp_field[2:1] +: 16];
+    wire signed [31:0] gain_delta=$signed({1'b0,tap[7:0]})-64;
+    // Invert 7-57 for the transmitted chroma delta. Denom=6 gives
+    // (128*w)>>6 = 2*w. The decoded offset is already clipped to 8 bits.
+    wire signed [31:0] syntax_offset=$signed(tap[15:8])+(wp_field>1 ? 2*gain_delta : 0);
+    wire wp_last_ref=wp_idx[0] || !two_refs;
+    wire wp_more_lists=latched_slice_type==SLICE_B && !wp_idx[1];
     reg [4:0] hdr_step;
     reg       hdr_pack_done;
     reg       hdr_step_last;
@@ -358,6 +371,7 @@ module slice_controller #(
                 hdr_next_step  = (latched_slice_type == SLICE_I) ? 5'd8 : 5'd6;
             end
             5'd6: begin // override, B mvd_l1_zero, B collocated_from_l0
+                hdr_next_step=weighted ? 21 : 7;
                 hdr_next_type = CMD_BITS;
                 hdr_next_nbits = latched_slice_type==SLICE_B ? (tmvp_en ? 3 : 2) : 1;
                 hdr_next_val = latched_slice_type!=SLICE_B ? 0 :
@@ -367,13 +381,25 @@ module slice_controller #(
                     hdr_next_val=latched_slice_type!=SLICE_B ? 4'b1010 :
                         tmvp_en ? {7'b1010010,latched_mvd_l1_zero,col_from_l0} :
                                   {7'b1010010,latched_mvd_l1_zero};
-                    hdr_next_step=tmvp_en ? 17 : 7;
+                    hdr_next_step=tmvp_en ? 17 : weighted ? 21 : 7;
                 end
             end
             5'd17: begin // collocated_ref_idx=0
                 hdr_next_type=CMD_UE;
                 hdr_next_val=0;
-                hdr_next_step=7;
+                hdr_next_step=weighted ? 21 : 7;
+            end
+            5'd21: begin hdr_next_type=CMD_UE; hdr_next_val=6; end
+            5'd22: begin hdr_next_type=CMD_SE; hdr_next_val=0; end
+            5'd23: begin // luma flags followed by chroma flags for this list
+                hdr_next_type=CMD_BITS;
+                hdr_next_nbits=two_refs ? 4 : 2;
+                hdr_next_val=15;
+            end
+            5'd24: begin
+                hdr_next_type=CMD_SE;
+                hdr_next_val=wp_field[0] ? syntax_offset : gain_delta;
+                hdr_next_step=(wp_field==5 && wp_last_ref) ? (wp_more_lists ? 23 : 7) : 24;
             end
             5'd7: begin // five_minus_max_num_merge_cand = 0
                 hdr_next_type = CMD_UE;
@@ -646,6 +672,7 @@ module slice_controller #(
                 end
 
                 S_HDR_PACK: begin
+                    wp_idx<=0; wp_field<=0;
                     hdr_bp_init      <= 1'b1;
                     hdr_bp_cmd_valid <= 1'b0;
                     hdr_step         <= 5'd0;
@@ -668,6 +695,12 @@ module slice_controller #(
                             end
                         end else if (hdr_bp_cmd_ready) begin
                             hdr_bp_cmd_valid <= 1'b0;
+                            if (hdr_step==24) begin
+                                if (wp_field==5) begin
+                                    wp_field<=0;
+                                    wp_idx<=wp_last_ref ? 2 : wp_idx+1'b1;
+                                end else wp_field<=wp_field+1'b1;
+                            end
                             if (hdr_step_last)
                                 hdr_pack_done <= 1'b1;
                             else

@@ -25,6 +25,8 @@ module fme_search #(
     parameter COST_W       = 20,                             // 20 default; override 22 for 64x64
     parameter MV_TOTAL_BITS= `MV_TOTAL_BITS                  // 12
 )(
+    input wire weighted,
+    input wire [15:0] tap_current,tap0,
     input  wire                         clk,
     input  wire                         rst_n,
 
@@ -327,6 +329,11 @@ module fme_search #(
     // Single Shared Folded Interpolation Filter (FOLD_MODE = 1 -> 4 FIR lanes)
     // =========================================================================
     wire filter_valid_out;
+    wire [255:0] h14,v14,hv14;
+    wire [255:0] raw14=cur_sel==2 ? hv14 : cur_sel==1 ? v14 : h14;
+    reg [255:0] l0_raw[0:3];
+    wire [159:0] weighted_sad;
+    wire bi_mode=mode_r==2;
     wire [PIXEL_WIDTH*16-1:0] h_out, v_out, hv_out;
 
     hpel_filter_luma #(
@@ -343,7 +350,8 @@ module fme_search #(
         .valid_out    (filter_valid_out),
         .h_out_flat   (h_out),
         .v_out_flat   (v_out),
-        .hv_out_flat  (hv_out)
+        .hv_out_flat  (hv_out),
+        .h_interm_flat(h14),.v_interm_flat(v14),.hv_interm_flat(hv14)
     );
 
     reg [PIXEL_WIDTH*16-1:0] filter_selected;
@@ -361,13 +369,16 @@ module fme_search #(
     genvar gp;
     generate
         for (gp = 0; gp < 16; gp = gp + 1) begin : gen_bi_blend
+            wp_blend unit_wp(.pred0(bi_mode ? l0_raw[tile_idx][16*gp +: 16] : raw14[16*gp +: 16]),
+                .pred1(raw14[16*gp +: 16]),.tap0(bi_mode ? tap0 : tap_current),.tap1(tap_current),
+                .bi(bi_mode),.pixel(weighted_sad[10*gp +: 10]));
             wire [PIXEL_WIDTH:0] sum_p = {1'b0, pred_l0_tile_cur[gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
                                          {1'b0, filter_selected [gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
                                          {{PIXEL_WIDTH{1'b0}}, 1'b1};
             assign bi_avg_selected[gp*PIXEL_WIDTH +: PIXEL_WIDTH] = sum_p[PIXEL_WIDTH:1];
         end
     endgenerate
-    wire [PIXEL_WIDTH*16-1:0] sad_ref_in = (mode_r == 2'd2) ? bi_avg_selected : filter_selected;
+    wire [PIXEL_WIDTH*16-1:0] sad_ref_in = weighted===1'b1 ? weighted_sad : (mode_r == 2'd2) ? bi_avg_selected : filter_selected;
 
     wire        sad_valid_out;
     wire [11:0] tile_sad_val;
@@ -500,7 +511,10 @@ module fme_search #(
             end
 
             if (filter_valid_out && (mode_r == 2'd1)) begin
-                pred_l0_tiles[tile_idx] <= filter_selected;
+                begin
+                    pred_l0_tiles[tile_idx] <= filter_selected;
+                    l0_raw[tile_idx] <= raw14;
+                end
             end
 
             case (state)

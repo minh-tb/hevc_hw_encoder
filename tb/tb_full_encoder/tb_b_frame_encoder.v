@@ -402,7 +402,7 @@ module tb_b_frame_encoder;
         .cfg_aud_enable(TB_AUD_EN),
         .cfg_vui_enable(TB_VUI_EN),
         .cfg_sei_hash_enable(TB_SEI_HASH_EN),
-        .cfg_mvd_l1_zero(TB_MVD_L1_ZERO),
+        .cfg_mvd_l1_zero(TB_MVD_L1_ZERO || $test$plusargs("ZERO_L1")),
         .cfg_db_ctrl_en(TB_DB_CTRL_EN),
         .cfg_rt_fast_mode(TB_RT_FAST_MODE),
         .cfg_sdh_en(TB_SDH_EN),
