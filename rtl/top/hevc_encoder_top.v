@@ -192,6 +192,15 @@ module hevc_encoder_top #(
         else if (encode_start) phase5 <= (^cfg_phase5 === 1'bx) ? 0 : cfg_phase5[15:0];
         if (alloc_valid && alloc_ready) pic_order[alloc_slot] <= alloc_poc;
     end
+    wire hierarchy=cfg_gop_structure==2;
+    wire lt_enable=hierarchy && phase5[2];
+    wire [31:0] st_rps;
+    wire [5:0] st_length;
+    wire lt_present,lt_used,source_request,source_ready;
+    wire [15:0] lt_poc;
+    wire buffered=hierarchy;
+    wire core_in_valid, core_in_ready;
+    wire [9:0] core_in_pixel_y,core_in_pixel_u,core_in_pixel_v;
     wire multi_ref=phase5[1];
     wire use_tmvp = phase5[0];
     wire [14:0] ref_l0;
@@ -201,7 +210,7 @@ module hevc_encoder_top #(
     wire two_refs=ref_l0_count==2;
     wire [63:0] ref_pocs = {pic_order[ref_l1[5:3]], pic_order[ref_l1[2:0]],
                             pic_order[ref_l0[5:3]], pic_order[ref_l0[2:0]]};
-    wire [3:0] ref_long = 4'b0000;
+    wire [3:0] ref_long = {2'b00,lt_used,1'b0};
     wire col_from_l0 = gop_frame_slice_type!=SLICE_B || ref_pocs[47:32]<=gop_frame_poc;
     wire [2:0] col_slot = col_from_l0 ? ref_l0[2:0] : ref_l1[2:0];
     wire no_backward = (ref_pocs[15:0]<=gop_frame_poc) &&
@@ -552,7 +561,10 @@ module hevc_encoder_top #(
     ) u_gop_controller (
         .clk              (clk),
         .rst_n            (rst_n),
-        .multi_ref(multi_ref),
+        .multi_ref(multi_ref),.lt_enable(lt_enable),.lt_interval(phase5[15:8]),
+        .st_rps(st_rps),.st_length(st_length),.lt_poc(lt_poc),
+        .lt_present(lt_present),.lt_used(lt_used),
+        .source_request(source_request),.source_ready(source_ready),
         .cfg_gop_structure(cfg_gop_structure),
         .encode_start     (encode_start),
         .total_frames     (total_frames),
@@ -675,7 +687,7 @@ module hevc_encoder_top #(
         .clk                (clk),
         .rst_n              (rst_n),
         .frame_start        (gop_frame_start),
-        .frame_poc          (gop_frame_poc[9:0]),
+        .frame_poc          (gop_frame_poc),
         .frame_slice_type   (gop_frame_slice_type),
         .frame_qp           (rc_frame_qp),
         .temporal_id        (gop_temporal_id),
@@ -701,7 +713,10 @@ module hevc_encoder_top #(
         .cfg_max_th_inter       ({1'b0, eff_rqt_max_depth}),
         .cfg_max_th_intra       ({1'b0, eff_rqt_max_depth}),
         .cfg_amp_en             (eff_inter_amp_en),
-        .cfg_multi(multi_ref),.two_refs(two_refs),
+        .cfg_multi(multi_ref || hierarchy),.two_refs(two_refs),
+        .hierarchy(hierarchy),.lt_enable(lt_enable),
+        .lt_poc(lt_poc),.lt_present(lt_present),.lt_used(lt_used),
+        .st_rps(st_rps),.st_length(st_length),
         .cfg_tmvp_en            (use_tmvp),
         .col_from_l0            (col_from_l0),
         .pic_hash_valid     (pic_hash_valid),
@@ -2872,7 +2887,7 @@ module hevc_encoder_top #(
     //-------------------------------------------------------------------------
     // Input CTU Buffer for Inter Prediction & Recon (2-Bank Ping-Pong Original Pixels)
     //-------------------------------------------------------------------------
-    // Dual-bank CTU buffers allow streaming CTU k+1 via in_valid/in_ready
+    // Dual-bank CTU buffers allow streaming CTU k+1 via core_in_valid/core_in_ready
     // concurrently while CTU k undergoes MD, TQ, and Reconstruction.
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_y_ram     [0:(`CTU_LUMA_SAMPLES*2)-1];
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_y_ram_rmd [0:(`CTU_LUMA_SAMPLES*2)-1];
@@ -2916,7 +2931,7 @@ module hevc_encoder_top #(
         me_orig_rd_data <= orig_y_ram_me[{orig_rd_bank, me_orig_rd_addr}];
     end
 
-    wire orig_ctu_load_done = in_valid && in_ready && (orig_write_ptr == 12'd4095);
+    wire orig_ctu_load_done = core_in_valid && core_in_ready && (orig_write_ptr == 12'd4095);
 
     // Phase 3D: Pipelined 1-DSP 64x64 Luma Variance Accumulator for Variance AQ
     reg        var_acc_valid_d1;
@@ -2966,15 +2981,15 @@ module hevc_encoder_top #(
             var_fin_d2       <= 1'b0;
             var_fin_d3       <= 1'b0;
         end else begin
-            if (in_valid && in_ready)
+            if (core_in_valid && core_in_ready)
                 orig_write_ptr <= orig_write_ptr + 12'd1;
 
-            var_acc_valid_d1 <= (in_valid && in_ready);
-            var_acc_first_d1 <= (in_valid && in_ready) && (orig_write_ptr == 12'd0);
-            var_acc_last_d1  <= (in_valid && in_ready) && (orig_write_ptr == 12'd4095);
+            var_acc_valid_d1 <= (core_in_valid && core_in_ready);
+            var_acc_first_d1 <= (core_in_valid && core_in_ready) && (orig_write_ptr == 12'd0);
+            var_acc_last_d1  <= (core_in_valid && core_in_ready) && (orig_write_ptr == 12'd4095);
             var_acc_bank_d1  <= orig_wr_bank;
-            var_px_d1        <= in_pixel_y;
-            var_px_sq_d1     <= {10'd0, in_pixel_y} * {10'd0, in_pixel_y};
+            var_px_d1        <= core_in_pixel_y;
+            var_px_sq_d1     <= {10'd0, core_in_pixel_y} * {10'd0, core_in_pixel_y};
 
             if (var_acc_valid_d1) begin
                 var_sum_y  <= var_sum_y_nxt;
@@ -2997,19 +3012,19 @@ module hevc_encoder_top #(
     end
 
     always @(posedge clk) begin
-        if (in_valid && in_ready) begin
-            orig_y_ram[{orig_wr_bank, orig_write_ptr}]     <= in_pixel_y;
-            orig_y_ram_rmd[{orig_wr_bank, orig_write_ptr}] <= in_pixel_y;
+        if (core_in_valid && core_in_ready) begin
+            orig_y_ram[{orig_wr_bank, orig_write_ptr}]     <= core_in_pixel_y;
+            orig_y_ram_rmd[{orig_wr_bank, orig_write_ptr}] <= core_in_pixel_y;
             case (orig_write_ptr[1:0])
-                2'd0: orig_me_pack_buf[0*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= in_pixel_y;
-                2'd1: orig_me_pack_buf[1*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= in_pixel_y;
-                2'd2: orig_me_pack_buf[2*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= in_pixel_y;
-                2'd3: orig_y_ram_me[{orig_wr_bank, orig_write_ptr[11:2]}] <= {in_pixel_y, orig_me_pack_buf};
+                2'd0: orig_me_pack_buf[0*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= core_in_pixel_y;
+                2'd1: orig_me_pack_buf[1*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= core_in_pixel_y;
+                2'd2: orig_me_pack_buf[2*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= core_in_pixel_y;
+                2'd3: orig_y_ram_me[{orig_wr_bank, orig_write_ptr[11:2]}] <= {core_in_pixel_y, orig_me_pack_buf};
             endcase
-            orig_u_ram[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}]     <= in_pixel_u;
-            orig_u_ram_rmd[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}] <= in_pixel_u;
-            orig_v_ram[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}]     <= in_pixel_v;
-            orig_v_ram_rmd[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}] <= in_pixel_v;
+            orig_u_ram[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}]     <= core_in_pixel_u;
+            orig_u_ram_rmd[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}] <= core_in_pixel_u;
+            orig_v_ram[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}]     <= core_in_pixel_v;
+            orig_v_ram_rmd[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}] <= core_in_pixel_v;
         end
     end
 
@@ -3109,7 +3124,7 @@ module hevc_encoder_top #(
         end
     end
 
-    assign orig_valid = in_valid;
+    assign orig_valid = core_in_valid;
     wire [5:0] active_pred_x = latched_cu_is_intra ? intra_out_x : inter_out_x[5:0];
     wire [5:0] active_pred_y = latched_cu_is_intra ? intra_out_y : inter_out_y[5:0];
     wire       active_pred_last = latched_cu_is_intra ? intra_out_last : inter_out_last;
@@ -3182,7 +3197,7 @@ module hevc_encoder_top #(
         end
     end
     // Accept input pixels whenever the active input ping-pong CTU bank is free
-    assign in_ready   = frame_input_active && !orig_bank_full[orig_wr_bank];
+    assign core_in_ready   = frame_input_active && !orig_bank_full[orig_wr_bank];
 
 
     //-------------------------------------------------------------------------
@@ -5759,6 +5774,74 @@ module hevc_encoder_top #(
         .inloop_ready     (inloop_ready)
     );
 
+    wire  dpb_axi_awvalid;
+    wire  dpb_axi_awready;
+    wire [32:0] dpb_axi_awaddr;
+    wire [7:0] dpb_axi_awlen;
+    wire [2:0] dpb_axi_awsize;
+    wire [1:0] dpb_axi_awburst;
+    wire  dpb_axi_wvalid;
+    wire  dpb_axi_wready;
+    wire [255:0] dpb_axi_wdata;
+    wire [31:0] dpb_axi_wstrb;
+    wire  dpb_axi_wlast;
+    wire  dpb_axi_bvalid;
+    wire  dpb_axi_bready;
+    wire  dpb_axi_arvalid;
+    wire  dpb_axi_arready;
+    wire [32:0] dpb_axi_araddr;
+    wire [7:0] dpb_axi_arlen;
+    wire [2:0] dpb_axi_arsize;
+    wire [1:0] dpb_axi_arburst;
+    wire  dpb_axi_rvalid;
+    wire  dpb_axi_rready;
+    wire [255:0] dpb_axi_rdata;
+    wire  dpb_axi_rlast;
+
+    // Display-order capture runs only between pictures. Replay reads share
+    // the DPB master at burst boundaries with both search and reconstruction.
+    wire capturing,src_awvalid,src_wvalid,src_bready;
+    wire [32:0] src_awaddr,src_araddr;
+    wire [255:0] src_wdata,src_rdata;
+    wire src_arvalid,src_arready,src_rvalid,src_rready;
+    assign axi_awvalid=capturing ? src_awvalid : dpb_axi_awvalid;
+    assign dpb_axi_awready=!capturing && axi_awready;
+    assign axi_awaddr=capturing ? src_awaddr : dpb_axi_awaddr;
+    assign axi_awlen=capturing ? 0 : dpb_axi_awlen;
+    assign axi_awsize=capturing ? 5 : dpb_axi_awsize;
+    assign axi_awburst=capturing ? 1 : dpb_axi_awburst;
+    assign axi_wvalid=capturing ? src_wvalid : dpb_axi_wvalid;
+    assign dpb_axi_wready=!capturing && axi_wready;
+    assign axi_wdata=capturing ? src_wdata : dpb_axi_wdata;
+    assign axi_wstrb=capturing ? 32'hffffffff : dpb_axi_wstrb;
+    assign axi_wlast=capturing ? 1 : dpb_axi_wlast;
+    assign dpb_axi_bvalid=!capturing && axi_bvalid;
+    assign axi_bready=capturing ? src_bready : dpb_axi_bready;
+
+    source_reorder #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT)) u_source (
+        .clk(clk),.rst_n(rst_n),.start(encode_start),.enable(buffered),
+        .request(source_request),.ready(source_ready),.poc(gop_frame_poc),.play(gop_frame_start),
+        .in_valid(in_valid),.in_ready(in_ready),.pixel({in_pixel_v,in_pixel_u,in_pixel_y}),
+        .out_valid(core_in_valid),.out_ready(core_in_ready),
+        .sample({core_in_pixel_v,core_in_pixel_u,core_in_pixel_y}),
+        .capturing(capturing),.awvalid(src_awvalid),.awaddr(src_awaddr),.awready(axi_awready),
+        .wvalid(src_wvalid),.wdata(src_wdata),.wready(axi_wready),.bvalid(axi_bvalid),.bready(src_bready),
+        .arvalid(src_arvalid),.araddr(src_araddr),.arready(src_arready),
+        .rvalid(src_rvalid),.rdata(src_rdata),.rready(src_rready)
+    );
+    axi_read_arbiter u_replay_arb (
+        .clk(clk),.rst_n(rst_n),
+        .p0_arvalid(dpb_axi_arvalid),.p0_arready(dpb_axi_arready),.p0_araddr(dpb_axi_araddr),
+        .p0_arlen(dpb_axi_arlen),.p0_arsize(dpb_axi_arsize),.p0_arburst(dpb_axi_arburst),
+        .p0_rvalid(dpb_axi_rvalid),.p0_rready(dpb_axi_rready),.p0_rdata(dpb_axi_rdata),.p0_rlast(dpb_axi_rlast),
+        .p1_arvalid(src_arvalid),.p1_arready(src_arready),.p1_araddr(src_araddr),
+        .p1_arlen(8'd0),.p1_arsize(3'd5),.p1_arburst(2'd1),
+        .p1_rvalid(src_rvalid),.p1_rready(src_rready),.p1_rdata(src_rdata),.p1_rlast(),
+        .m_arvalid(axi_arvalid),.m_arready(axi_arready),.m_araddr(axi_araddr),
+        .m_arlen(axi_arlen),.m_arsize(axi_arsize),.m_arburst(axi_arburst),
+        .m_rvalid(axi_rvalid),.m_rready(axi_rready),.m_rdata(axi_rdata),.m_rlast(axi_rlast)
+    );
+
     frame_store #(
         .FRAME_WIDTH(FRAME_WIDTH),
         .FRAME_HEIGHT(FRAME_HEIGHT)
@@ -5805,19 +5888,19 @@ module hevc_encoder_top #(
         .cache_y          (),
         .cache_comp       (),
 
-        .axi_awvalid      (axi_awvalid),
-        .axi_awready      (axi_awready),
-        .axi_awaddr       (axi_awaddr),
-        .axi_awlen        (axi_awlen),
-        .axi_awsize       (axi_awsize),
-        .axi_awburst      (axi_awburst),
-        .axi_wvalid       (axi_wvalid),
-        .axi_wready       (axi_wready),
-        .axi_wdata        (axi_wdata),
-        .axi_wstrb        (axi_wstrb),
-        .axi_wlast        (axi_wlast),
-        .axi_bvalid       (axi_bvalid),
-        .axi_bready       (axi_bready),
+        .axi_awvalid      (dpb_axi_awvalid),
+        .axi_awready      (dpb_axi_awready),
+        .axi_awaddr       (dpb_axi_awaddr),
+        .axi_awlen        (dpb_axi_awlen),
+        .axi_awsize       (dpb_axi_awsize),
+        .axi_awburst      (dpb_axi_awburst),
+        .axi_wvalid       (dpb_axi_wvalid),
+        .axi_wready       (dpb_axi_wready),
+        .axi_wdata        (dpb_axi_wdata),
+        .axi_wstrb        (dpb_axi_wstrb),
+        .axi_wlast        (dpb_axi_wlast),
+        .axi_bvalid       (dpb_axi_bvalid),
+        .axi_bready       (dpb_axi_bready),
         .axi_arvalid      (fs_arvalid),
         .axi_arready      (fs_arready),
         .axi_araddr       (fs_araddr),
@@ -5856,16 +5939,16 @@ module hevc_encoder_top #(
         .p1_rdata         (fs_rdata),
         .p1_rlast         (fs_rlast),
         
-        .m_arvalid        (axi_arvalid),
-        .m_arready        (axi_arready),
-        .m_araddr         (axi_araddr),
-        .m_arlen          (axi_arlen),
-        .m_arsize         (axi_arsize),
-        .m_arburst        (axi_arburst),
-        .m_rvalid         (axi_rvalid),
-        .m_rready         (axi_rready),
-        .m_rdata          (axi_rdata),
-        .m_rlast          (axi_rlast)
+        .m_arvalid        (dpb_axi_arvalid),
+        .m_arready        (dpb_axi_arready),
+        .m_araddr         (dpb_axi_araddr),
+        .m_arlen          (dpb_axi_arlen),
+        .m_arsize         (dpb_axi_arsize),
+        .m_arburst        (dpb_axi_arburst),
+        .m_rvalid         (dpb_axi_rvalid),
+        .m_rready         (dpb_axi_rready),
+        .m_rdata          (dpb_axi_rdata),
+        .m_rlast          (dpb_axi_rlast)
     );
 
     //-------------------------------------------------------------------------
@@ -8432,4 +8515,76 @@ module hevc_encoder_top #(
         end
     end
 
+endmodule
+
+// Sixteen original pictures follow the eight compact reconstruction slots.
+// Each original uses 32 bits per CTU-raster input sample (including padding).
+module source_reorder #(parameter WIDTH=128,HEIGHT=128)(
+    input wire clk,rst_n,start,enable,request,play,
+    input wire [15:0] poc,
+    output wire ready,
+    input wire in_valid,out_ready,
+    output wire in_ready,out_valid,
+    input wire [29:0] pixel,
+    output wire [29:0] sample,
+    output wire capturing,awvalid,wvalid,bready,arvalid,rready,
+    output wire [32:0] awaddr,araddr,
+    output reg [255:0] wdata,
+    input wire awready,wready,bvalid,arready,rvalid,
+    input wire [255:0] rdata
+);
+    localparam BASE=24*WIDTH*HEIGHT;
+    localparam BEATS=((WIDTH+63)/64)*((HEIGHT+63)/64)*512;
+    localparam IDLE=0,FILL=1,WRITE=2,RESP=3,READ=4,WAIT_R=5,OUTPUT_PIX=6;
+    reg [2:0] state,lane;
+    reg [15:0] captured;
+    reg [21:0] beat;
+    reg [255:0] pixels;
+    reg aw_sent,w_sent;
+    assign ready=!enable || (captured>poc && state==IDLE);
+    assign capturing=state==FILL || state==WRITE || state==RESP;
+    assign in_ready=enable ? state==FILL : out_ready;
+    assign out_valid=enable ? state==OUTPUT_PIX : in_valid;
+    assign sample=enable ? pixels[29:0] : pixel;
+    assign awaddr=BASE+(captured[3:0]*BEATS+beat)*32;
+    assign araddr=BASE+(poc[3:0]*BEATS+beat)*32;
+    assign awvalid=state==WRITE && !aw_sent;
+    assign wvalid=state==WRITE && !w_sent;
+    assign bready=state==RESP;
+    assign arvalid=state==READ;
+    assign rready=state==WAIT_R;
+    always @(posedge clk) begin
+        if (!rst_n || start) begin
+            state<=IDLE; captured<=0; beat<=0; lane<=0; aw_sent<=0; w_sent<=0;
+        end else if (enable) case(state)
+            IDLE: if (play) state<=READ;
+                  else if (request && !ready) state<=FILL;
+            FILL: if (in_valid) begin
+                wdata[lane*32 +: 32]<={2'b0,pixel};
+                lane<=lane+1'b1;
+                if (lane==7) begin state<=WRITE; aw_sent<=0; w_sent<=0; end
+            end
+            WRITE: begin
+                if (awready) aw_sent<=1;
+                if (wready) w_sent<=1;
+                if ((aw_sent || awready) && (w_sent || wready)) state<=RESP;
+            end
+            RESP: if (bvalid) begin
+                if (beat==BEATS-1) begin
+                    beat<=0; captured<=captured+1'b1; state<=IDLE;
+                end else begin beat<=beat+1'b1; state<=FILL; end
+            end
+            READ: if (arready) state<=WAIT_R;
+            WAIT_R: if (rvalid) begin pixels<=rdata; state<=OUTPUT_PIX; end
+            OUTPUT_PIX: if (out_ready) begin
+                pixels<=pixels>>32;
+                lane<=lane+1'b1;
+                if (lane==7) begin
+                    if (beat==BEATS-1) begin beat<=0; state<=IDLE; end
+                    else begin beat<=beat+1'b1; state<=READ; end
+                end
+            end
+            default: state<=IDLE;
+        endcase
+    end
 endmodule

@@ -31,3 +31,13 @@ Run `python scripts/phase5_gate.py --name 5b --args +P5=1 +HASH`. HM 18.0 verifi
 0x34 bit 1 enables two active references when available. The low-delay inline RPS retains POC−1 and POC−2. The ME engine reuses the original block and searches each reference pair serially. The selected pair follows AMVP, Merge, sub-PU, CU64, CABAC, MC and neighbor state. Deblocking compares the physical slot IDs with a separate inactive bit. The predictor bench tb_phase5_rotation.sv passed both lists with zeroIdx 0,1,0,0,0.
 
 Run `python scripts/phase5_gate.py --name 5c --args +P5=3 +HASH`. HM 18.0 verified 4,462 bytes, checksums and max_diff zero including B-slice ref_idx_l0=1. The legacy SHA-256 checks passed. The longest observed CTU took 3,476,841 cycles. The multi-reference CTU duration watchdog allows four search pairs. Backpressure watchdogs keep the legacy limits.
+
+## 5D
+
+Set GOP structure 0x14 to 2 for hierarchical B. Supply CTUs in display order and respect ready continuously, including across input pictures. Hardware buffers up to 16 originals at byte offset 24×width×height. Reserve 16×16384×ceil(width/64)×ceil(height/64) additional bytes on the same master. The scheduler encodes the largest complete power-of-two group up to 16 and repeats for the tail. The generator in scripts/gen_phase5_gop.py computes ST retention from the future bracket endpoints.
+
+0x34 bit 2 retains the first group base as an LT anchor starting in the next group. Bits 15:8 select retention in groups (0 or 1 selects two). Enable bit 1 for second-reference search on the P anchor. VPS and SPS signal five temporal layers with inferred equal buffering minus one of 7 and reorder limit 4. The level is 5.1 up to 6,684,672 luma samples and 6.0 above this threshold within the supported dimensions. Temporal layer 4 uses TRAIL_N.
+
+- `python scripts/phase5_gate.py --name 5d --args +GOP=2 +P5=7 +HASH` passed legacy SHA-256 and HM max_diff zero (4,518 bytes, coding order 0,2,1).
+- `python scripts/phase5_sequence.py --name long5d` passed all 33 HM hashes and max_diff zero on a 64×64 ramp in fast mode. HM reported L0 16,0 at POC 32.
+- The Icarus tb_phase5_wrap.sv controller and header test exercised 289 POCs including 144 non-reference leaves and delta_poc_msb_present_flag=1, delta_poc_msb_cycle_lt=1 at POC 256 for anchor 224. This wrap case checks header commands separately from the two-GOP pixel decode.

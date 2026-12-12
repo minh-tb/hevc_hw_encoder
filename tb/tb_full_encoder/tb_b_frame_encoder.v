@@ -196,7 +196,7 @@ module tb_b_frame_encoder;
     localparam FRAME_PIXELS_C  = (TB_WIDTH / 2) * (TB_HEIGHT / 2);
     localparam CHROMA_WIDTH    = TB_WIDTH / 2;
     localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
-    localparam DRAM_ADDR_BITS  = (TB_WIDTH * TB_HEIGHT > 65536) ? 24 : 20;
+    localparam DRAM_ADDR_BITS  = $clog2(24*TB_WIDTH*TB_HEIGHT + 16*TOTAL_CTUS*16384);
     localparam DRAM_WORDS      = (1 << (DRAM_ADDR_BITS - 5));
 
 `ifdef CFG_CROP_RIGHT
@@ -340,6 +340,8 @@ module tb_b_frame_encoder;
     localparam [5:0] TB_BASE_QP = CFG_QP;
 `endif
 
+    reg [1:0] sim_gop;
+    initial if (!$value$plusargs("GOP=%d",sim_gop)) sim_gop=`DEFAULT_GOP_STRUCTURE;
     reg [31:0] tb_phase5;
     initial if (!$value$plusargs("P5=%h",tb_phase5)) tb_phase5=0;
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
@@ -389,7 +391,7 @@ module tb_b_frame_encoder;
         .axi_rlast(axi_rlast),
         .frame_done(frame_done),
         .cfg_base_qp(TB_BASE_QP),
-        .cfg_gop_structure(`DEFAULT_GOP_STRUCTURE),
+        .cfg_gop_structure(sim_gop),
         .cfg_rc_enable(CFG_RC[0]),
         .cfg_target_bitrate_kbps(CFG_BITRATE),
 `ifdef CFG_SAO_ENABLE
@@ -594,7 +596,7 @@ module tb_b_frame_encoder;
             end
 
             // Wait for Frame completion before starting next frame, except for the last frame
-            if (f_idx < TOTAL_FRAMES - 1) begin
+            if (sim_gop!=2 && f_idx < TOTAL_FRAMES - 1) begin
                 while (!frame_done) @(posedge clk);
                 @(posedge clk);
             end

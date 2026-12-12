@@ -15,7 +15,7 @@ module slice_controller #(
     input  wire         rst_n,
 
     input  wire         frame_start,
-    input  wire [9:0]   frame_poc,
+    input  wire [15:0]  frame_poc,
     input  wire [1:0]   frame_slice_type,
     input  wire [5:0]   frame_qp,
     input  wire [2:0]   temporal_id,
@@ -44,7 +44,10 @@ module slice_controller #(
     input  wire [2:0]   cfg_max_th_inter,
     input  wire [2:0]   cfg_max_th_intra,
     input  wire         cfg_amp_en,
-    input wire cfg_multi, two_refs,
+    input wire cfg_multi, two_refs, hierarchy,lt_enable,lt_present,lt_used,
+    input wire [15:0] lt_poc,
+    input wire [31:0] st_rps,
+    input wire [5:0] st_length,
     input  wire         cfg_tmvp_en,
     input  wire         col_from_l0,
     input  wire         pic_hash_valid,
@@ -133,7 +136,8 @@ module slice_controller #(
     reg  [1:0]  latched_slice_type;
     reg  [5:0]  latched_nal_type;
     reg  [2:0]  latched_temporal_id;
-    reg  [9:0]  latched_poc;
+    reg  [15:0] latched_poc;
+    wire [7:0] lt_msb_cycle=latched_poc[15:8]-lt_poc[15:8];
     reg  [5:0]  latched_qp;
     reg         latched_sao_enable;
     reg         latched_aud_en;
@@ -210,7 +214,8 @@ module slice_controller #(
         .cfg_amp_en        (latched_amp_en),
         .cfg_sao_en        (1'b1),
         .cfg_pcm_en        (1'b0),
-        .cfg_ltrp_en       (1'b0),
+        .cfg_ltrp_en       (lt_enable),
+        .cfg_hierarchy     (hierarchy),
         .cfg_multi         (cfg_multi),
         .cfg_tmvp_en       (tmvp_en),
         .cfg_dep_slice_en  (1'b0),
@@ -314,12 +319,31 @@ module slice_controller #(
                 hdr_next_type = CMD_BITS;
                 hdr_next_nbits = tmvp_en ? 6'd2 : 6'd1;
                 hdr_next_val = tmvp_en ? 32'd3 : 32'd1;
-                if (cfg_multi) begin
+                if (hierarchy) begin
+                    hdr_next_nbits=st_length;
+                    hdr_next_val=st_rps;
+                    hdr_next_step=lt_enable ? 18 : tmvp_en ? 16 : 5;
+                end else if (cfg_multi) begin
                     // st_sps_flag=0, ue(num_negative), ue(0), {ue(0),used} per delta.
                     hdr_next_nbits=two_refs ? 9 : 7;
                     hdr_next_val=two_refs ? 9'b001111111 : 7'b0010111;
                     hdr_next_step=tmvp_en ? 16 : 5;
                 end
+            end
+            5'd18: begin // num_long_term_pics, no SPS entries
+                hdr_next_type=CMD_UE;
+                hdr_next_val=lt_present;
+                hdr_next_step=lt_present ? 19 : tmvp_en ? 16 : 5;
+            end
+            5'd19: begin // poc_lsb_lt, used_by_curr_pic_lt_flag, delta_poc_msb_present_flag
+                hdr_next_type=CMD_BITS;
+                hdr_next_nbits=10;
+                hdr_next_val={lt_poc[7:0],lt_used,1'b1};
+            end
+            5'd20: begin // explicitly identify the anchor across POC LSB wrap
+                hdr_next_type=CMD_UE;
+                hdr_next_val=lt_msb_cycle;
+                hdr_next_step=tmvp_en ? 16 : 5;
             end
             5'd16: begin // slice_temporal_mvp_enabled_flag
                 hdr_next_type=CMD_BITS;
@@ -547,12 +571,12 @@ module slice_controller #(
                     nal_start       <= 1'b1;
                     psw_aud_req     <= 1'b1;
                     out_nal_type    <= 6'd35; // NAL_AUD_NUT
-                    out_temporal_id <= 3'd0;
+                    out_temporal_id <= latched_temporal_id;
                 end
 
                 S_AUD_SEND: begin
                     out_nal_type    <= 6'd35;
-                    out_temporal_id <= 3'd0;
+                    out_temporal_id <= latched_temporal_id;
                     if (psw_aud_done) nal_end <= 1'b1;
                 end
 
