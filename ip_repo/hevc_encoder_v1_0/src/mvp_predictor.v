@@ -34,6 +34,11 @@ module mvp_predictor #(
     input  wire clk,
     input  wire rst_n,
     input  wire valid_in,
+    input  wire temporal_enable, no_backward, col_from_l0,
+    input  wire [15:0] cur_poc, col_poc,
+    input  wire [63:0] ref_pocs,
+    input  wire [3:0] ref_long,
+    input  wire [83:0] col_br, col_ctr,
 
     // Target L0 reference index for AMVP candidate matching
     input  wire [RIF_W-1:0]       target_ref_idx,
@@ -144,6 +149,257 @@ module mvp_predictor #(
     endfunction
 
     // =========================================================================
+    // V11 equations 8-179..183 and 8-205..209. Reciprocal constants
+    // are elaborated once. Signed division by td truncates toward zero.
+    function automatic signed [15:0] scale_mv;
+        input signed [15:0] mv;
+        input signed [16:0] diff_col,diff_cur;
+        integer td,tb,tx,factor,product,value;
+        begin
+            td=diff_col < -128 ? -128 : diff_col>127 ? 127 : diff_col;
+            tb=diff_cur < -128 ? -128 : diff_cur>127 ? 127 : diff_cur;
+            case (td<0 ? -td : td)
+                1: tx=16384;
+                2: tx=8192;
+                3: tx=5461;
+                4: tx=4096;
+                5: tx=3277;
+                6: tx=2731;
+                7: tx=2341;
+                8: tx=2048;
+                9: tx=1820;
+                10: tx=1638;
+                11: tx=1489;
+                12: tx=1365;
+                13: tx=1260;
+                14: tx=1170;
+                15: tx=1092;
+                16: tx=1024;
+                17: tx=964;
+                18: tx=910;
+                19: tx=862;
+                20: tx=819;
+                21: tx=780;
+                22: tx=745;
+                23: tx=712;
+                24: tx=683;
+                25: tx=655;
+                26: tx=630;
+                27: tx=607;
+                28: tx=585;
+                29: tx=565;
+                30: tx=546;
+                31: tx=529;
+                32: tx=512;
+                33: tx=496;
+                34: tx=482;
+                35: tx=468;
+                36: tx=455;
+                37: tx=443;
+                38: tx=431;
+                39: tx=420;
+                40: tx=410;
+                41: tx=400;
+                42: tx=390;
+                43: tx=381;
+                44: tx=372;
+                45: tx=364;
+                46: tx=356;
+                47: tx=349;
+                48: tx=341;
+                49: tx=334;
+                50: tx=328;
+                51: tx=321;
+                52: tx=315;
+                53: tx=309;
+                54: tx=303;
+                55: tx=298;
+                56: tx=293;
+                57: tx=287;
+                58: tx=282;
+                59: tx=278;
+                60: tx=273;
+                61: tx=269;
+                62: tx=264;
+                63: tx=260;
+                64: tx=256;
+                65: tx=252;
+                66: tx=248;
+                67: tx=245;
+                68: tx=241;
+                69: tx=237;
+                70: tx=234;
+                71: tx=231;
+                72: tx=228;
+                73: tx=224;
+                74: tx=221;
+                75: tx=218;
+                76: tx=216;
+                77: tx=213;
+                78: tx=210;
+                79: tx=207;
+                80: tx=205;
+                81: tx=202;
+                82: tx=200;
+                83: tx=197;
+                84: tx=195;
+                85: tx=193;
+                86: tx=191;
+                87: tx=188;
+                88: tx=186;
+                89: tx=184;
+                90: tx=182;
+                91: tx=180;
+                92: tx=178;
+                93: tx=176;
+                94: tx=174;
+                95: tx=172;
+                96: tx=171;
+                97: tx=169;
+                98: tx=167;
+                99: tx=165;
+                100: tx=164;
+                101: tx=162;
+                102: tx=161;
+                103: tx=159;
+                104: tx=158;
+                105: tx=156;
+                106: tx=155;
+                107: tx=153;
+                108: tx=152;
+                109: tx=150;
+                110: tx=149;
+                111: tx=148;
+                112: tx=146;
+                113: tx=145;
+                114: tx=144;
+                115: tx=142;
+                116: tx=141;
+                117: tx=140;
+                118: tx=139;
+                119: tx=138;
+                120: tx=137;
+                121: tx=135;
+                122: tx=134;
+                123: tx=133;
+                124: tx=132;
+                125: tx=131;
+                126: tx=130;
+                127: tx=129;
+                128: tx=128;
+                default: tx=0;
+            endcase
+            if (td<0) tx=-tx;
+            factor=(tb*tx+32) >>> 6;
+            if (factor < -4096) factor=-4096;
+            if (factor > 4095) factor=4095;
+            product=factor*mv;
+            value=product<0 ? -(((-product)+127)>>>8) : ((product+127)>>>8);
+            if (td==0 || diff_col==diff_cur) scale_mv=mv;
+            else if (value < -32768) scale_mv=16'h8000;
+            else if (value > 32767) scale_mv=16'h7fff;
+            else scale_mv=value[15:0];
+        end
+    endfunction
+
+    // A record contains two {valid,long_term,reference_poc,mvx,mvy} tuples.
+    // For BI the collocated MV list is LX for low delay, otherwise LN where
+    // N equals collocated_from_l0_flag (V11 8.5.3.2.9).
+    function automatic [41:0] col_entry;
+        input [83:0] pair;
+        input lx;
+        input nb,from0;
+        reg pick1;
+        begin
+            pick1=!pair[41] || (pair[83] && (nb ? lx : from0));
+            col_entry=pick1 ? pair[83:42] : pair[41:0];
+        end
+    endfunction
+    function automatic [32:0] temporal_candidate;
+        input [1:0] target;
+        input [83:0] br,ctr;
+        input nb,from0;
+        input [15:0] poc,colpoc,targetpoc;
+        input lt,enable;
+        reg [41:0] entry;
+        reg signed [16:0] td,tb;
+        reg signed [15:0] x,y;
+        begin
+            entry=col_entry(br,target[1],nb,from0);
+            if (!entry[41] || entry[40]!=lt) entry=col_entry(ctr,target[1],nb,from0);
+            td=$signed({1'b0,colpoc})-$signed({1'b0,entry[39:24]});
+            tb=$signed({1'b0,poc})-$signed({1'b0,targetpoc});
+            x=$signed(entry[23:12]); y=$signed(entry[11:0]);
+            if (!lt) begin x=scale_mv(x,td,tb); y=scale_mv(y,td,tb); end
+            temporal_candidate=enable && entry[41] && entry[40]==lt ? {1'b1,x,y} : 33'd0;
+        end
+    endfunction
+    wire t_en = temporal_enable===1'b1;
+    wire [32:0] col0=temporal_candidate(0,col_br,col_ctr,no_backward,col_from_l0,
+                            cur_poc,col_poc,ref_pocs[15:0],ref_long[0],t_en);
+    wire [32:0] col1=temporal_candidate(2,col_br,col_ctr,no_backward,col_from_l0,
+                            cur_poc,col_poc,ref_pocs[47:32],ref_long[2],t_en && eff_slice_b);
+
+    // Exact POC matches precede scaled matches. Prefer the target list at
+    // each location. HEVC sets isScaledFlagLX on A availability, even
+    // when the only A motion is incompatible with the requested LT class.
+    function automatic [63:0] predictor_pair;
+        input [1:0] target;
+        input [32:0] temporal;
+        input [63:0] pocs;
+        input [3:0] lt;
+        input [15:0] poc;
+        input [4:0] pred0,pred1;
+        input [RIF_W*5-1:0] idx0,idx1;
+        input [MV_W*5-1:0] x0,y0,x1,y1;
+        integer k,i,list;
+        reg [1:0] source,sa,sb;
+        reg [15:0] goal;
+        reg [31:0] a,b;
+        reg va,vb,scaled_a,valid;
+        reg signed [15:0] vx,vy;
+        reg signed [16:0] td,tb;
+        begin
+            goal=pocs[16*target +: 16];
+            a=0; b=0; va=0; vb=0; sa=target; sb=target;
+            scaled_a=|(pred0[1:0] | pred1[1:0]);
+            // A exact, A scaled, B exact, B scaled.
+            for (k=0;k<20;k=k+1) begin
+                case (k)
+                    0,1,4,5: i=NBR_A0;
+                    2,3,6,7: i=NBR_A1;
+                    8,9,14,15: i=NBR_B0;
+                    10,11,16,17: i=NBR_B1;
+                    default: i=NBR_B2;
+                endcase
+                list=target[1] ^ k[0];
+                source={list[0],(list ? idx1[i*RIF_W] : idx0[i*RIF_W])};
+                valid=(list ? pred1[i] : pred0[i]) &&
+                    ((k<4 || (k>=8 && k<14)) ? pocs[16*source +: 16]==goal : lt[source]==lt[target]);
+                vx=list ? $signed(x1[i*MV_W +: MV_W]) : $signed(x0[i*MV_W +: MV_W]);
+                vy=list ? $signed(y1[i*MV_W +: MV_W]) : $signed(y0[i*MV_W +: MV_W]);
+                if (k==14 && !scaled_a && vb) begin a=b; sa=sb; va=1; vb=0; end
+                if (valid && k<8 && !va) begin a={vx,vy}; va=1; sa=source; end
+                if (valid && k>=8 && !vb && (k<14 || !scaled_a)) begin b={vx,vy}; vb=1; sb=source; end
+            end
+            // Only one of A or B needs a distance multiplier.
+            td=$signed({1'b0,poc})-$signed({1'b0,pocs[(scaled_a ? sa : sb)*16 +: 16]});
+            tb=$signed({1'b0,poc})-$signed({1'b0,goal});
+            {vx,vy}=scaled_a ? a : b;
+            if (!lt[target]) begin vx=scale_mv(vx,td,tb); vy=scale_mv(vy,td,tb); end
+            if (scaled_a) a={vx,vy}; else b={vx,vy};
+            if (va && vb && a==b) vb=0;
+            if (!va && vb) begin a=b; va=1; vb=0; end
+            if (!va) begin a=temporal[31:0]; b=0; end
+            else if (!vb) b=temporal[31:0];
+            predictor_pair={b,a};
+        end
+    endfunction
+    wire [63:0] p0_pair=predictor_pair(0,col0,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+        nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
+    wire [63:0] p1_pair=predictor_pair(2,col1,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+        nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
+
     // Stage 1A: Dual-List AMVP Derivation (L0 & L1)
     // Checks same list unscaled first, then opposite list unscaled when same_ref_poc
     // =========================================================================
@@ -235,6 +491,12 @@ module mvp_predictor #(
             end
         end else if (l1_c1_found) begin
             amvp_l1_out0_x = l1_c1_x; amvp_l1_out0_y = l1_c1_y;
+        end
+        if (t_en) begin
+            amvp_l0_out0_x=p0_pair[31:16]; amvp_l0_out0_y=p0_pair[15:0];
+            amvp_l0_out1_x=p0_pair[63:48]; amvp_l0_out1_y=p0_pair[47:32];
+            amvp_l1_out0_x=p1_pair[31:16]; amvp_l1_out0_y=p1_pair[15:0];
+            amvp_l1_out1_x=p1_pair[63:48]; amvp_l1_out1_y=p1_pair[47:32];
         end
     end
 
@@ -345,6 +607,14 @@ module mvp_predictor #(
             mc_lx[mc_cnt] = leg_x[NBR_B2]; mc_ly[mc_cnt] = leg_y[NBR_B2]; mc_lr[mc_cnt] = leg_r[NBR_B2];
             mc_hl0[mc_cnt] = has_l0[NBR_B2]; mc_hl1[mc_cnt] = has_l1[NBR_B2]; mc_v[mc_cnt] = 1'b1;
             mc_cnt = mc_cnt + 3'd1;
+        end
+        if ((col0[32] || col1[32]) && mc_cnt<N_MERGE) begin
+            mc0_x[mc_cnt]=col0[31:16]; mc0_y[mc_cnt]=col0[15:0];
+            mc1_x[mc_cnt]=col1[31:16]; mc1_y[mc_cnt]=col1[15:0];
+            mc_hl0[mc_cnt]=col0[32]; mc_hl1[mc_cnt]=col1[32];
+            mc_lx[mc_cnt]=col0[32] ? col0[31:16] : col1[31:16];
+            mc_ly[mc_cnt]=col0[32] ? col0[15:0] : col1[15:0];
+            mc_v[mc_cnt]=1'b1; mc_cnt=mc_cnt+1'b1;
         end
     end
 

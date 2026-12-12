@@ -44,6 +44,8 @@ module slice_controller #(
     input  wire [2:0]   cfg_max_th_inter,
     input  wire [2:0]   cfg_max_th_intra,
     input  wire         cfg_amp_en,
+    input  wire         cfg_tmvp_en,
+    input  wire         col_from_l0,
     input  wire         pic_hash_valid,
     input  wire [31:0]  pic_hash_y,
     input  wire [31:0]  pic_hash_cb,
@@ -100,6 +102,7 @@ module slice_controller #(
     wire eff_aud_en      = (cfg_aud_enable === 1'b1);
     wire eff_vui_en      = (cfg_vui_enable === 1'b1);
     wire eff_sei_hash_en = (cfg_sei_hash_enable === 1'b1);
+    wire tmvp_en = cfg_tmvp_en === 1'b1;
     wire eff_mvd_l1_zero = (cfg_mvd_l1_zero === 1'b1);
     wire eff_db_ctrl_en  = (cfg_db_ctrl_en === 1'b1);
     wire eff_sdh_en      = (cfg_sdh_en === 1'b1);
@@ -207,7 +210,7 @@ module slice_controller #(
         .cfg_sao_en        (1'b1),
         .cfg_pcm_en        (1'b0),
         .cfg_ltrp_en       (1'b0),
-        .cfg_tmvp_en       (1'b0),
+        .cfg_tmvp_en       (tmvp_en),
         .cfg_dep_slice_en  (1'b0),
         .cfg_sdh_en        (latched_sdh_en),
         .cfg_num_ref_l0_m1 (4'd0),
@@ -305,10 +308,10 @@ module slice_controller #(
                 hdr_next_nbits = 6'd8;
                 hdr_next_val   = {24'd0, latched_poc[7:0]};
             end
-            5'd4: begin // short_term_ref_pic_set_sps_flag = 1
-                hdr_next_type  = CMD_BITS;
-                hdr_next_nbits = 6'd1;
-                hdr_next_val   = 32'd1;
+            5'd4: begin // SPS RPS selection followed by slice_temporal_mvp_enabled_flag
+                hdr_next_type = CMD_BITS;
+                hdr_next_nbits = tmvp_en ? 6'd2 : 6'd1;
+                hdr_next_val = tmvp_en ? 32'd3 : 32'd1;
             end
             5'd5: begin // slice_sao_luma_flag, slice_sao_chroma_flag
                 hdr_next_type  = CMD_BITS;
@@ -316,10 +319,11 @@ module slice_controller #(
                 hdr_next_val   = {30'd0, {2{latched_sao_enable}}};
                 hdr_next_step  = (latched_slice_type == SLICE_I) ? 5'd8 : 5'd6;
             end
-            5'd6: begin // num_ref_idx_active_override_flag=0 (+ mvd_l1_zero_flag in B-slice)
-                hdr_next_type  = CMD_BITS;
-                hdr_next_nbits = (latched_slice_type == SLICE_B) ? 6'd2 : 6'd1;
-                hdr_next_val   = (latched_slice_type == SLICE_B) ? {30'd0, 1'b0, latched_mvd_l1_zero} : 32'd0;
+            5'd6: begin // override, B mvd_l1_zero, B collocated_from_l0
+                hdr_next_type = CMD_BITS;
+                hdr_next_nbits = latched_slice_type==SLICE_B ? (tmvp_en ? 3 : 2) : 1;
+                hdr_next_val = latched_slice_type!=SLICE_B ? 0 :
+                    tmvp_en ? {30'b0,latched_mvd_l1_zero,col_from_l0} : {31'b0,latched_mvd_l1_zero};
             end
             5'd7: begin // five_minus_max_num_merge_cand = 0
                 hdr_next_type = CMD_UE;

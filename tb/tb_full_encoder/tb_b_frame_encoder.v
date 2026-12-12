@@ -340,6 +340,8 @@ module tb_b_frame_encoder;
     localparam [5:0] TB_BASE_QP = CFG_QP;
 `endif
 
+    reg [31:0] tb_phase5;
+    initial if (!$value$plusargs("P5=%h",tb_phase5)) tb_phase5=0;
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
     hevc_encoder_top #(
         .FRAME_WIDTH         (TB_WIDTH),
@@ -413,6 +415,7 @@ module tb_b_frame_encoder;
         .cfg_sub_pu_en(TB_SUB_PU_EN),
         .cfg_amp_en(TB_AMP_EN),
         .cfg_bup_rdo_en(TB_BUP_RDO_EN),
+        .cfg_phase5(tb_phase5),
         .cfg_cu64_skip_en(TB_CU64_SKIP_EN),
         .cfg_db_beta_offset_div2(TB_DB_BETA_OFF),
         .cfg_db_tc_offset_div2(TB_DB_TC_OFF),

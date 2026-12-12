@@ -103,6 +103,7 @@ module hevc_encoder_top #(
     input  wire         cfg_sub_pu_en,
     input  wire         cfg_amp_en,
     input  wire         cfg_bup_rdo_en,
+    input  wire [31:0]  cfg_phase5,
     input  wire         cfg_cu64_skip_en,
     input  wire signed [3:0] cfg_db_beta_offset_div2,
     input  wire signed [3:0] cfg_db_tc_offset_div2,
@@ -184,10 +185,27 @@ module hevc_encoder_top #(
             latched_wr_slot <= alloc_slot;
     end
 
+    reg [15:0] phase5;
+    reg [15:0] pic_order [0:7];
+    always @(posedge clk) begin
+        if (!rst_n) phase5 <= 0;
+        else if (encode_start) phase5 <= (^cfg_phase5 === 1'bx) ? 0 : cfg_phase5[15:0];
+        if (alloc_valid && alloc_ready) pic_order[alloc_slot] <= alloc_poc;
+    end
+    wire use_tmvp = phase5[0];
     wire [14:0] ref_l0;
     wire [14:0] ref_l1;
     wire [2:0]  ref_l0_count;
     wire [2:0]  ref_l1_count;
+    wire [63:0] ref_pocs = {pic_order[ref_l1[5:3]], pic_order[ref_l1[2:0]],
+                            pic_order[ref_l0[5:3]], pic_order[ref_l0[2:0]]};
+    wire [3:0] ref_long = 4'b0000;
+    wire col_from_l0 = gop_frame_slice_type!=SLICE_B || ref_pocs[47:32]<=gop_frame_poc;
+    wire [2:0] col_slot = col_from_l0 ? ref_l0[2:0] : ref_l1[2:0];
+    wire no_backward = (ref_pocs[15:0]<=gop_frame_poc) &&
+        (ref_l0_count<2 || ref_pocs[31:16]<=gop_frame_poc) &&
+        (ref_l1_count==0 || ref_pocs[47:32]<=gop_frame_poc) &&
+        (ref_l1_count<2 || ref_pocs[63:48]<=gop_frame_poc);
     
     wire [`FRAME_DIM_WIDTH-1:0] frame_width_px;
     wire [`FRAME_DIM_WIDTH-1:0] frame_height_px;
@@ -680,6 +698,8 @@ module hevc_encoder_top #(
         .cfg_max_th_inter       ({1'b0, eff_rqt_max_depth}),
         .cfg_max_th_intra       ({1'b0, eff_rqt_max_depth}),
         .cfg_amp_en             (eff_inter_amp_en),
+        .cfg_tmvp_en            (use_tmvp),
+        .col_from_l0            (col_from_l0),
         .pic_hash_valid     (pic_hash_valid),
         .pic_hash_y         (pic_hash_y),
         .pic_hash_cb        (pic_hash_cb),
@@ -1486,6 +1506,51 @@ module hevc_encoder_top #(
     wire spu_mask_a1 = spu_active && spu_mask_a1_r;
     wire spu_mask_b1 = spu_active && spu_mask_b1_r;
 
+    // The motion field retains each referenced POC as it was at commit time.
+    // A later slot reassignment cannot change the collocated picture's distances.
+    localparam integer MF_COLS = (FRAME_WIDTH+15)/16;
+    localparam integer MF_ROWS = (FRAME_HEIGHT+15)/16;
+    localparam integer MF_SIZE = MF_COLS*MF_ROWS;
+    (* ram_style="distributed" *) reg [83:0] motion_field [0:8*MF_SIZE-1];
+    reg [1:0] mf_first_x;
+    reg [4:0] mf_remaining;
+    reg [3:0] mf_origin;
+    reg [5:0] mf_cx,mf_cy;
+    reg [6:0] mf_xend,mf_yend;
+    wire [3:0] mf_x={mf_origin[1:0],2'b0};
+    wire [3:0] mf_y={mf_origin[3:2],2'b0};
+    wire [1:0] mf_refs=ctu_nbr_refs[mf_y][mf_x];
+    wire [7:0] mf_abs_x={mf_cx,mf_origin[1:0]};
+    wire [7:0] mf_abs_y={mf_cy,mf_origin[3:2]};
+    always @(posedge clk) begin
+        if (!rst_n || gop_frame_start) mf_remaining<=0;
+        else if (trigger_leaf_cu && use_tmvp) begin
+            // Only CUs containing a 16-aligned sample contribute.
+            mf_remaining <= ((cu_x[3:0]==0) && (cu_y[3:0]==0)) ? 16 : 0;
+            mf_first_x<=cu_x[5:4]; mf_cx<=ctu_x; mf_cy<=ctu_y;
+            mf_origin<={cu_y[5:4],cu_x[5:4]};
+            mf_xend<=cu_x+cu_size; mf_yend<=cu_y+cu_size;
+        end else if (mf_remaining!=0) begin
+            if (mf_abs_x<MF_COLS && mf_abs_y<MF_ROWS)
+                motion_field[latched_wr_slot*MF_SIZE+mf_abs_y*MF_COLS+mf_abs_x] <= {
+                  ctu_nbr_pred_l1[mf_y][mf_x],ref_long[2+mf_refs[1]],ref_pocs[32+mf_refs[1]*16 +: 16],
+                  ctu_nbr_mv_l1_x[mf_y][mf_x],ctu_nbr_mv_l1_y[mf_y][mf_x],
+                  ctu_nbr_pred_l0[mf_y][mf_x],ref_long[mf_refs[0]],ref_pocs[mf_refs[0]*16 +: 16],
+                  ctu_nbr_mv_x[mf_y][mf_x],ctu_nbr_mv_y[mf_y][mf_x]};
+            if ({1'b0,mf_origin[1:0],4'b0}+16 < mf_xend) mf_origin<=mf_origin+1'b1;
+            else if ({1'b0,mf_origin[3:2],4'b0}+16 < mf_yend) begin
+                mf_origin[3:2]<=mf_origin[3:2]+1'b1;
+                mf_origin[1:0]<=mf_first_x;
+            end else mf_remaining<=0;
+        end
+    end
+    wire [12:0] pb_x={1'b0,ctu_x,eff_pu_bx,2'b0};
+    wire [12:0] pb_y={1'b0,ctu_y,eff_pu_by,2'b0};
+    wire [12:0] br_x=pb_x+{eff_pu_bw,2'b0}, br_y=pb_y+{eff_pu_bh,2'b0};
+    wire [12:0] ctr_x=pb_x+{eff_pu_bw,1'b0}, ctr_y=pb_y+{eff_pu_bh,1'b0};
+    wire br_ok=br_x<FRAME_WIDTH && br_y<FRAME_HEIGHT && pb_y[12:6]==br_y[12:6];
+    wire [83:0] mf_br=br_ok ? motion_field[col_slot*MF_SIZE+br_y[12:4]*MF_COLS+br_x[12:4]] : 0;
+    wire [83:0] mf_ctr=motion_field[col_slot*MF_SIZE+ctr_y[12:4]*MF_COLS+ctr_x[12:4]];
     mvp_predictor #(
         .MV_W      (12),
         .RIF_W     (4),
@@ -1495,6 +1560,11 @@ module hevc_encoder_top #(
         .clk                   (clk),
         .rst_n                 (rst_n),
         .valid_in              (bup_active ? bup_mvp_valid_in : (spu_active ? spu_mvp_valid_in : cu_valid)),
+        .temporal_enable(use_tmvp && ctu_slice_type!=SLICE_I),
+        .cur_poc(gop_frame_poc),.col_poc(pic_order[col_slot]),
+        .ref_pocs(ref_pocs),.ref_long(ref_long),
+        .col_br(mf_br),.col_ctr(mf_ctr),
+        .no_backward(no_backward),.col_from_l0(col_from_l0),
         .target_ref_idx        (4'd0),
         .nbr_inter             (top_nbr_inter),
         .nbr_mv_x_flat         (top_nbr_mv_x_bus),

@@ -221,6 +221,7 @@ module hevc_encoder_axi_top #(
     reg        reg_sub_pu_en;
     reg        reg_amp_en;
     reg        reg_bup_rdo_en;
+    reg [31:0] reg_phase5;
     reg        reg_cu64_skip_en;
     reg signed [3:0] reg_db_beta_offset_div2;
     reg signed [3:0] reg_db_tc_offset_div2;
@@ -310,6 +311,7 @@ module hevc_encoder_axi_top #(
             reg_sub_pu_en           <= 1'b1;
             reg_amp_en              <= 1'b1;
             reg_bup_rdo_en          <= 1'b1;
+            reg_phase5             <= 32'b0;
             reg_cu64_skip_en        <= 1'b1;
             reg_db_beta_offset_div2 <= 4'sd0;
             reg_db_tc_offset_div2   <= 4'sd0;
@@ -388,6 +390,10 @@ module hevc_encoder_axi_top #(
                         if (s_axi_lite_wstrb[1]) reg_crop_right_px[11:8] <= s_axi_lite_wdata[11:8];
                         if (s_axi_lite_wstrb[2]) reg_crop_bottom_px[7:0] <= {s_axi_lite_wdata[23:17], 1'b0};
                         if (s_axi_lite_wstrb[3]) reg_crop_bottom_px[11:8]<= s_axi_lite_wdata[27:24];
+                    end
+                    4'hD: if (!reg_busy) begin // 0x34, latched by core on START
+                        if (s_axi_lite_wstrb[0]) reg_phase5[7:0] <= s_axi_lite_wdata[7:0];
+                        if (s_axi_lite_wstrb[1]) reg_phase5[15:8] <= s_axi_lite_wdata[15:8];
                     end
                     4'hC: begin // 0x30: Chroma QP Offsets (signed 5-bit [-12..+12])
                         if (s_axi_lite_wstrb[0]) reg_pps_cb_qp_offset   <= s_axi_lite_wdata[4:0];
@@ -482,6 +488,7 @@ module hevc_encoder_axi_top #(
                     4'h9: axi_rdata <= {16'd0, status_vbv_fullness_pct}; // 0x24: VBV Fullness Pct
                     4'hA: axi_rdata <= {2'd0, reg_cu64_skip_en, reg_bup_rdo_en, reg_amp_en, reg_sub_pu_en, reg_rqt_max_depth, reg_intra_nxn_en, reg_rqt_en, reg_slice_chroma_qp_en, reg_aq_strength, reg_aq_en, reg_ts_en, reg_db_tc_offset_div2, reg_db_beta_offset_div2, reg_rdoq_en, reg_sdh_en, reg_rt_fast_mode, reg_db_ctrl_en, reg_mvd_l1_zero, reg_sei_hash_enable, reg_vui_enable, reg_aud_enable}; // 0x28
                     4'hB: axi_rdata <= {4'd0, reg_crop_bottom_px, 4'd0, reg_crop_right_px};          // 0x2C: CROP_WINDOW
+                    4'hD: axi_rdata <= reg_phase5;
                     4'hC: axi_rdata <= {3'd0, reg_slice_cr_qp_offset, 3'd0, reg_slice_cb_qp_offset, 3'd0, reg_pps_cr_qp_offset, 3'd0, reg_pps_cb_qp_offset}; // 0x30: CHROMA_QP_OFFSETS
                     default: axi_rdata <= 32'h0;
                 endcase
@@ -680,6 +687,7 @@ module hevc_encoder_axi_top #(
         .cfg_sub_pu_en           (reg_sub_pu_en),
         .cfg_amp_en              (reg_amp_en),
         .cfg_bup_rdo_en          (reg_bup_rdo_en),
+        .cfg_phase5              (reg_phase5),
         .cfg_cu64_skip_en        (reg_cu64_skip_en),
         .cfg_db_beta_offset_div2 (reg_db_beta_offset_div2),
         .cfg_db_tc_offset_div2   (reg_db_tc_offset_div2),
