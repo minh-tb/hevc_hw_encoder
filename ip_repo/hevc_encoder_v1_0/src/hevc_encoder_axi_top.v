@@ -222,6 +222,14 @@ module hevc_encoder_axi_top #(
     reg        reg_amp_en;
     reg        reg_bup_rdo_en;
     reg [31:0] reg_phase5;
+    reg [9:0] sl_count;
+    reg sl_error;
+    wire sl_complete=sl_count==1000 && !sl_error;
+    wire slv_wren = s_axi_lite_awvalid && s_axi_lite_wvalid && (!axi_awready) && (!axi_bvalid || s_axi_lite_bready);
+    wire sl_write=slv_wren && s_axi_lite_awaddr[5:2]==4'hf && s_axi_lite_wstrb[0] &&
+                  !reg_busy && !encode_start_pulse && sl_count<1000 && s_axi_lite_wdata[7:0]!=0;
+    // Incomplete uploads and reserved mode fall back to flat.
+    wire [1:0] sl_mode=reg_phase5[6:5]==1 ? 1 : reg_phase5[6:5]==2 && sl_complete ? 2 : 0;
     reg        reg_cu64_skip_en;
     reg signed [3:0] reg_db_beta_offset_div2;
     reg signed [3:0] reg_db_tc_offset_div2;
@@ -250,7 +258,6 @@ module hevc_encoder_axi_top #(
     //-------------------------------------------------------------------------
     // AXI-Lite Write Address and Data Handshake
     //-------------------------------------------------------------------------
-    wire slv_wren = s_axi_lite_awvalid && s_axi_lite_wvalid && (!axi_awready) && (!axi_bvalid || s_axi_lite_bready);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -312,6 +319,8 @@ module hevc_encoder_axi_top #(
             reg_amp_en              <= 1'b1;
             reg_bup_rdo_en          <= 1'b1;
             reg_phase5             <= 32'b0;
+            sl_count<=0;
+            sl_error<=0;
             reg_cu64_skip_en        <= 1'b1;
             reg_db_beta_offset_div2 <= 4'sd0;
             reg_db_tc_offset_div2   <= 4'sd0;
@@ -391,7 +400,15 @@ module hevc_encoder_axi_top #(
                         if (s_axi_lite_wstrb[2]) reg_crop_bottom_px[7:0] <= {s_axi_lite_wdata[23:17], 1'b0};
                         if (s_axi_lite_wstrb[3]) reg_crop_bottom_px[11:8]<= s_axi_lite_wdata[27:24];
                     end
-                    4'hD: if (!reg_busy) begin // 0x34, latched by core on START
+                    4'hE: if (!reg_busy && !encode_start_pulse && s_axi_lite_wstrb[0]) begin
+                        sl_count<=0;
+                        sl_error<=0;
+                    end
+                    4'hF: if (!reg_busy && !encode_start_pulse && s_axi_lite_wstrb[0]) begin
+                        if (sl_write) sl_count<=sl_count+1'b1;
+                        else sl_error<=1;
+                    end
+                    4'hD: if (!reg_busy && !encode_start_pulse) begin // 0x34, latched by core on START
                         if (s_axi_lite_wstrb[0]) reg_phase5[7:0] <= s_axi_lite_wdata[7:0];
                         if (s_axi_lite_wstrb[1]) reg_phase5[15:8] <= s_axi_lite_wdata[15:8];
                     end
@@ -489,6 +506,7 @@ module hevc_encoder_axi_top #(
                     4'hA: axi_rdata <= {2'd0, reg_cu64_skip_en, reg_bup_rdo_en, reg_amp_en, reg_sub_pu_en, reg_rqt_max_depth, reg_intra_nxn_en, reg_rqt_en, reg_slice_chroma_qp_en, reg_aq_strength, reg_aq_en, reg_ts_en, reg_db_tc_offset_div2, reg_db_beta_offset_div2, reg_rdoq_en, reg_sdh_en, reg_rt_fast_mode, reg_db_ctrl_en, reg_mvd_l1_zero, reg_sei_hash_enable, reg_vui_enable, reg_aud_enable}; // 0x28
                     4'hB: axi_rdata <= {4'd0, reg_crop_bottom_px, 4'd0, reg_crop_right_px};          // 0x2C: CROP_WINDOW
                     4'hD: axi_rdata <= reg_phase5;
+                    4'hE: axi_rdata <= {18'd0,sl_mode,sl_error,sl_complete,sl_count};
                     4'hC: axi_rdata <= {3'd0, reg_slice_cr_qp_offset, 3'd0, reg_slice_cb_qp_offset, 3'd0, reg_pps_cr_qp_offset, 3'd0, reg_pps_cb_qp_offset}; // 0x30: CHROMA_QP_OFFSETS
                     default: axi_rdata <= 32'h0;
                 endcase
@@ -687,7 +705,8 @@ module hevc_encoder_axi_top #(
         .cfg_sub_pu_en           (reg_sub_pu_en),
         .cfg_amp_en              (reg_amp_en),
         .cfg_bup_rdo_en          (reg_bup_rdo_en),
-        .cfg_phase5              (reg_phase5),
+        .cfg_phase5              ({reg_phase5[31:7],sl_mode,reg_phase5[4:0]}),
+        .sl_we(sl_write),.sl_addr(sl_count),.sl_data(s_axi_lite_wdata[7:0]),
         .cfg_cu64_skip_en        (reg_cu64_skip_en),
         .cfg_db_beta_offset_div2 (reg_db_beta_offset_div2),
         .cfg_db_tc_offset_div2   (reg_db_tc_offset_div2),

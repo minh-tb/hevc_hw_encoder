@@ -104,6 +104,9 @@ module hevc_encoder_top #(
     input  wire         cfg_amp_en,
     input  wire         cfg_bup_rdo_en,
     input  wire [31:0]  cfg_phase5,
+    input  wire sl_we,
+    input  wire [9:0] sl_addr,
+    input  wire [7:0] sl_data,
     input  wire         cfg_cu64_skip_en,
     input  wire signed [3:0] cfg_db_beta_offset_div2,
     input  wire signed [3:0] cfg_db_tc_offset_div2,
@@ -192,6 +195,10 @@ module hevc_encoder_top #(
         else if (encode_start) phase5 <= (^cfg_phase5 === 1'bx) ? 0 : cfg_phase5[15:0];
         if (alloc_valid && alloc_ready) pic_order[alloc_slot] <= alloc_poc;
     end
+    wire [1:0] sl_mode=phase5[6:5];
+    wire [9:0] sl_read_addr;
+    (* ram_style="distributed" *) reg [7:0] sl_mem[0:1023];
+    always @(posedge clk) if (sl_we===1'b1 && sl_addr<1000) sl_mem[sl_addr]<=sl_data;
     wire hierarchy=cfg_gop_structure==2;
     wire lt_enable=hierarchy && phase5[2];
     wire [31:0] st_rps;
@@ -747,6 +754,7 @@ module hevc_encoder_top #(
         .cfg_max_th_inter       ({1'b0, eff_rqt_max_depth}),
         .cfg_max_th_intra       ({1'b0, eff_rqt_max_depth}),
         .cfg_amp_en             (eff_inter_amp_en),
+        .sl_mode(sl_mode),.sl_read_addr(sl_read_addr),.sl_read_data(sl_mem[sl_read_addr]),
         .wp_p(phase5[3]),.wp_b(phase5[4]),.wp_table(wp_table),
         .cfg_multi(multi_ref || hierarchy),.two_refs(two_refs),
         .hierarchy(hierarchy),.lt_enable(lt_enable),
@@ -5114,7 +5122,32 @@ module hevc_encoder_top #(
         end
     end
 
+    // Use raster coordinates for scaling even when MDCS changes the scan.
+    // The forward tap follows the same registered read as the DCT sample.
+    wire [9:0] weight_addr[0:3];
+    wire [7:0] weight[0:3];
+    wire [4:0] weight_x[0:3],weight_y[0:3];
+    assign weight_x[0]=p2s_x0; assign weight_y[0]=p2s_y0;
+    assign weight_x[1]=p2s_x1; assign weight_y[1]=p2s_y1;
+    genvar wq;
+    generate for (wq=0;wq<4;wq=wq+1) begin : gen_scale
+        if (wq>=2) begin : commit_lookup
+            address_generator u_commit_addr(.tu_size_log2(dct_out_tu_size_log2),
+                .scan_mode(scan_mode),.scan_idx(wq==2 ? commit_out_scan_idx_0 : commit_out_scan_idx_1),
+                .addr_x(weight_x[wq]),.addr_y(weight_y[wq]));
+        end
+        scaling_list_lookup u_weight(
+            .mode(sl_mode),.log2_size(dct_out_tu_size_log2),.intra(latched_cu_is_intra),.comp(tq_tu_comp),
+            .x(weight_x[wq]),.y(weight_y[wq]),.addr(weight_addr[wq]),
+            .data(sl_mem[weight_addr[wq]]),.weight(weight[wq]));
+    end endgenerate
+    reg [7:0] fwd_weight0,fwd_weight1;
+    always @(posedge clk) if (p2s_prep || (p2s_active && fwd_quant_in_ready_0)) begin
+        fwd_weight0<=weight[0];
+        fwd_weight1<=weight[1];
+    end
     fwd_quant u_fwd_quant_0 (
+        .scaling_en(|sl_mode),.weight(fwd_weight0),
         .clk              (clk),
         .rst_n            (rst_n),
         .qp               (rqt_cu_eff_qp),
@@ -5140,6 +5173,7 @@ module hevc_encoder_top #(
     );
 
     fwd_quant u_fwd_quant_1 (
+        .scaling_en(|sl_mode),.weight(fwd_weight1),
         .clk              (clk),
         .rst_n            (rst_n),
         .qp               (rqt_cu_eff_qp),
@@ -5336,6 +5370,7 @@ module hevc_encoder_top #(
     wire [9:0] inv_quant_out_scan_idx_1;
 
     inv_quant u_inv_quant_0 (
+        .scaling_en(|sl_mode),.weight(weight[2]),
         .clk              (clk),
         .rst_n            (rst_n),
         .qp               (ctu_eff_qp_r),
@@ -5356,6 +5391,7 @@ module hevc_encoder_top #(
     );
 
     inv_quant u_inv_quant_1 (
+        .scaling_en(|sl_mode),.weight(weight[3]),
         .clk              (clk),
         .rst_n            (rst_n),
         .qp               (ctu_eff_qp_r),

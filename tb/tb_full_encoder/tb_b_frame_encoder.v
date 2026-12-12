@@ -342,7 +342,10 @@ module tb_b_frame_encoder;
 
     reg [1:0] sim_gop;
     initial if (!$value$plusargs("GOP=%d",sim_gop)) sim_gop=`DEFAULT_GOP_STRUCTURE;
+    reg sl_we=0;
+    reg [9:0] sl_ptr=0;
     reg [31:0] tb_phase5;
+    wire [7:0] sl_byte=sl_ptr>=992 ? 12+(sl_ptr-992) : 8+((sl_ptr*17+7)%29);
     initial if (!$value$plusargs("P5=%h",tb_phase5)) tb_phase5=0;
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
     hevc_encoder_top #(
@@ -417,7 +420,7 @@ module tb_b_frame_encoder;
         .cfg_sub_pu_en(TB_SUB_PU_EN),
         .cfg_amp_en(TB_AMP_EN),
         .cfg_bup_rdo_en(TB_BUP_RDO_EN),
-        .cfg_phase5(tb_phase5),
+        .cfg_phase5(tb_phase5),.sl_we(sl_we),.sl_addr(sl_ptr),.sl_data(sl_byte),
         .cfg_cu64_skip_en(TB_CU64_SKIP_EN),
         .cfg_db_beta_offset_div2(TB_DB_BETA_OFF),
         .cfg_db_tc_offset_div2(TB_DB_TC_OFF),
@@ -556,6 +559,12 @@ module tb_b_frame_encoder;
 
         @(posedge rst_n);
         #20;
+        if (tb_phase5[6:5]==2) begin
+            @(negedge clk);
+            sl_we=1;
+            for (sl_ptr=0;sl_ptr<1000;sl_ptr=sl_ptr+1) @(negedge clk);
+            sl_we=0;
+        end
 
         $display("[%0t] Starting B-Frame & Multi-CTU Encoder with Real Video (%0dx%0d %0db, %0d Frames, %0d CTUs/frame)...",
                  $time, TB_WIDTH, TB_HEIGHT, `PIXEL_WIDTH, TOTAL_FRAMES, TOTAL_CTUS);

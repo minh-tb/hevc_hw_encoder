@@ -49,3 +49,20 @@ Set GOP structure 0x14 to 2 for hierarchical B. Supply CTUs in display order and
 - `python scripts/phase5_gate.py --name 5e2 --args +P5=19 +HASH +ZERO_L1` passed both legacy hashes and all HM checksums with max_diff zero (5,460 bytes). This heuristic increased the byte count on this short sample. WP defaults off.
 - `python scripts/phase5_sequence.py --name long5e --frames 17 --args +P5=1f +GOP=2 +ZERO_L1` passed all 17 hashes and max_diff zero.
 - tb_phase5_weight.sv passed 4,000 directed arithmetic comparisons.
+
+## 5F
+
+CSR 0x00 through 0x24 retain the existing layout. Fast mode at 0x28 bit 5 keeps its legacy search and tool pruning, including disabling TS, RDOQ and SDH. It does not clear any 0x34 flags. Original buffering, active lists, header syntax, WP and scaling still follow the selected configuration. Write registers while idle before START.
+
+| Register | Use |
+|---|---|
+| 0x34 bits 6:5 | 0 flat, 1 HEVC defaults, 2 uploaded PPS matrices, 3 reserved (flat) |
+| 0x38 low byte write | Reset upload pointer and clear sticky error |
+| 0x38 read | [9:0] count, [10] complete, [11] error, [13:12] effective mode |
+| 0x3C low byte write | Append a nonzero unsigned byte while idle. Zero or overrun sets error. Incomplete or erroneous uploads select flat. |
+
+Write 1,000 bytes to 0x3C. Use raster order per matrix, intra Y/Cb/Cr followed by inter Y/Cb/Cr. Bytes 0–95 hold six 4×4 matrices. Bytes 96–479 and 480–863 hold six 8×8 arrays each for 8×8 and 16×16. Bytes 864–991 hold two 8×8 arrays for 32×32 (matrixId 0 and 3). Append eight DC values in 16×16 then 32×32 matrix order. Only the true origin uses the separate DC. The PPS writer converts to diagonal scan and signed modulo-256 deltas.
+
+HM 18.0 TComTrQuant.h getUseScalingList enables lists for 4×4 TS. TComTrQuant.cpp xDeQuant adjusts the shift by four and rounds only positive right shifts. Both quantizer lanes apply the selected weight, including the levels and fractions entering RDOQ and the TS commit path.
+
+`python scripts/phase5_gate.py --name 5f --args +P5=40 +HASH` passed the legacy digests and HM with 5,625 bytes. Additional runs with default matrices at QP22 (4,214 bytes) and uploaded matrices at QP37 (1,637 bytes) passed all hashes and max_diff zero. tb_phase5_scaling.sv passed 1,040 dequantization cases across sizes and QPs and the DC replication checks.

@@ -46,6 +46,8 @@
 `include "parameter_pkg.vh"
 
 module fwd_quant (
+    input  wire scaling_en,
+    input  wire [7:0] weight,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -217,10 +219,20 @@ module fwd_quant (
     assign coeff_abs  = coeff_sign ? (-in_coeff) : in_coeff;
 
     // Stage 1: Product, Offset & Control Pipeline Registers
-    wire [32:0] product = {17'b0, coeff_abs} * {16'b0, MF};
+    // HM floor((quantScale << 4)/weight). A ceiling reciprocal in Q28
+    // is exact after truncation since 419424/2^28 < 1/255.
+    reg [28:0] reciprocal[0:255];
+    integer ri;
+    initial begin
+        reciprocal[0]=0;
+        for (ri=1;ri<256;ri=ri+1) reciprocal[ri]=(268435456+ri-1)/ri;
+    end
+    wire [47:0] scaled_mf={MF,4'b0}*reciprocal[weight];
+    wire [18:0] effective_mf=scaling_en===1'b1 ? scaled_mf[46:28] : MF;
+    wire [33:0] product=$unsigned(coeff_abs)*effective_mf;
 
     reg        s1_valid;
-    reg [32:0] s1_product;
+    reg [33:0] s1_product;
     reg [26:0] s1_offset;
     reg [4:0]  s1_qbits;
     reg        s1_sign;
@@ -253,7 +265,7 @@ module fwd_quant (
     end
 
     // Stage 2: Offset Add, Shift, Sign Restore & Clip (2-cycle pipeline)
-    wire [33:0] sum = {1'b0, s1_product} + {7'b0, s1_offset};
+    wire [33:0] sum = s1_product + {7'b0, s1_offset};
 
     // Arithmetic right shift by s1_qbits (variable shift)
     // s1_qbits range 6..27, sum is 34-bit unsigned
@@ -277,9 +289,9 @@ module fwd_quant (
     wire signed [`COEFF_WIDTH-1:0] final_level = level_clipped;
 
     wire [4:0]  q8_rshift   = (s1_qbits >= 5'd8) ? (s1_qbits - 5'd8) : 5'd0;
-    wire [32:0] prod_q8_w   = (s1_qbits >= 5'd8) ? (s1_product >> q8_rshift)
+    wire [33:0] prod_q8_w   = (s1_qbits >= 5'd8) ? (s1_product >> q8_rshift)
                                                  : (s1_product << (5'd8 - s1_qbits));
-    wire [14:0] q_floor_w   = (prod_q8_w[32:23] != 10'd0) ? 15'd32767 : prod_q8_w[22:8];
+    wire [14:0] q_floor_w   = (prod_q8_w[33:23] != 11'd0) ? 15'd32767 : prod_q8_w[22:8];
     wire [7:0]  frac_q8_w   = prod_q8_w[7:0];
 
     //-------------------------------------------------------------------------
@@ -348,4 +360,30 @@ module fwd_quant (
     end
     // synthesis translate_on
 
+endmodule
+
+// Storage order is raster within each signalled matrix. Only the true
+// top-left coefficient uses the separately signalled DC value.
+module scaling_list_lookup(
+    input wire [1:0] mode,comp,
+    input wire [2:0] log2_size,
+    input wire intra,
+    input wire [4:0] x,y,
+    output wire [9:0] addr,
+    input wire [7:0] data,
+    output wire [7:0] weight
+);
+    localparam [511:0] INTRA8=512'h7358412f241d1918584636291f19161541362c231b1613122f29231e18141111241f1b18151210101d1916141211101019161311101010101815121110101010;
+    localparam [511:0] INTER8=512'h5b473629211c1918473629211c1918143629211c1918141229211c1918141211211c1918141211101c1918141211101019181412111010101814121110101010;
+    wire [2:0] matrix_id=(intra ? 0 : 3)+(log2_size==5 ? 0 : comp);
+    wire dc=log2_size>=4 && x==0 && y==0;
+    wire [5:0] pos=log2_size==2 ? {2'd0,y[1:0],x[1:0]} :
+                   log2_size==3 ? {y[2:0],x[2:0]} :
+                   log2_size==4 ? {y[3:1],x[3:1]} : {y[4:2],x[4:2]};
+    wire [9:0] base=log2_size==2 ? 16*matrix_id :
+                    log2_size==3 ? 96+64*matrix_id :
+                    log2_size==4 ? 480+64*matrix_id : 864+(intra ? 0 : 64);
+    assign addr=dc ? (log2_size==4 ? 992+matrix_id : 998+!intra) : base+pos;
+    wire [7:0] default_w=log2_size==2 || dc ? 16 : intra ? INTRA8[pos*8 +: 8] : INTER8[pos*8 +: 8];
+    assign weight=mode==2 ? data : mode==1 ? default_w : 16;
 endmodule

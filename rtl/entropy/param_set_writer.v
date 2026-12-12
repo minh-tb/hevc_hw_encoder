@@ -45,6 +45,9 @@ module param_set_writer #(
     input  wire [7:0]  cfg_fps,
     input  wire [2:0]  cfg_max_th_inter,
     input  wire [2:0]  cfg_max_th_intra,
+    input wire custom_list,
+    output wire [9:0] sl_addr,
+    input wire [7:0] sl_data,
     input  wire        cfg_scaling_list_en,
     input  wire        cfg_amp_en,
     input  wire        cfg_sao_en,
@@ -201,6 +204,42 @@ module param_set_writer #(
     reg [2:0] state;
     reg [2:0] active_req; // 0=VPS, 1=SPS, 2=PPS, 3=AUD, 4=SEI
     reg [5:0] step;
+    wire custom=custom_list===1'b1 && eff_scl_en;
+    reg [1:0] sl_size;
+    reg [2:0] matrix_id,sl_x,sl_y;
+    reg [7:0] sl_prev;
+    wire [2:0] sl_last=sl_size==0 ? 3 : 7;
+    wire sl_end=sl_x==sl_last && sl_y==sl_last;
+    wire [2:0] matrix_last=sl_size==3 ? 3 : 5;
+    wire [9:0] sl_base=sl_size==0 ? 16*matrix_id :
+                       sl_size==1 ? 96+64*matrix_id :
+                       sl_size==2 ? 480+64*matrix_id : 864+(matrix_id==3 ? 64 : 0);
+    assign sl_addr=step==18 ? (sl_size==2 ? 992+matrix_id : 998+(matrix_id==3)) :
+                   sl_base+sl_y*(sl_size==0 ? 4 : 8)+sl_x;
+    wire signed [7:0] sl_delta=sl_data-sl_prev;
+    // Diagonal scan within the signalled 4x4/8x8 matrix. Advance only on
+    // acceptance so a full byte packer cannot skip a coefficient.
+    always @(posedge clk) begin
+        if (state!=S_PPS || step==14) begin
+            sl_size<=0; matrix_id<=0; sl_x<=0; sl_y<=0; sl_prev<=8;
+        end else if (bp_cmd_valid && bp_cmd_ready) begin
+            if (step==17) sl_prev<=8;
+            if (step==18) sl_prev<=sl_data;
+            if (step==19) begin
+                sl_prev<=sl_data;
+                if (sl_end) begin
+                    sl_x<=0; sl_y<=0;
+                    if (matrix_id==matrix_last) begin
+                        sl_size<=sl_size+1'b1; matrix_id<=0;
+                    end else matrix_id<=matrix_id+(sl_size==3 ? 3 : 1);
+                end else if (sl_y==0 && sl_x<sl_last) begin
+                    sl_x<=0; sl_y<=sl_x+1'b1;
+                end else if (sl_x==sl_last) begin
+                    sl_x<=sl_y+1'b1; sl_y<=sl_last;
+                end else begin sl_x<=sl_x+1'b1; sl_y<=sl_y-1'b1; end
+            end
+        end
+    end
 
     // Next-step combinational command generator
     reg        step_last;
@@ -332,9 +371,24 @@ module param_set_writer #(
                     6'd11: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'b10; end // deblocking_filter_override_enabled_flag=1, pps_deblocking_filter_disabled_flag=0
                     6'd12: begin next_cmd_type = CMD_SE;   next_cmd_val   = {{28{eff_db_beta[3]}}, eff_db_beta}; end // pps_beta_offset_div2
                     6'd13: begin next_cmd_type = CMD_SE;   next_cmd_val   = {{28{eff_db_tc[3]}}, eff_db_tc}; end // pps_tc_offset_div2
-                    6'd14: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; end // pps_scaling_list_data_present=0, lists_modification_present=0
+                    6'd14: begin
+                        next_cmd_type=CMD_BITS; next_cmd_nbits=custom ? 1 : 2;
+                        next_cmd_val=custom; next_step=custom ? 17 : 15;
+                    end
+                    6'd17: begin // scaling_list_pred_mode_flag
+                        next_cmd_type=CMD_BITS; next_cmd_nbits=1; next_cmd_val=1;
+                        next_step=sl_size>1 ? 18 : 19;
+                    end
+                    6'd18: begin next_cmd_type=CMD_SE; next_cmd_val={24'd0,sl_data}-8; end
+                    6'd19: begin
+                        next_cmd_type=CMD_SE; next_cmd_val={{24{sl_delta[7]}},sl_delta};
+                        next_step=!sl_end ? 19 : sl_size==3 && matrix_id==3 ? 20 : 17;
+                    end
+                    6'd20: begin // lists_modification_present_flag
+                        next_cmd_type=CMD_BITS; next_cmd_nbits=1; next_cmd_val=0; next_step=15;
+                    end
                     6'd15: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_parallel_merge_level_minus2
-                    6'd16: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; end // slice_segment_header_ext=0, pps_ext=0
+                    6'd16: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; next_step=21; end // slice_segment_header_ext=0, pps_ext=0
                     default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
                 endcase
             end

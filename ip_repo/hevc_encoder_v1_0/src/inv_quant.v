@@ -51,6 +51,8 @@
 `include "parameter_pkg.vh"
 
 module inv_quant (
+    input  wire scaling_en,
+    input  wire [7:0] weight,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -178,7 +180,7 @@ module inv_quant (
     // iTransformShift compensates for forward quant's TU-size-dependent shift
     wire signed [6:0] iTransformShift = $signed(MAX_TR_DYNAMIC_RANGE) - $signed(`BIT_DEPTH) - $signed({4'b0, tu_size_log2});
     
-    wire signed [6:0] shift_full = $signed(IQUANT_SHIFT) - $signed({2'b0, cQP_per}) - iTransformShift;
+    wire signed [6:0] shift_full = $signed(IQUANT_SHIFT) - $signed({2'b0, cQP_per}) - iTransformShift + (scaling_en===1'b1 ? 7'sd4 : 7'sd0);
 
     wire        do_right_shift = (shift_full > 0);
     wire [4:0]  right_shift    = do_right_shift ? shift_full[4:0] : 5'd0;
@@ -194,11 +196,14 @@ module inv_quant (
     localparam signed [15:0] COEFF_MAX =  16'sd32767;
     localparam signed [16:0] COEFF_MIN = -17'sd32768;
 
-    wire signed [31:0] product = $signed(in_level) * $signed({1'b0, IQS});
+    // HM xDeQuant applies the scaling list to 4x4 transform skip too.
+    // Keep sufficient signed headroom before the final transform clip.
+    wire [14:0] scale=IQS*(scaling_en===1'b1 ? weight : 8'd1);
+    wire signed [34:0] product=$signed(in_level)*$signed({1'b0,scale});
 
     // Stage 1: Product & Shift Parameter Pipeline Registers
     reg               s1_valid;
-    reg signed [31:0] s1_product;
+    reg signed [34:0] s1_product;
     reg               s1_do_right_shift;
     reg [4:0]         s1_right_shift;
     reg [4:0]         s1_left_shift;
@@ -234,16 +239,16 @@ module inv_quant (
     // Right shift path (most common: QP <= 48)
     wire [31:0] add_right    = (s1_right_shift > 5'd0) ?
                                (32'd1 << (s1_right_shift - 5'd1)) : 32'd0;
-    wire signed [31:0] sum_right = s1_product + $signed(add_right);
-    wire signed [31:0] coeff_right = (s1_do_right_shift && s1_right_shift > 5'd0) ?
+    wire signed [34:0] sum_right = s1_product + $signed(add_right);
+    wire signed [34:0] coeff_right = (s1_do_right_shift && s1_right_shift > 5'd0) ?
                                      (sum_right >>> s1_right_shift) :
                                      s1_product;  // right_shift=0: no shift
 
-    // Left shift path (QP > 48 — extremely rare at QP=32 target)
-    wire signed [31:0] coeff_left = s1_product <<< s1_left_shift;
+    // No rounding for shift <= 0. With a scaling list this includes 4x4 QP >= 30.
+    wire signed [34:0] coeff_left = s1_product <<< s1_left_shift;
 
     // Select shift direction
-    wire signed [31:0] coeff_unclipped = s1_do_right_shift ? coeff_right : coeff_left;
+    wire signed [34:0] coeff_unclipped = s1_do_right_shift ? coeff_right : coeff_left;
 
     // Clip to Short range [-32768, 32767] (HM CoeffMin/CoeffMax)
     wire signed [`COEFF_WIDTH-1:0] coeff_clipped =
