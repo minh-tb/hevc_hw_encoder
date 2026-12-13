@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 from array import array
+from phase6_headers import check_segments
 from phase5_gate import ROOT, BIN, run, compile_sim
 
 parser = argparse.ArgumentParser()
@@ -58,6 +59,7 @@ normal_count=log.count('P6_CU pcm=0 bypass=0')
 print('PCM, bypass, ordinary',pcm_count,bypass_count,normal_count)
 if opt.pattern=='split' and opt.mode==2:
     assert pcm_count and bypass_count
+check_segments((b/'str_b_frame.bin').read_bytes(),opt.frames,w,h,int(opt.layout,16))
 run(b,[BIN/'TAppDecoder.exe','-b','str_b_frame.bin','-o','decoded.yuv','-d','10'],'decoder.log')
 rtl = array('H',(b/'hw_recon.yuv').read_bytes())
 hm = array('H',(b/'decoded.yuv').read_bytes())

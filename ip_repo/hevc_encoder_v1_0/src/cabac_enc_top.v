@@ -55,6 +55,7 @@ module cabac_enc_top #(
     input  wire [9:0]  pcm_payload,
     output wire [31:0] picture_bins,
     input  wire        arithmetic_restart,
+    input  wire        context_restart,
     output wire        record_overflow,
     input  wire        slice_init,     // pulse: reset contexts + range coder
     input  wire [1:0]  slice_type,     // 0=I, 1=P, 2=B
@@ -190,7 +191,7 @@ module cabac_enc_top #(
     ctx_model_store #(.CTX_ID_W(CTX_ID_W)) u_ctx (
         .clk        (clk),
         .rst_n      (rst_n),
-        .slice_init (slice_init),
+        .slice_init (slice_init || (context_restart===1'b1)),
         .slice_type (slice_type),
         .qp_in      (qp_in),
         .rd_ctx_id  (rd_ctx_id),

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from phase6_headers import check_segments
 from phase5_gate import ROOT, QPS, compile_sim, measure, sha
 
 parser = argparse.ArgumentParser()
@@ -24,9 +25,15 @@ def check(case):
         assert row == ref['results']['legacy']['sweep'][QPS.index(qp)]
     if name.startswith('exact'):
         assert (b/'input.yuv').read_bytes() == (b/'hw_recon.yuv').read_bytes()
+    if '+LAYOUT=' in args:
+        layout = int(args.split('+LAYOUT=')[1].split()[0], 16)
+        check_segments((b/'str_b_frame.bin').read_bytes(), 3, 128, 128, layout)
     return name
 
 cases = [('exact',22,'+P6=2 +HASH +STALL_DPB'), ('adaptive',27,'+P6=5 +HASH')]
+cases += [('independent',27,'+LAYOUT=1 +HASH +STALL_DPB'),
+          ('dependent',32,'+LAYOUT=100 +P5=5f +GOP=2 +HASH +STALL_DPB'),
+          ('exact_dep',22,'+LAYOUT=100 +P6=2 +HASH')]
 cases += [(f'legacy{qp}',qp,'') for qp in QPS]
 with ThreadPoolExecutor(opt.jobs) as pool:
     print('PASS',list(pool.map(check,cases)))

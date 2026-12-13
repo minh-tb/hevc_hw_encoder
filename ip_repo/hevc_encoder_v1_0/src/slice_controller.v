@@ -34,6 +34,11 @@ module slice_controller #(
     input  wire signed [3:0] cfg_db_beta_offset_div2,
     input  wire signed [3:0] cfg_db_tc_offset_div2,
     input  wire         cfg_pcm_enable,
+    input  wire         dependent_enabled,
+    input  wire         more_segments,
+    input  wire [15:0]  next_segment_rs,
+    input  wire         next_segment_dep,
+    output wire         segment_restart,
     input  wire         cfg_tq_bypass_en,
     input  wire         cfg_sdh_en,
     input  wire         cfg_ts_en,
@@ -104,7 +109,16 @@ module slice_controller #(
         S_SEI_WAIT_HASH = 5'd19,
         S_SEI_START     = 5'd20,
         S_SEI_SEND      = 5'd21,
-        S_SEI_WAIT      = 5'd22;
+        S_SEI_WAIT      = 5'd22,
+        S_SEGMENT_WAIT  = 5'd23;
+
+    localparam integer PIC_CTUS = ((FRAME_WIDTH+63)/64)*((FRAME_HEIGHT+63)/64);
+    localparam integer ADDR_BITS = $clog2(PIC_CTUS);
+    reg [15:0] segment_rs;
+    reg segment_dep;
+    wire first_segment = segment_rs==0;
+    wire dep_present = dependent_enabled===1'b1;
+    wire continue_picture = more_segments===1'b1;
 
     reg [4:0] state, next_state;
     reg [2:0] wait_cnt;
@@ -226,7 +240,7 @@ module slice_controller #(
         .cfg_hierarchy     (hierarchy),
         .cfg_multi         (cfg_multi),
         .cfg_tmvp_en       (tmvp_en),
-        .cfg_dep_slice_en  (1'b0),
+        .cfg_dep_slice_en  (dep_present),
         .cfg_sdh_en        (latched_sdh_en),
         .cfg_num_ref_l0_m1 (4'd0),
         .cfg_num_ref_l1_m1 (4'd0),
@@ -299,6 +313,7 @@ module slice_controller #(
     wire wp_more_lists=latched_slice_type==SLICE_B && !wp_idx[1];
     reg [4:0] hdr_step;
     reg       hdr_pack_done;
+    assign segment_restart = state==S_HDR_SEND && hdr_pack_done && hdr_packer_idle && !first_segment;
     reg       hdr_step_last;
     reg [1:0] hdr_next_type;
     reg [31:0] hdr_next_val;
@@ -315,14 +330,21 @@ module slice_controller #(
         hdr_next_step  = hdr_step + 5'd1;
 
         case (hdr_step)
-            5'd0: begin // first_slice_segment_in_pic_flag = 1 (+ optional no_output_of_prior_pics_flag = 0)
+            5'd0: begin // first_slice_segment_in_pic_flag (+ optional no_output_of_prior_pics_flag = 0)
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = is_irap ? 6'd2 : 6'd1;
-                hdr_next_val   = is_irap ? 32'b10 : 32'b1;
+                hdr_next_val   = is_irap ? {30'd0,first_segment,1'b0} : {31'd0,first_segment};
             end
             5'd1: begin // slice_pic_parameter_set_id = 0
                 hdr_next_type = CMD_UE;
                 hdr_next_val  = 32'd0;
+                if (!first_segment) hdr_next_step=5'd25;
+            end
+            5'd25: begin
+                // Fixed u(v) raster address, optionally preceded by the dependent flag.
+                hdr_next_nbits = ADDR_BITS + dep_present;
+                hdr_next_val = {16'd0,segment_rs} | ({31'd0,segment_dep} << ADDR_BITS);
+                hdr_next_step = segment_dep ? 5'd15 : 5'd2;
             end
             5'd2: begin // slice_type (0=B, 1=P, 2=I)
                 hdr_next_type = CMD_UE;
@@ -495,7 +517,10 @@ module slice_controller #(
                 if (ctu_frame_done) next_state = S_WAIT_NAL_END;
             end
             S_WAIT_NAL_END: begin
-                next_state = latched_sei_hash_en ? S_SEI_WAIT_HASH : S_DONE;
+                next_state = continue_picture ? S_SEGMENT_WAIT : latched_sei_hash_en ? S_SEI_WAIT_HASH : S_DONE;
+            end
+            S_SEGMENT_WAIT: begin
+                if (wait_cnt==3 && nal_ready) next_state=S_NAL_START;
             end
             S_SEI_WAIT_HASH: begin
                 if (wait_cnt == 3'd3 && nal_ready && eff_hash_valid)
@@ -513,6 +538,8 @@ module slice_controller #(
         if (!rst_n) begin
             frame_done          <= 1'b0;
             ctu_frame_start     <= 1'b0;
+            segment_rs <= 0;
+            segment_dep <= 0;
             nal_start           <= 1'b0;
             nal_end             <= 1'b0;
             out_nal_type        <= 6'd0;
@@ -567,6 +594,8 @@ module slice_controller #(
 
             case (state)
                 S_IDLE: begin
+                    segment_rs <= 0;
+                    segment_dep <= 0;
                     wait_cnt         <= 3'd0;
                     hdr_bp_cmd_valid <= 1'b0;
                     hdr_pack_done    <= 1'b0;
@@ -713,7 +742,7 @@ module slice_controller #(
                                 hdr_step <= hdr_next_step;
                         end
                     end else if (hdr_packer_idle) begin
-                        ctu_frame_start <= 1'b1;
+                        ctu_frame_start <= first_segment;
                     end
                 end
 
@@ -724,8 +753,15 @@ module slice_controller #(
                 S_WAIT_NAL_END: begin
                     out_nal_type <= latched_nal_type;
                     wait_cnt     <= 3'd0;
-                    if (latched_sei_hash_en)
+                    if (latched_sei_hash_en || continue_picture)
                         nal_end <= 1'b1;
+                    if (continue_picture) begin
+                        segment_rs <= next_segment_rs;
+                        segment_dep <= dep_present && next_segment_dep;
+                    end
+                end
+                S_SEGMENT_WAIT: begin
+                    if (wait_cnt<3) wait_cnt<=wait_cnt+1'b1;
                 end
 
                 S_SEI_WAIT_HASH: begin

@@ -668,7 +668,31 @@ module hevc_encoder_top #(
     wire tq_enabled = phase6[1:0]!=0;
     wire exact_picture = phase6[1:0]==2;
     wire pcm_enabled=phase6[2] || exact_picture;
-    wire delay_syntax=cfg_sao_enable || pcm_enabled;
+    // Rows per slice and rows per dependent segment. Build both maps
+    // before scanning the rows, without a variable divider.
+    wire segmented=|layout_cfg[15:0];
+    wire delay_syntax=cfg_sao_enable || pcm_enabled || segmented;
+    reg [63:0] slice_heads, segment_heads;
+    reg [6:0] plan_row;
+    reg [7:0] slice_rows, segment_rows;
+    wire independent_head=layout_cfg[7:0]!=0 && slice_rows==layout_cfg[7:0];
+    wire dependent_head=layout_cfg[15:8]!=0 && segment_rows==layout_cfg[15:8];
+    always @(posedge clk) begin
+        if (!rst_n || gop_frame_start) begin
+            slice_heads<=1; segment_heads<=1; plan_row<=1;
+            slice_rows<=1; segment_rows<=1;
+        end else if (plan_row < (FRAME_HEIGHT+63)/64) begin
+            slice_heads[plan_row[5:0]]<=independent_head;
+            segment_heads[plan_row[5:0]]<=independent_head || dependent_head;
+            slice_rows<=independent_head ? 1 : slice_rows+1'b1;
+            segment_rows<=independent_head || dependent_head ? 1 : segment_rows+1'b1;
+            plan_row<=plan_row+1'b1;
+        end
+    end
+    reg more_segments, next_segment_dep;
+    reg [15:0] next_segment_rs;
+    wire segment_restart;
+    reg slice_trm_done;
     wire [31:0] picture_bins;
     wire        eff_sdh_en          = (cfg_sdh_en !== 1'b0)  && !eff_rt_fast_mode;
     wire        eff_rdoq_en         = (cfg_rdoq_en !== 1'b0) && !eff_rt_fast_mode;
@@ -763,6 +787,9 @@ module hevc_encoder_top #(
         .cfg_db_beta_offset_div2(eff_db_beta_offset_div2),
         .cfg_db_tc_offset_div2  (eff_db_tc_offset_div2),
         .cfg_pcm_enable(pcm_enabled),
+        .dependent_enabled(|layout_cfg[15:8]),.more_segments(more_segments),
+        .next_segment_rs(next_segment_rs),.next_segment_dep(next_segment_dep),
+        .segment_restart(segment_restart),
         .cfg_tq_bypass_en       (tq_enabled),
         .cfg_sdh_en             (eff_sdh_en),
         .cfg_ts_en              (eff_ts_en),
@@ -1558,12 +1585,12 @@ module hevc_encoder_top #(
             wire [9:0] q_above_cur_idx = ({1'b0, ctu_x} < CTU_COLS) ? {ctu_x, q_qx4} : 10'd0;
             wire [9:0] q_above_idx     = (qx == 6'sd16) ? nbr_above_nxt_idx : q_above_cur_idx;
 
-            wire q_hit_above_cur = (qy < 6'sd0) && (ctu_y > 6'd0) && (qx >= 6'sd0) && (qx < 6'sd16) &&
+            wire q_hit_above_cur = (qy < 6'sd0) && (!slice_heads[ctu_y]) && (qx >= 6'sd0) && (qx < 6'sd16) &&
                                    ({ctu_x, q_qx4, 2'd0} < FRAME_WIDTH) && above_row_valid[q_above_cur_idx];
-            wire q_hit_above_nxt = (qy < 6'sd0) && (ctu_y > 6'd0) && (qx == 6'sd16) &&
+            wire q_hit_above_nxt = (qy < 6'sd0) && (!slice_heads[ctu_y]) && (qx == 6'sd16) &&
                                    (({1'b0, ctu_x} + 7'd1) < CTU_COLS) &&
                                    ({ctu_x + 6'd1, 4'd0, 2'd0} < FRAME_WIDTH) && above_row_valid[nbr_above_nxt_idx];
-            wire q_hit_tl        = (qy < 6'sd0) && (ctu_y > 6'd0) && (qx == -6'sd1) && (ctu_x > 6'd0) && top_left_nbr_valid;
+            wire q_hit_tl        = (qy < 6'sd0) && (!slice_heads[ctu_y]) && (qx == -6'sd1) && (ctu_x > 6'd0) && top_left_nbr_valid;
             wire q_hit_left      = (qy >= 6'sd0) && (qx < 6'sd0) && (ctu_x > 6'd0) && (qy < 6'sd16) &&
                                    ({ctu_y, q_qy4, 2'd0} < FRAME_HEIGHT) && left_col_valid[q_qy4];
             wire q_hit_cur       = (qx >= 6'sd0) && (qx < 6'sd16) && (qy >= 6'sd0) && (qy < 6'sd16) &&
@@ -2170,7 +2197,7 @@ module hevc_encoder_top #(
                     top_left_nbr_mv_l1_x  <= saved_above_br_mv_l1_x;
                     top_left_nbr_mv_l1_y  <= saved_above_br_mv_l1_y;
                 end
-                if (ctu_y == 6'd0) begin
+                if (slice_heads[ctu_y]) begin
                     saved_above_br_valid   <= 1'b0;
                     saved_above_br_refs <= 1'b0;
                     saved_above_br_pred_l0 <= 1'b0;
@@ -3756,7 +3783,7 @@ module hevc_encoder_top #(
                 check_top_right_avail = 1'b0; // Outside picture right
             end else if (y == 6'd0) begin
                 // Top CTU boundary: available iff above CTU exists
-                check_top_right_avail = (ctu_y > 0);
+                check_top_right_avail = (!slice_heads[ctu_y]);
             end else if (tr_x >= 7'd64) begin
                 check_top_right_avail = 1'b0; // Right CTU not yet coded
             end else begin
@@ -3851,7 +3878,7 @@ module hevc_encoder_top #(
     wire [11:0] abs_ctu_corner_x = is_luma_comp ? ({6'd0, latched_cu_ctu_x, 6'd0} - 12'd1) :
                                                   ({7'd0, latched_cu_ctu_x, 5'd0} - 12'd1);
 
-    wire top_available    = (reg_tu_y > 0) || (latched_cu_ctu_y > 0);
+    wire top_available    = (reg_tu_y > 0) || (!slice_heads[latched_cu_ctu_y]);
     wire left_available   = (reg_tu_x > 0) || (latched_cu_ctu_x > 0);
     wire corner_available = top_available && left_available;
     wire any_neighbor_available = top_available || left_available;
@@ -3870,7 +3897,7 @@ module hevc_encoder_top #(
         INTRA_SRC_CORNER = 3'd4;
 
     wire [2:0]  first_top_src = (reg_tu_y > 0) ? INTRA_SRC_RECON :
-                                (latched_cu_ctu_y > 0) ? INTRA_SRC_LINE : INTRA_SRC_CONST;
+                                (!slice_heads[latched_cu_ctu_y]) ? INTRA_SRC_LINE : INTRA_SRC_CONST;
     wire [11:0] first_top_recon_addr = is_luma_comp ? {reg_tu_y - 6'd1, reg_tu_x}
                                                     : {2'b0, reg_tu_y[4:0] - 5'd1, reg_tu_x[4:0]};
     wire [11:0] first_top_line_x = is_luma_comp
@@ -3902,10 +3929,10 @@ module hevc_encoder_top #(
                 end else if (reg_tu_y > 0 && latched_cu_ctu_x > 0) begin
                     s0_src_sel = INTRA_SRC_COL;
                     s0_col_row = is_luma_comp ? (reg_tu_y - 6'd1) : {1'b0, reg_tu_y[4:0] - 5'd1};
-                end else if (reg_tu_x > 0 && latched_cu_ctu_y > 0) begin
+                end else if (reg_tu_x > 0 && !slice_heads[latched_cu_ctu_y]) begin
                     s0_src_sel = INTRA_SRC_LINE;
                     s0_line_x  = abs_ref_corner_x;
-                end else if (latched_cu_ctu_x > 0 && latched_cu_ctu_y > 0) begin
+                end else if (latched_cu_ctu_x > 0 && !slice_heads[latched_cu_ctu_y]) begin
                     s0_src_sel = INTRA_SRC_CORNER;
                 end else begin
                     s0_src_sel = INTRA_SRC_LINE;
@@ -4206,14 +4233,14 @@ module hevc_encoder_top #(
     wire [11:0] rmd_abs_ref_corner_x_c = {7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c} - 12'd1;
     wire [11:0] rmd_abs_ctu_corner_x_c = {7'd0, rmd_latched_ctu_x, 5'd0} - 12'd1;
 
-    wire rmd_top_available    = (rmd_eff_pu_y > 0) || (rmd_latched_ctu_y > 0);
+    wire rmd_top_available    = (rmd_eff_pu_y > 0) || (!slice_heads[rmd_latched_ctu_y]);
     wire rmd_left_available   = (rmd_eff_pu_x > 0) || (rmd_latched_ctu_x > 0);
     wire rmd_corner_available = rmd_top_available && rmd_left_available;
     wire rmd_any_available    = rmd_top_available || rmd_left_available;
 
     wire [9:0] rmd_first_top_sample = 
         (rmd_eff_pu_y > 0) ? recon_y_ram[{rmd_eff_pu_y - 6'd1, rmd_eff_pu_x}] :
-        (rmd_latched_ctu_y > 0) ? line_buf_y[{6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_eff_pu_x}] :
+        (!slice_heads[rmd_latched_ctu_y]) ? line_buf_y[{6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_eff_pu_x}] :
         10'd512;
 
     wire [9:0] rmd_first_left_sample = 
@@ -4223,7 +4250,7 @@ module hevc_encoder_top #(
 
     wire [9:0] rmd_first_top_sample_u = 
         (rmd_eff_pu_y > 0) ? recon_u_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c}] :
-        (rmd_latched_ctu_y > 0) ? line_buf_u[{7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c}] :
+        (!slice_heads[rmd_latched_ctu_y]) ? line_buf_u[{7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c}] :
         10'd512;
     wire [9:0] rmd_first_left_sample_u = 
         (rmd_eff_pu_x > 0) ? recon_u_ram[{rmd_latched_pu_y_c, rmd_latched_pu_x_c - 5'd1}] :
@@ -4232,7 +4259,7 @@ module hevc_encoder_top #(
 
     wire [9:0] rmd_first_top_sample_v = 
         (rmd_eff_pu_y > 0) ? recon_v_ram[{rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c}] :
-        (rmd_latched_ctu_y > 0) ? line_buf_v[{7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c}] :
+        (!slice_heads[rmd_latched_ctu_y]) ? line_buf_v[{7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c}] :
         10'd512;
     wire [9:0] rmd_first_left_sample_v = 
         (rmd_eff_pu_x > 0) ? recon_v_ram[{rmd_latched_pu_y_c, rmd_latched_pu_x_c - 5'd1}] :
@@ -4263,11 +4290,11 @@ module hevc_encoder_top #(
                         rmd_recon_val_wire = col_buf_y[rmd_latched_ctu_x[1:0] - 2'd1][rmd_eff_pu_y - 6'd1];
                         rmd_recon_val_u_wire = col_buf_u[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y_c - 5'd1];
                         rmd_recon_val_v_wire = col_buf_v[rmd_latched_ctu_x[1:0] - 2'd1][rmd_latched_pu_y_c - 5'd1];
-                    end else if (rmd_eff_pu_x > 0 && rmd_latched_ctu_y > 0) begin
+                    end else if (rmd_eff_pu_x > 0 && !slice_heads[rmd_latched_ctu_y]) begin
                         rmd_recon_val_wire = line_buf_y[rmd_abs_ref_corner_x];
                         rmd_recon_val_u_wire = line_buf_u[rmd_abs_ref_corner_x_c];
                         rmd_recon_val_v_wire = line_buf_v[rmd_abs_ref_corner_x_c];
-                    end else if (rmd_latched_ctu_x > 0 && rmd_latched_ctu_y > 0) begin
+                    end else if (rmd_latched_ctu_x > 0 && !slice_heads[rmd_latched_ctu_y]) begin
                         rmd_recon_val_wire = ctu_corner_y[rmd_latched_ctu_x - 6'd1][~rmd_latched_ctu_y[0]];
                         rmd_recon_val_u_wire = ctu_corner_u[rmd_latched_ctu_x - 6'd1][~rmd_latched_ctu_y[0]];
                         rmd_recon_val_v_wire = ctu_corner_v[rmd_latched_ctu_x - 6'd1][~rmd_latched_ctu_y[0]];
@@ -4308,7 +4335,7 @@ module hevc_encoder_top #(
                             rmd_recon_val_u_wire = recon_u_ram[{rmd_latched_pu_y_c - 5'd1, rmd_top_col_c_clamped}];
                             rmd_recon_val_v_wire = recon_v_ram[{rmd_latched_pu_y_c - 5'd1, rmd_top_col_c_clamped}];
                         end
-                    end else if (rmd_latched_ctu_y > 0) begin
+                    end else if (!slice_heads[rmd_latched_ctu_y]) begin
                         rmd_recon_val_wire = line_buf_y[rmd_abs_ref_top_x];
                         if (rmd_ref_idx <= rmd_N_r) begin
                             rmd_recon_val_u_wire = line_buf_u[rmd_abs_ref_top_x_c];
@@ -5853,7 +5880,7 @@ module hevc_encoder_top #(
         end else begin
             recon_finished_d1 <= recon_finished;
             recon_finished_d2 <= recon_finished_d1;
-            if (cabac_flush_done) cabac_finished  <= 1'b1;
+            if (cabac_flush_done && !more_segments) cabac_finished  <= 1'b1;
             if (slice_frame_done) slice_done_seen <= 1'b1;
             if (inloop_ctu_done) begin
                 inloop_ctus_done_count <= inloop_ctus_done_count + 16'd1;
@@ -5876,7 +5903,7 @@ module hevc_encoder_top #(
         .hash_cr            (pic_hash_cr)
     );
 
-    wire combined_frame_done = cabac_finished && recon_finished && frame_committed && ((pcm_enabled || tq_enabled) ? (slice_done_seen && nal_writer_ready) : (!eff_sei_hash_enable || slice_done_seen));
+    wire combined_frame_done = cabac_finished && recon_finished && frame_committed && ((pcm_enabled || tq_enabled || segmented) ? (slice_done_seen && nal_writer_ready) : (!eff_sei_hash_enable || slice_done_seen));
     reg  combined_frame_done_d;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) combined_frame_done_d <= 1'b0;
@@ -5924,6 +5951,7 @@ module hevc_encoder_top #(
         .FRAME_WIDTH      (FRAME_WIDTH),
         .FRAME_HEIGHT     (FRAME_HEIGHT)
     ) u_inloop_filters (
+        .slice_heads      (slice_heads),
         .clk              (clk),
         .rst_n            (rst_n),
         .ctu_x            (ctu_x),
@@ -6800,6 +6828,7 @@ module hevc_encoder_top #(
             rqt_flush_out_valid    <= 1'b0;
 
             if (ctu_begin_pulse) begin
+                if (ctu_x==0 && slice_heads[ctu_y]) last_coded_qp<=rc_frame_qp;
                 ctu_dqp_coded <= 1'b0;
             end
 
@@ -7306,11 +7335,11 @@ module hevc_encoder_top #(
     reg [`CTU_COORD_WIDTH-1:0] ctu_skip_shift_ctu_x;
 
     wire       skip_left_avail  = (curr_cu_bx > 3'd0) || (ctu_x > 0);
-    wire       skip_above_avail = (curr_cu_by > 3'd0) || (ctu_y > 0);
+    wire       skip_above_avail = (curr_cu_by > 3'd0) || (!slice_heads[ctu_y]);
     wire       skip_left_val    = (curr_cu_bx > 3'd0) ? ctu_skip_map[curr_cu_bx - 3'd1][curr_cu_by]
                                 : (ctu_x > 0)          ? left_col_skip[curr_cu_by] : 1'b0;
     wire       skip_above_val   = (curr_cu_by > 3'd0) ? ctu_skip_map[curr_cu_bx][curr_cu_by - 3'd1]
-                                : (ctu_y > 0)          ? above_row_skip[{ctu_x, curr_cu_bx}] : 1'b0;
+                                : (!slice_heads[ctu_y])          ? above_row_skip[{ctu_x, curr_cu_bx}] : 1'b0;
     wire [1:0] cu_skip_ctx_w    = (skip_left_avail ? {1'b0, skip_left_val} : 2'd0) +
                                   (skip_above_avail ? {1'b0, skip_above_val} : 2'd0);
 
@@ -8361,7 +8390,7 @@ module hevc_encoder_top #(
 
             case (cabac_be_state)
                 CABAC_BE_IDLE: begin
-                    if (cabac_be_pending_cnt > 2'd0) begin
+                    if (cabac_be_pending_cnt > 2'd0 && !slice_trm_done && !cabac_ctx_init_busy) begin
                         if (cfg_sao_enable) begin
                             if (sao_fifo_count > 2'd0) begin
                                 cabac_sao_req_r <= 1'b1;
@@ -8406,7 +8435,7 @@ module hevc_encoder_top #(
     //-------------------------------------------------------------------------
     reg [1:0] cabac_flush_state;
     reg [7:0] cabac_idle_timer;
-    reg       slice_trm_done;
+
 
     reg [15:0] cabac_ctus_encoded_count;
     always @(posedge clk or negedge rst_n) begin
@@ -8419,14 +8448,29 @@ module hevc_encoder_top #(
         end
     end
 
-    wire is_last_slice_ctu = (cabac_ctus_encoded_count >= total_frame_ctus - 16'd1);
+    wire [5:0] be_x=ctu_be_coord_x[ctu_be_rd_ptr];
+    wire [5:0] be_y=ctu_be_coord_y[ctu_be_rd_ptr];
+    wire [5:0] following_row=be_y+1'b1;
+    wire last_picture_ctu=(cabac_ctus_encoded_count >= total_frame_ctus - 16'd1);
+    wire is_last_slice_ctu=last_picture_ctu ||
+        (segmented && be_x==CTU_COLS-1 && segment_heads[following_row]);
+    // A second sealed bank may already be pending at segment end.
+    always @(posedge clk) begin
+        if (!rst_n || gop_frame_start) begin
+            more_segments<=0; next_segment_dep<=0; next_segment_rs<=0;
+        end else if(ctu_trm_pulse_w && is_last_slice_ctu) begin
+            more_segments<=!last_picture_ctu;
+            next_segment_dep<=!slice_heads[following_row];
+            next_segment_rs<=cabac_ctus_encoded_count+1'b1;
+        end
+    end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             cabac_flush_state <= 2'd0;
             cabac_idle_timer <= 8'd0;
             slice_trm_done <= 1'b0;
-        end else if (ctu_frame_start) begin
+        end else if (ctu_frame_start || segment_restart) begin
             cabac_flush_state <= 2'd0;
             cabac_idle_timer <= 8'd0;
             slice_trm_done <= 1'b0;
@@ -8435,7 +8479,7 @@ module hevc_encoder_top #(
                 slice_trm_done <= 1'b1;
             end
 
-            if (cabac_be_state == CABAC_BE_IDLE && cabac_be_pending_cnt == 2'd0 && slice_trm_done && !cabac_enc_busy) begin
+            if (cabac_be_state == CABAC_BE_IDLE && slice_trm_done && !cabac_enc_busy) begin
                 if (cabac_flush_state == 2'd0)
                     cabac_flush_state <= 2'd1;
             end
@@ -8476,9 +8520,9 @@ module hevc_encoder_top #(
 
     // Above neighbor for split_cu_flag
     wire [1:0] split_above_depth = (curr_cu_by > 3'd0) ? ctu_depth_map[curr_cu_bx][curr_cu_by - 3'd1]
-                                 : (ctu_y > 0)          ? above_row_depth[{ctu_x, curr_cu_bx}]
+                                 : (!slice_heads[ctu_y])          ? above_row_depth[{ctu_x, curr_cu_bx}]
                                  : 2'd0;
-    wire split_above_avail = (curr_cu_by > 3'd0) || (ctu_y > 0);
+    wire split_above_avail = (curr_cu_by > 3'd0) || (!slice_heads[ctu_y]);
     wire split_condA       = split_above_avail && (split_above_depth > cu_depth[1:0]);
 
     assign cu_split_ctx = {1'b0, split_condL} + {1'b0, split_condA};
@@ -8575,7 +8619,8 @@ module hevc_encoder_top #(
         .pcm_valid(pcm_fe_flag || pcm_fe_send),.pcm_raw(pcm_fe_send),
         .pcm_payload(pcm_fe_flag ? {7'd0,cabac_cu_depth,cabac_pcm} : pcm_rd),
         .picture_bins(picture_bins),
-        .arithmetic_restart(1'b0),.record_overflow(record_overflow),
+        .arithmetic_restart(segment_restart),.context_restart(segment_restart && !next_segment_dep),
+        .record_overflow(record_overflow),
         .slice_init       (gop_frame_start),
         .slice_type       (gop_frame_slice_type),
         
@@ -8662,7 +8707,7 @@ module hevc_encoder_top #(
 
         // SAO syntax
         .ctu_x               (ctu_be_coord_x[ctu_be_rd_ptr]),
-        .ctu_y               (ctu_be_coord_y[ctu_be_rd_ptr]),
+        .ctu_y               (slice_heads[be_y] ? 6'd0 : be_y),
         .sao_req             (cabac_sao_req_r),
         .sao_done            (cabac_sao_done),
         .sao_type            (latched_sao_type),
@@ -8698,7 +8743,7 @@ module hevc_encoder_top #(
     // nal_writer handles multiplexing RBSP from CABAC vs Header!
     localparam [31:0] RAW_DIV32=((FRAME_WIDTH+7)/8)*((FRAME_HEIGHT+7)/8)*30;
     nal_writer u_nal_writer (
-        .picture_start(gop_frame_start),.pad_final(pcm_enabled || tq_enabled),
+        .picture_start(gop_frame_start),.pad_final(!more_segments && (pcm_enabled || tq_enabled || segmented)),
         .picture_bins(picture_bins),.raw_bits_div32(RAW_DIV32),
         .clk              (clk),
         .rst_n            (rst_n),

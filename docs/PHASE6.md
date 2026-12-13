@@ -60,3 +60,17 @@ python -B scripts/phase6_foreman.py --name check6c --jobs 3
 python -B scripts/phase6_stream.py --fast --name split6c --pattern split --args +GOP=2 +P5=5f +STALL_DPB
 ./scripts/phase6_ooc.ps1 -Stage 6c
 ```
+
+## 6D — Row slices and dependent segments
+
+CSR 0x44 bits 7:0 select rows per independent slice. Bits 15:8 select rows per dependent segment, counted afresh at each independent head. Zero uses the whole enclosing picture or slice. Segment addresses use the fixed bit width of the raster CTU address. An independent header restarts context initialization, QP prediction and spatial availability. A dependent header restarts the arithmetic coder and retains the other state. The CABAC backend can close the current segment while the next CTU is buffered. Only the final segment triggers picture completion and suffix SEI.
+
+The 6C synthesis snapshot exposed a second driver of the sticky status register in the AXI handshake process. This revision leaves only the CSR process as owner. Check the next synthesis log for multi-driven nets.
+
+All nine Foreman cases passed HM with zero maximum difference, including independent, dependent, exact dependent and four unchanged legacy streams. The 128×192 test had three VCL NALs per picture with three-bit addresses 0, 2 (dependent), 4 (independent). With AQ, alternating protected regions, hierarchical B, WP and stalls, the same layout matched HM for all 110,592 samples. The protected half reproduced all 55,296 original samples. XSim RAL, CABAC, AXI, upload, all 14 legacy checks, the unit tests and 66 IP hashes passed.
+
+```powershell
+python -B scripts/phase6_foreman.py --name check6d --jobs 3
+python -B scripts/phase6_stream.py --fast --name drows --height 192 --width 128 --mode 0 --layout 102 --args +STALL_DPB
+python -B scripts/phase6_stream.py --name dmix --height 192 --width 128 --mode 1 --layout 102 --mixed --qp 32 --args +GOP=2 +P5=5f +ZERO_L1 +STALL_DPB
+```

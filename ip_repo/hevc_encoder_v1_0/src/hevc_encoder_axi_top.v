@@ -274,8 +274,6 @@ module hevc_encoder_axi_top #(
             axi_bvalid  <= 1'b0;
             axi_bresp   <= 2'b00;
         end else begin
-            if (reg_soft_rst) phase6_status<=0;
-            else if (reg_busy && record_overflow) phase6_status[1]<=1;
             if (slv_wren) begin
                 axi_awready <= 1'b1;
                 axi_wready  <= 1'b1;

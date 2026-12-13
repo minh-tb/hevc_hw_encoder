@@ -22,6 +22,7 @@ module decoder_inloop_filters #(
     // CTU position
     input  wire [`CTU_COORD_WIDTH-1:0] ctu_x,
     input  wire [`CTU_COORD_WIDTH-1:0] ctu_y,
+    input  wire [63:0] slice_heads,
     input  wire [`CTU_ADDR_WIDTH-1:0]  ctu_addr,
     input  wire [`FRAME_DIM_WIDTH-1:0] frame_width_px,
     input  wire [`FRAME_DIM_WIDTH-1:0] frame_height_px,
@@ -294,6 +295,13 @@ module decoder_inloop_filters #(
     assign out_abs_x = out_abs_x_r;
     assign out_abs_y = out_abs_y_r;
 
+    wire row_start = (cur_ctu_y==0) || (slice_heads[cur_ctu_y]===1'b1);
+    wire row_end = (cur_ctu_y+7'd1 >= pic_height_in_ctu) ||
+                   (slice_heads[cur_ctu_y+6'd1]===1'b1);
+    wire [11:0] row_y_px = {cur_ctu_y,6'd0};
+    wire [11:0] filter_y_min = row_start ? row_y_px : 12'd0;
+    wire [11:0] filter_y_end = row_end && (eff_pic_h-row_y_px > 64) ?
+                               row_y_px+12'd64 : eff_pic_h;
     wire [11:0] fill_rem_w = (eff_pic_w > {fill_ctu_x, 6'd0}) ? (eff_pic_w - {fill_ctu_x, 6'd0}) : 12'd64;
     wire [11:0] fill_rem_h = (eff_pic_h > {fill_ctu_y, 6'd0}) ? (eff_pic_h - {fill_ctu_y, 6'd0}) : 12'd64;
     wire [6:0]  fill_eff_w = (fill_rem_w >= 12'd64) ? 7'd64 : fill_rem_w[6:0];
@@ -668,9 +676,9 @@ module decoder_inloop_filters #(
         .ctu_ready      (),
         .ctu_addr       ({3'd0, bank_ctu_addr[proc_bank]}),
         .ctu_x          ({4'd0, cur_ctu_x}),
-        .ctu_y          ({4'd0, cur_ctu_y}),
+        .ctu_y          (row_start ? 10'd0 : {4'd0, cur_ctu_y}),
         .frame_width_px (frame_width_px),
-        .frame_height_px(frame_height_px),
+        .frame_height_px(filter_y_end-filter_y_min),
         .cu_map_pred_mode (proc_cu_map_pred_mode),
         .cu_map_cbf_luma  (proc_cu_map_cbf_luma),
         .cu_map_cbf_chroma(proc_cu_map_cbf_chroma),
@@ -791,7 +799,7 @@ module decoder_inloop_filters #(
         .ctu_x            (cur_ctu_x),
         .ctu_y            (cur_ctu_y),
         .frame_width_px   (frame_width_px),
-        .frame_height_px  (frame_height_px),
+        .frame_height_px  (filter_y_end),
         .ctu_qp           (bank_ctu_qp[proc_bank]),
         .rec_rd_valid     (stats_rec_rd_valid),
         .rec_rd_x         (stats_rec_rd_x),
@@ -813,7 +821,7 @@ module decoder_inloop_filters #(
         .left_eo_offset   (left_sao_eo_offset),
         .left_band_pos    (left_sao_band_pos),
         .left_bo_offset   (left_sao_bo_offset),
-        .top_sao_valid    (cur_ctu_y > 0),
+        .top_sao_valid    (!row_start),
         .top_sao_type     (top_sao_type[cur_ctu_x]),
         .top_eo_class     (top_sao_eo_class[cur_ctu_x]),
         .top_eo_offset    (top_sao_eo_offset[cur_ctu_x]),
@@ -841,10 +849,10 @@ module decoder_inloop_filters #(
     wire [5:0]  cur_ctu_h_c   = cur_ctu_h_y[6:1];
     wire        has_right_ctu = ({1'b0, cur_ctu_x} + 7'd1 < {1'b0, pic_width_in_ctu});
     wire        cur_last_col  = !has_right_ctu;
-    wire        cur_last_row  = ({1'b0, cur_ctu_y} + 7'd1 >= {1'b0, pic_height_in_ctu});
+    wire        cur_last_row  = row_end;
 
-    wire        nbr_tl_en     = sao_enable && (cur_ctu_x > 0) && (cur_ctu_y > 0);
-    wire        nbr_top_en    = sao_enable && (cur_ctu_y > 0);
+    wire        nbr_tl_en     = sao_enable && (cur_ctu_x > 0) && (!row_start);
+    wire        nbr_top_en    = sao_enable && (!row_start);
     wire        nbr_left_en   = sao_enable && (cur_ctu_x > 0);
 
     wire [8:0]  neo_task_mask = {
@@ -973,7 +981,7 @@ module decoder_inloop_filters #(
         reg [9:0]  bval;
 
         pw_c     = (neo_comp == 2'd0) ? eff_pic_w : (eff_pic_w >> 1);
-        ph_c     = (neo_comp == 2'd0) ? eff_pic_h : (eff_pic_h >> 1);
+        ph_c     = (neo_comp == 2'd0) ? filter_y_end : (filter_y_end >> 1);
         top_base = (neo_comp == 2'd0) ? ({6'd0, cur_ctu_x} << 6) : ({6'd0, cur_ctu_x} << 5);
         cx0      = (neo_comp == 2'd0) ? 6'd58 : 6'd26;
         cy0      = (neo_comp == 2'd0) ? 6'd59 : 6'd29;
@@ -1003,7 +1011,7 @@ module decoder_inloop_filters #(
             tty  = (ti == 0) ? neo_ty_a : neo_ty_b;
             abx  = $signed({1'b0, (neo_comp == 2'd0) ? ({6'd0, neo_tgt_cx} << 6) : ({6'd0, neo_tgt_cx} << 5)}) + $signed({{5{ttx[7]}}, ttx});
             aby  = $signed({1'b0, (neo_comp == 2'd0) ? ({6'd0, neo_tgt_cy} << 6) : ({6'd0, neo_tgt_cy} << 5)}) + $signed({{5{tty[7]}}, tty});
-            oob  = (abx < 13'sd0) || (aby < 13'sd0) || (abx >= $signed({1'b0, pw_c})) || (aby >= $signed({1'b0, ph_c}));
+            oob  = (abx < 13'sd0) || (aby < $signed({1'b0,(neo_comp==0 ? filter_y_min : filter_y_min>>1)})) || (abx >= $signed({1'b0, pw_c})) || (aby >= $signed({1'b0, ph_c}));
             fram = 1'b0;
             rx   = 6'd0;
             ry   = 6'd0;
@@ -1335,12 +1343,13 @@ module decoder_inloop_filters #(
     wire [11:0] em_abs_y  = (p1_comp == 2'd0) ? (({6'd0, cur_ctu_y} << 6) + {6'd0, em_y})
                                               : (({7'd0, cur_ctu_y} << 5) + {7'd0, em_y[4:0]});
     wire [11:0] em_max_pic_x = (p1_comp == 2'd0) ? (eff_pic_w - 12'd1) : ((eff_pic_w >> 1) - 12'd1);
-    wire [11:0] em_max_pic_y = (p1_comp == 2'd0) ? (eff_pic_h - 12'd1) : ((eff_pic_h >> 1) - 12'd1);
+    wire [11:0] em_min_pic_y = (p1_comp == 2'd0) ? filter_y_min : (filter_y_min>>1);
+    wire [11:0] em_max_pic_y = (p1_comp == 2'd0) ? (filter_y_end - 12'd1) : ((filter_y_end >> 1) - 12'd1);
     wire        em_eo_pic_bnd =
         (p1_ec == 2'd0 && (em_abs_x == 12'd0 || em_abs_x == em_max_pic_x)) ||
-        (p1_ec == 2'd1 && (em_abs_y == 12'd0 || em_abs_y == em_max_pic_y)) ||
+        (p1_ec == 2'd1 && (em_abs_y == em_min_pic_y || em_abs_y == em_max_pic_y)) ||
         ((p1_ec == 2'd2 || p1_ec == 2'd3) &&
-         (em_abs_x == 12'd0 || em_abs_y == 12'd0 || em_abs_x == em_max_pic_x || em_abs_y == em_max_pic_y));
+         (em_abs_x == 12'd0 || em_abs_y == em_min_pic_y || em_abs_x == em_max_pic_x || em_abs_y == em_max_pic_y));
 
     wire [11:0] nbr_top_idx_y = ({6'd0, cur_ctu_x} << 6) + {6'd0, em_x};
     wire [10:0] nbr_top_idx_c = ({6'd0, cur_ctu_x} << 5) + {6'd0, em_x[4:0]};
@@ -1378,24 +1387,24 @@ module decoder_inloop_filters #(
                 em_n1_comb = (em_x < em_max_dim) ? p1_eo_win_m2 : 10'd0;
             end
             2'd1: begin // Vertical: (x,y-1) and (x,y+1)
-                em_n0_comb = (em_y > 6'd0) ? win_t1 : ((cur_ctu_y > 0) ? nbr_top_x_0 : 10'd0);
+                em_n0_comb = (em_y > 6'd0) ? win_t1 : ((!row_start) ? nbr_top_x_0 : 10'd0);
                 em_n1_comb = (em_y < em_max_dim) ? win_b1 : 10'd0;
             end
             2'd2: begin // 135 deg: (x-1,y-1) and (x+1,y+1)
                 if (em_x > 6'd0 && em_y > 6'd0)
                     em_n0_comb = win_t0;
                 else if (em_x == 6'd0 && em_y == 6'd0)
-                    em_n0_comb = (cur_ctu_x > 0 && cur_ctu_y > 0) ? nbr_tl_val : 10'd0;
+                    em_n0_comb = (cur_ctu_x > 0 && !row_start) ? nbr_tl_val : 10'd0;
                 else if (em_x == 6'd0)
                     em_n0_comb = (cur_ctu_x > 0) ? nbr_left_y_m1 : 10'd0;
                 else
-                    em_n0_comb = (cur_ctu_y > 0) ? nbr_top_x_m1 : 10'd0;
+                    em_n0_comb = (!row_start) ? nbr_top_x_m1 : 10'd0;
                 em_n1_comb = (em_x < em_max_dim && em_y < em_max_dim) ? p1_eo_win_b2 : 10'd0;
             end
             default: begin // 45 deg: (x+1,y-1) and (x-1,y+1)
                 if (em_y > 6'd0 && em_x < em_max_dim)
                     em_n0_comb = p1_eo_win_t2;
-                else if ((em_y == 6'd0) && (cur_ctu_y > 0) && ((em_x < em_max_dim) || has_right_ctu))
+                else if ((em_y == 6'd0) && (!row_start) && ((em_x < em_max_dim) || has_right_ctu))
                     em_n0_comb = nbr_top_x_p1;
                 else
                     em_n0_comb = 10'd0;
@@ -1959,7 +1968,7 @@ module decoder_inloop_filters #(
         neo_reg==1 ? protect_top[cur_ctu_x][neo_owner[2:0]] : protect_left[neo_owner[5:3]];
 
     wire [11:0] db_nbr_ctu_x = (db_wr_is_left_ctu && cur_ctu_x > 0) ? ({6'd0, cur_ctu_x} - 12'd1) : {6'd0, cur_ctu_x};
-    wire [11:0] db_nbr_ctu_y = (db_wr_is_top_ctu  && cur_ctu_y > 0) ? ({6'd0, cur_ctu_y} - 12'd1) : {6'd0, cur_ctu_y};
+    wire [11:0] db_nbr_ctu_y = (db_wr_is_top_ctu  && !row_start) ? ({6'd0, cur_ctu_y} - 12'd1) : {6'd0, cur_ctu_y};
     wire [11:0] db_nbr_abs_x = (db_pix_wr_comp == 2'd0) ?
                                ((db_nbr_ctu_x << 6) + {6'd0, db_pix_wr_x[5:0]}) :
                                ((db_nbr_ctu_x << 5) + {7'd0, db_pix_wr_x[4:0]});
