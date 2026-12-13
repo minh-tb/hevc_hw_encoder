@@ -47,6 +47,18 @@ module tb_phase5_upload;
         end
     endtask
     integer i;
+    reg [31:0] before6 [0:15];
+    task automatic snapshot(input integer idx);
+        begin
+            @(negedge clk);
+            addr=idx*4; read_valid=1;
+            @(posedge clk);
+            while (!arready) @(posedge clk);
+            before6[idx]=rdata;
+            @(negedge clk);
+            read_valid=0;
+        end
+    endtask
     initial begin
         repeat(4) @(negedge clk);
         rst_n=1;
@@ -68,16 +80,37 @@ module tb_phase5_upload;
         for (i=0;i<1000;i=i+1) begin
             if (dut.u_hevc_encoder_top.sl_mem[i]!==1+(i%255)) $fatal(1,"byte %d",i);
         end
+        // Non-aliasing, byte lanes and status for Phase 6.
+        for (i=0;i<16;i=i+1) snapshot(i);
+        check('h40,0); check('h44,0); check('h48,0);
+        wr('h40,8,1);
+        wr('h44,'h01010002,15);
+        wr('h44,'h00000100,2);
+        check('h40,8); check('h44,'h01010102);
+        wr(0,1,1); // tiles + WPP is forbidden
+        check('h48,1);
+        wr('h40,3,1);
+        wr('h44,0,15);
+        wr(0,1,1);
+        check('h48,1);
+        wr('h40,0,1);
+        for (i=0;i<16;i=i+1) begin
+            wr('h080+i*4,'hffffffff,15);
+            check(i*4,before6[i]);
+        end
         wr('h28,'h20,1);
         wr('h0c,1,1);
         wr(0,1,1);
+        wr('h40,7,1);
+        wr('h44,1,1);
+        check('h40,0); check('h44,0); check('h48,0);
         wr('h34,0,3);
         wr('h38,0,1);
         wr('h3c,100,1);
         check('h34,'h025f);
         check('h38,'h27e8);
         if (dut.u_hevc_encoder_top.phase5!==16'h025f) $fatal(1,"fast mode or START");
-        $display("PASS AXI-Lite upload, busy lockout, fast-mode interaction");
+        $display("PASS AXI-Lite non-alias, invalid START, upload, busy lockout, fast-mode interaction");
         $finish;
     end
     initial #100000 $fatal(1,"AXI-Lite test timed out");

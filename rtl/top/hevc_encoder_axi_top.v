@@ -222,11 +222,19 @@ module hevc_encoder_axi_top #(
     reg        reg_amp_en;
     reg        reg_bup_rdo_en;
     reg [31:0] reg_phase5;
+    // 0x40 modes, 0x44 row intervals and uniform grid, 0x48 sticky errors.
+    reg [3:0] reg_phase6;
+    reg [31:0] reg_layout;
+    reg [2:0] phase6_status;
+    wire record_overflow;
+    wire tiles_requested = |reg_layout[31:16];
+    wire invalid_config = reg_phase6[1:0]==3 || (reg_phase6[3] && tiles_requested);
+    wire config_idle = !reg_busy && !encode_start_pulse;
     reg [9:0] sl_count;
     reg sl_error;
     wire sl_complete=sl_count==1000 && !sl_error;
     wire slv_wren = s_axi_lite_awvalid && s_axi_lite_wvalid && (!axi_awready) && (!axi_bvalid || s_axi_lite_bready);
-    wire sl_write=slv_wren && s_axi_lite_awaddr[5:2]==4'hf && s_axi_lite_wstrb[0] &&
+    wire sl_write=slv_wren && s_axi_lite_awaddr[C_S_AXI_LITE_ADDR_WIDTH-1:2]==4'hf && s_axi_lite_wstrb[0] &&
                   !reg_busy && !encode_start_pulse && sl_count<1000 && s_axi_lite_wdata[7:0]!=0;
     // Incomplete uploads and reserved mode fall back to flat.
     wire [1:0] sl_mode=reg_phase5[6:5]==1 ? 1 : reg_phase5[6:5]==2 && sl_complete ? 2 : 0;
@@ -266,6 +274,8 @@ module hevc_encoder_axi_top #(
             axi_bvalid  <= 1'b0;
             axi_bresp   <= 2'b00;
         end else begin
+            if (reg_soft_rst) phase6_status<=0;
+            else if (reg_busy && record_overflow) phase6_status[1]<=1;
             if (slv_wren) begin
                 axi_awready <= 1'b1;
                 axi_wready  <= 1'b1;
@@ -319,6 +329,9 @@ module hevc_encoder_axi_top #(
             reg_amp_en              <= 1'b1;
             reg_bup_rdo_en          <= 1'b1;
             reg_phase5             <= 32'b0;
+            reg_phase6 <= 0;
+            reg_layout <= 0;
+            phase6_status <= 0;
             sl_count<=0;
             sl_error<=0;
             reg_cu64_skip_en        <= 1'b1;
@@ -334,11 +347,24 @@ module hevc_encoder_axi_top #(
             // Single-cycle pulse on start
             encode_start_pulse <= 1'b0;
 
+            if (reg_soft_rst) phase6_status<=0;
+            else if (reg_busy && record_overflow) phase6_status[1]<=1;
             if (slv_wren) begin
-                case (s_axi_lite_awaddr[5:2])
+                case (s_axi_lite_awaddr[C_S_AXI_LITE_ADDR_WIDTH-1:2])
+                    10'h10: if (config_idle && s_axi_lite_wstrb[0])
+                        reg_phase6<=s_axi_lite_wdata[3:0];
+                    10'h11: if (config_idle) begin
+                        if (s_axi_lite_wstrb[0]) reg_layout[7:0]<=s_axi_lite_wdata[7:0];
+                        if (s_axi_lite_wstrb[1]) reg_layout[15:8]<=s_axi_lite_wdata[15:8];
+                        if (s_axi_lite_wstrb[2]) reg_layout[23:16]<=s_axi_lite_wdata[23:16];
+                        if (s_axi_lite_wstrb[3]) reg_layout[31:24]<=s_axi_lite_wdata[31:24];
+                    end
                     4'h0: begin // 0x00: Control Register
                         if (s_axi_lite_wstrb[0]) begin
-                            if (s_axi_lite_wdata[0]) encode_start_pulse <= 1'b1;
+                            if (s_axi_lite_wdata[0] && config_idle) begin
+                                encode_start_pulse <= !invalid_config;
+                                phase6_status <= {2'b0,invalid_config};
+                            end
                             reg_soft_rst <= s_axi_lite_wdata[1];
                             reg_irq_en   <= s_axi_lite_wdata[2];
                         end
@@ -469,7 +495,7 @@ module hevc_encoder_axi_top #(
                 if ((core_encode_done && !prev_encode_done) ||
                     (core_frame_done_pulse && ((frame_done_cnt + 16'd1) < reg_total_frames))) begin
                     irq_status <= 1'b1;
-                end else if (slv_wren && (s_axi_lite_awaddr[5:2] == 4'h2) && s_axi_lite_wstrb[0] && s_axi_lite_wdata[0]) begin
+                end else if (slv_wren && (s_axi_lite_awaddr[C_S_AXI_LITE_ADDR_WIDTH-1:2] == 4'h2) && s_axi_lite_wstrb[0] && s_axi_lite_wdata[0]) begin
                     // 0x08: Write 1 to clear IRQ
                     irq_status <= 1'b0;
                 end
@@ -492,7 +518,10 @@ module hevc_encoder_axi_top #(
                 axi_rvalid  <= 1'b1;
                 axi_rresp   <= 2'b00;
 
-                case (s_axi_lite_araddr[5:2])
+                case (s_axi_lite_araddr[C_S_AXI_LITE_ADDR_WIDTH-1:2])
+                    10'h10: axi_rdata <= {28'd0,reg_phase6};
+                    10'h11: axi_rdata <= reg_layout;
+                    10'h12: axi_rdata <= {29'd0,phase6_status};
                     4'h0: axi_rdata <= {29'd0, reg_irq_en, reg_soft_rst, 1'b0};
                     4'h1: axi_rdata <= {29'd0, ~reg_busy, reg_busy, reg_done};
                     4'h2: axi_rdata <= {31'd0, irq_status};
@@ -705,6 +734,7 @@ module hevc_encoder_axi_top #(
         .cfg_sub_pu_en           (reg_sub_pu_en),
         .cfg_amp_en              (reg_amp_en),
         .cfg_bup_rdo_en          (reg_bup_rdo_en),
+        .cfg_phase6(reg_phase6),.cfg_layout(reg_layout),.record_overflow(record_overflow),
         .cfg_phase5              ({reg_phase5[31:7],sl_mode,reg_phase5[4:0]}),
         .sl_we(sl_write),.sl_addr(sl_count),.sl_data(s_axi_lite_wdata[7:0]),
         .cfg_cu64_skip_en        (reg_cu64_skip_en),

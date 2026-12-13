@@ -103,6 +103,9 @@ module hevc_encoder_top #(
     input  wire         cfg_sub_pu_en,
     input  wire         cfg_amp_en,
     input  wire         cfg_bup_rdo_en,
+    input  wire [3:0]   cfg_phase6,
+    input  wire [31:0]  cfg_layout,
+    output wire         record_overflow,
     input  wire [31:0]  cfg_phase5,
     input  wire sl_we,
     input  wire [9:0] sl_addr,
@@ -186,6 +189,16 @@ module hevc_encoder_top #(
             latched_wr_slot <= 3'd0;
         else if (alloc_valid && alloc_ready)
             latched_wr_slot <= alloc_slot;
+    end
+
+    reg [3:0] phase6;
+    reg [31:0] layout_cfg;
+    always @(posedge clk) begin
+        if (!rst_n) begin phase6<=0; layout_cfg<=0; end
+        else if (encode_start) begin
+            phase6 <= (^cfg_phase6 === 1'bx) ? 0 : cfg_phase6;
+            layout_cfg <= (^cfg_layout === 1'bx) ? 0 : cfg_layout;
+        end
     end
 
     reg [15:0] phase5;
@@ -8475,6 +8488,7 @@ module hevc_encoder_top #(
         .clk              (clk),
         .rst_n            (rst_n),
         .qp_in            ({1'b0, rc_frame_qp}),
+        .arithmetic_restart(1'b0),.record_overflow(record_overflow),
         .slice_init       (gop_frame_start),
         .slice_type       (gop_frame_slice_type),
         

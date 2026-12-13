@@ -51,6 +51,8 @@ module cabac_enc_top #(
     input  wire        rst_n,
 
     // ── Slice initialization ─────────────────────────────────────────────
+    input  wire        arithmetic_restart,
+    output wire        record_overflow,
     input  wire        slice_init,     // pulse: reset contexts + range coder
     input  wire [1:0]  slice_type,     // 0=I, 1=P, 2=B
     input  wire [6:0]  qp_in,         // QP (tie to 7'd32 for fixed-QP)
@@ -212,7 +214,7 @@ module cabac_enc_top #(
     range_coder u_rc (
         .clk        (clk),
         .rst_n      (rst_n),
-        .coder_init (slice_init),
+        .coder_init (slice_init || (arithmetic_restart === 1'b1)),
         .bin_valid  (rc_bin_valid),
         .bin_value  (rc_muxed_bin_value),
         .bin_pstate (rc_pstate),
@@ -547,114 +549,34 @@ module cabac_enc_top #(
     );
 
     // =========================================================================
-    // CTU-Delayed Bin Buffer (2-Bank Ping-Pong 8192 x 10 Block RAM)
-    // =========================================================================
+    // CTU-delayed syntax, with SAO emitted before the corresponding bank.
     wire eff_ctu_sao_delay_en = (ctu_sao_delay_en === 1'b1);
     wire eff_ctu_bin_drain_en = (ctu_bin_drain_en === 1'b1);
+    wire cu_bin_valid = sc_bin_valid | sp_bin_valid | sf_bin_valid;
+    wire cu_bin_value = sc_bin_valid ? sc_bin_value : sp_bin_valid ? sp_bin_value : sf_bin_value;
+    wire [CTX_ID_W-1:0] cu_bin_ctx_id = sc_bin_valid ? sc_ctx_id : sp_bin_valid ? sp_ctx_id : sf_ctx_id;
+    wire cu_bin_is_ep = sc_bin_valid ? sc_is_ep : sp_bin_valid ? sp_is_ep : sf_is_ep;
+    wire [1:0] drain_tag;
+    wire [9:0] drain_data;
+    wire drain_bin_valid,record_done;
+    wire drain_bin_value = drain_tag==1 ? drain_data[0] : drain_data[8];
+    wire drain_is_ep = drain_tag==1;
+    wire [7:0] drain_ctx_id = drain_data[7:0];
+    assign cu_bin_rdy = eff_ctu_sao_delay_en ? ctu_bin_wr_ready : be_skid_in_ready;
+    assign ctu_bin_drain_done = !eff_ctu_sao_delay_en || record_done;
 
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] ctu_bin_ram_0 [0:65535];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] ctu_bin_ram_1 [0:65535];
+    cabac_record_buffer u_records (
+        .clk(clk),.rst_n(rst_n),.clear(slice_init),
+        .seal(eff_ctu_sao_delay_en && ctu_fe_done),
+        .retire(eff_ctu_sao_delay_en && trm_req),
+        .drain(eff_ctu_sao_delay_en && eff_ctu_bin_drain_en && !ss_bin_valid),
+        .valid(eff_ctu_sao_delay_en && cu_bin_valid),.in_ready(ctu_bin_wr_ready),
+        .tag_in({1'b0,cu_bin_is_ep}),
+        .data_in(cu_bin_is_ep ? {9'd0,cu_bin_value} : {1'b0,cu_bin_value,cu_bin_ctx_id}),
+        .ready(be_skid_in_ready),.out_valid(drain_bin_valid),.done(record_done),
+        .tag_out(drain_tag),.data_out(drain_data),.overflow(record_overflow)
+    );
 
-    reg        bin_wr_bank;
-    reg        bin_rd_bank;
-    reg [1:0]  bin_bank_full;
-    reg [15:0] bin_wr_ptr;
-    reg [15:0] bin_rd_ptr;
-    reg [15:0] bin_bank_len [0:1];
-    reg [9:0]  bin_ram_rdata_0_q;
-    reg [9:0]  bin_ram_rdata_1_q;
-    reg        bin_rd_bank_q;
-    reg        drain_prefetched_valid;
-
-    wire [9:0] bin_ram_rdata_q = bin_rd_bank_q ? bin_ram_rdata_1_q : bin_ram_rdata_0_q;
-
-    wire        cu_bin_valid = sc_bin_valid | sp_bin_valid | sf_bin_valid;
-    wire        cu_bin_value = sc_bin_valid ? sc_bin_value :
-                               sp_bin_valid ? sp_bin_value : sf_bin_value;
-    wire [CTX_ID_W-1:0] cu_bin_ctx_id = sc_bin_valid ? sc_ctx_id :
-                                        sp_bin_valid ? sp_ctx_id : sf_ctx_id;
-    wire        cu_bin_is_ep = sc_bin_valid ? sc_is_ep :
-                               sp_bin_valid ? sp_is_ep : sf_is_ep;
-
-    assign      ctu_bin_wr_ready = !bin_bank_full[bin_wr_bank];
-    assign      cu_bin_rdy   = eff_ctu_sao_delay_en ? (!bin_bank_full[bin_wr_bank] && (bin_wr_ptr < 16'd65535)) : be_skid_in_ready;
-
-    wire        bin_ram_we   = eff_ctu_sao_delay_en && cu_bin_valid && cu_bin_rdy;
-    wire [9:0]  bin_ram_wdata = {cu_bin_is_ep, cu_bin_value, cu_bin_ctx_id};
-
-    wire [15:0] rd_bank_len     = bin_bank_len[bin_rd_bank];
-    wire        drain_has_data  = bin_bank_full[bin_rd_bank] && (bin_rd_ptr < rd_bank_len);
-    wire        drain_bin_valid = eff_ctu_sao_delay_en && eff_ctu_bin_drain_en && !ss_bin_valid
-                                && drain_has_data && drain_prefetched_valid;
-    wire        drain_bin_fire  = drain_bin_valid && be_skid_in_ready;
-    assign      ctu_bin_drain_done = eff_ctu_sao_delay_en
-                                   ? (eff_ctu_bin_drain_en && bin_bank_full[bin_rd_bank] && !drain_has_data)
-                                   : 1'b1;
-
-    wire [15:0] bin_rd_addr_mux = drain_bin_fire ? (bin_rd_ptr + 16'd1) : bin_rd_ptr;
-
-    always @(posedge clk) begin
-        if (bin_ram_we && !bin_wr_bank)
-            ctu_bin_ram_0[bin_wr_ptr] <= bin_ram_wdata;
-        if (bin_ram_we && bin_wr_bank)
-            ctu_bin_ram_1[bin_wr_ptr] <= bin_ram_wdata;
-        bin_ram_rdata_0_q <= ctu_bin_ram_0[bin_rd_addr_mux];
-        bin_ram_rdata_1_q <= ctu_bin_ram_1[bin_rd_addr_mux];
-        bin_rd_bank_q     <= bin_rd_bank;
-    end
-
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            bin_wr_bank            <= 1'b0;
-            bin_rd_bank            <= 1'b0;
-            bin_bank_full          <= 2'b00;
-            bin_wr_ptr             <= 16'd0;
-            bin_rd_ptr             <= 16'd0;
-            bin_bank_len[0]        <= 16'd0;
-            bin_bank_len[1]        <= 16'd0;
-            drain_prefetched_valid <= 1'b0;
-        end else if (slice_init) begin
-            bin_wr_bank            <= 1'b0;
-            bin_rd_bank            <= 1'b0;
-            bin_bank_full          <= 2'b00;
-            bin_wr_ptr             <= 16'd0;
-            bin_rd_ptr             <= 16'd0;
-            bin_bank_len[0]        <= 16'd0;
-            bin_bank_len[1]        <= 16'd0;
-            drain_prefetched_valid <= 1'b0;
-        end else begin
-            // Write-bank control (syntax_cu/pred/coeff -> ctu_bin_ram[bin_wr_bank])
-            if (eff_ctu_sao_delay_en && ctu_fe_done) begin
-                bin_bank_len[bin_wr_bank]  <= bin_wr_ptr + (bin_ram_we ? 16'd1 : 16'd0);
-                bin_bank_full[bin_wr_bank] <= 1'b1;
-                bin_wr_bank                <= ~bin_wr_bank;
-                bin_wr_ptr                 <= 16'd0;
-            end else if (bin_ram_we) begin
-                bin_wr_ptr <= bin_wr_ptr + 16'd1;
-            end
-
-            // Read-bank control (ctu_bin_ram[bin_rd_bank] -> bin_encoder)
-            if (trm_req) begin
-                if (eff_ctu_sao_delay_en) begin
-                    bin_bank_full[bin_rd_bank] <= 1'b0;
-                    bin_rd_bank                <= ~bin_rd_bank;
-                end
-                bin_rd_ptr             <= 16'd0;
-                drain_prefetched_valid <= 1'b0;
-            end else begin
-                if (drain_bin_fire)
-                    bin_rd_ptr <= bin_rd_ptr + 16'd1;
-                // Track when bin_ram_rdata_q holds already-committed RAM data at bin_rd_addr_mux.
-                drain_prefetched_valid <= bin_bank_full[bin_rd_bank] && (bin_rd_addr_mux < rd_bank_len);
-            end
-        end
-    end
-
-    wire        drain_bin_value = bin_ram_rdata_q[8];
-    wire [CTX_ID_W-1:0] drain_ctx_id = bin_ram_rdata_q[7:0];
-    wire        drain_is_ep     = bin_ram_rdata_q[9];
-
-    // =========================================================================
     // Bin arbitration mux + 2-entry registered skid buffer -> bin_encoder (u_be)
     // Cuts syntax_* / ctu_bin_ram -> u_ctx -> u_rc combinational path for 180 MHz.
     // =========================================================================
@@ -758,9 +680,7 @@ module cabac_enc_top #(
                 $display("WARN [cabac_enc_top] multiple bin sources active: %b at t=%0t",
                          {sc_bin_valid, sp_bin_valid, sf_bin_valid, ss_bin_valid}, $time);
         end
-        if (eff_ctu_sao_delay_en && cu_bin_valid && !cu_bin_rdy)
-            $display("WARN [cabac_enc_top] CTU bin buffer full/backpressure: cu_bin_valid dropped at wr_ptr=%0d t=%0t",
-                     bin_wr_ptr, $time);
+        if (record_overflow) $fatal(1,"Delayed CTU record capacity exceeded");
         if (flush_done)
             $display("INFO [cabac_enc_top] flush done — slice bitstream complete");
             
@@ -773,4 +693,80 @@ module cabac_enc_top #(
     end
     // synthesis translate_on
 
+endmodule
+// One CTU per bank. REG carries {bin,context}, EP packs up to twelve
+// consecutive bits (oldest in bit zero), TRM a value, PCM a 10-bit pel.
+// The pending word can be extended without consuming another RAM address.
+module cabac_record_buffer (
+    input wire clk,rst_n,clear,seal,retire,drain,
+    input wire valid,ready,
+    input wire [1:0] tag_in,
+    input wire [9:0] data_in,
+    output wire in_ready,out_valid,done,
+    output wire [1:0] tag_out,
+    output wire [9:0] data_out,
+    output reg overflow
+);
+    localparam EP=2'd1;
+    (* ram_style="block" *) reg [17:0] bank0[0:65535],bank1[0:65535];
+    reg [17:0] q0,q1,pending;
+    reg pending_valid,wb,rb,prefetch,closing;
+    reg [1:0] full;
+    reg [16:0] wp,rp,length[0:1];
+    reg [3:0] bit_idx;
+    wire extend_ep=pending_valid && pending[17:16]==EP && tag_in==EP && pending[15:12]<11;
+    wire room=!wp[16] && (wp!=65535 || !pending_valid || extend_ep);
+    assign in_ready=!full[wb] && !closing && room;
+    wire accept=valid && in_ready;
+    wire commit=pending_valid && ((!accept && seal) || closing || (accept && !extend_ep));
+    wire [17:0] word_out=rb?q1:q0;
+    assign tag_out=word_out[17:16];
+    assign data_out=tag_out==EP ? {9'b0,word_out[bit_idx]} : word_out[9:0];
+    assign out_valid=drain && prefetch && full[rb] && rp<length[rb];
+    wire next_word=out_valid && ready && (tag_out!=EP || bit_idx==word_out[15:12]);
+    wire [16:0] addr=rp+next_word;
+    assign done=drain && full[rb] && rp==length[rb];
+
+    always @(posedge clk) begin
+        if(commit && !wb) bank0[wp[15:0]]<=pending;
+        if(commit && wb)  bank1[wp[15:0]]<=pending;
+        q0<=bank0[addr[15:0]];
+        q1<=bank1[addr[15:0]];
+    end
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            wb<=0; rb<=0; wp<=0; rp<=0; full<=0; prefetch<=0;
+            bit_idx<=0; pending_valid<=0; closing<=0; overflow<=0;
+        end else if(clear) begin
+            wb<=0; rb<=0; wp<=0; rp<=0; full<=0; prefetch<=0;
+            bit_idx<=0; pending_valid<=0; closing<=0; overflow<=0;
+        end else begin
+            if(valid && !room && !full[wb] && !closing) overflow<=1;
+            if(accept) begin
+                pending_valid<=1;
+                if(extend_ep) begin
+                    pending[15:12]<=pending[15:12]+1'b1;
+                    pending[pending[15:12]+1'b1]<=data_in[0];
+                end else pending<={tag_in,4'd0,2'b0,data_in};
+            end
+            // Seal coincident with a final input needs one more write cycle.
+            closing<=seal && accept;
+            if((seal && !accept) || closing) begin
+                pending_valid<=0;
+                length[wb]<=wp+commit;
+                full[wb]<=1;
+                wb<=~wb;
+                wp<=0;
+            end else if(commit) wp<=wp+1'b1;
+            if(retire) begin
+                full[rb]<=0;
+                rb<=~rb; rp<=0; prefetch<=0; bit_idx<=0;
+            end else begin
+                prefetch<=full[rb];
+                rp<=addr;
+                if(next_word) bit_idx<=0;
+                else if(out_valid && ready) bit_idx<=bit_idx+1'b1;
+            end
+        end
+    end
 endmodule
