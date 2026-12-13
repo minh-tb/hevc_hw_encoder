@@ -55,7 +55,9 @@ module rdoq_sdh_cg (
     output reg          out_tu_force_zero,
     output reg  [31:0]  out_tu_rd_cost,
     output reg  [15:0]  out_tu_est_bits_q2,
-    output wire         busy
+    output wire         busy,
+    // Pair address presented to the output registers in S_EMIT.
+    output wire [8:0]   emit_pair_idx
 );
 
     // -------------------------------------------------------------------------
@@ -115,6 +117,7 @@ module rdoq_sdh_cg (
     reg        cg_has_nz;
     reg [3:0]  scan_cnt;
     reg [2:0]  emit_ptr;
+    assign emit_pair_idx = {bank_cg_idx[proc_bank], emit_ptr};
 
     // QP-invariant lambda (quarter-bits in 65536 = 1 level^2 units)
     reg [11:0] lambda_q2_r;
@@ -950,8 +953,8 @@ module rdoq_sdh_cg (
 
                         tu_bits_acc_q2    <= next_acc_q2;
                         out_valid         <= 1'b1;
-                        out_scan_idx_0    <= {bank_cg_idx[proc_bank], emit_ptr, 1'b0};
-                        out_scan_idx_1    <= {bank_cg_idx[proc_bank], emit_ptr, 1'b1};
+                        out_scan_idx_0    <= {emit_pair_idx, 1'b0};
+                        out_scan_idx_1    <= {emit_pair_idx, 1'b1};
                         out_level_0       <= e_lvl0;
                         out_level_1       <= e_lvl1;
                         out_last          <= bank_is_last[proc_bank] && (emit_ptr == 3'd7);

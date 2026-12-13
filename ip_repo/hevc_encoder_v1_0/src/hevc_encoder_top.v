@@ -969,6 +969,7 @@ module hevc_encoder_top #(
     wire [21:0]        search_best_amvp_cost;
     wire [21:0]        search_best_merge_cost;
     wire [17:0]        md_lambda_motion_q8;
+    wire               eval_inter_request;
     wire               eval_inter_start;
     reg  [2:0]         rmd_pu_size_log2;
     reg                rmd_pu_is_64;
@@ -1445,10 +1446,37 @@ module hevc_encoder_top #(
     reg  [4:0] spu_nbr_bw_r, spu_nbr_bh_r, spu_pu0_bw_r, spu_pu0_bh_r;
     reg        spu_mask_a1_r, spu_mask_b1_r;
     reg  [4:0] bup_nbr_bw_r;
-    wire [3:0] eff_pu_bx  = bup_active ? (bup_mvp_mode64 ? 4'd0 : bup_node_x[5:2]) : (spu_active ? spu_nbr_bx_r : cur_bx);
-    wire [3:0] eff_pu_by  = bup_active ? (bup_mvp_mode64 ? 4'd0 : bup_node_y[5:2]) : (spu_active ? spu_nbr_by_r : cur_by);
-    wire [4:0] eff_pu_bw  = bup_active ? (bup_mvp_mode64 ? 5'd16 : bup_nbr_bw_r)   : (spu_active ? spu_nbr_bw_r : cur_bs);
-    wire [4:0] eff_pu_bh  = bup_active ? (bup_mvp_mode64 ? 5'd16 : bup_nbr_bw_r)   : (spu_active ? spu_nbr_bh_r : cur_bs);
+    // cu_valid remains asserted through the split handshake. Use the
+    // single engine request to issue exactly one normal prediction, and
+    // wait for both AMVP and Merge before starting the inter search.
+    wire mvp_request = bup_active ? bup_mvp_valid_in :
+                       spu_active ? spu_mvp_valid_in : eval_inter_request;
+    assign eval_inter_start = merge_s2_valid_out && !bup_active && !spu_active;
+    wire [3:0] req_pu_bx  = bup_active ? (bup_mvp_mode64 ? 4'd0 : bup_node_x[5:2]) : (spu_active ? spu_nbr_bx_r : cur_bx);
+    wire [3:0] req_pu_by  = bup_active ? (bup_mvp_mode64 ? 4'd0 : bup_node_y[5:2]) : (spu_active ? spu_nbr_by_r : cur_by);
+    wire [4:0] req_pu_bw  = bup_active ? (bup_mvp_mode64 ? 5'd16 : bup_nbr_bw_r)   : (spu_active ? spu_nbr_bw_r : cur_bs);
+    wire [4:0] req_pu_bh  = bup_active ? (bup_mvp_mode64 ? 5'd16 : bup_nbr_bw_r)   : (spu_active ? spu_nbr_bh_r : cur_bs);
+
+    reg [3:0] eff_pu_bx, eff_pu_by;
+    reg [4:0] eff_pu_bw, eff_pu_bh;
+    reg query_valid, address_valid, predictor_valid;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            query_valid <= 0;
+            address_valid <= 0;
+            predictor_valid <= 0;
+        end else begin
+            query_valid <= mvp_request;
+            address_valid <= query_valid;
+            predictor_valid <= address_valid;
+        end
+        if (mvp_request) begin
+            eff_pu_bx <= req_pu_bx;
+            eff_pu_by <= req_pu_by;
+            eff_pu_bw <= req_pu_bw;
+            eff_pu_bh <= req_pu_bh;
+        end
+    end
 
     wire [19:0] nbr_idx0, nbr_idx1;
     wire [49:0] spu_pu0_shadow_rec = {
@@ -1554,7 +1582,6 @@ module hevc_encoder_top #(
 
     wire [4:0]  top_nbr_pred_l0    = {info_B2[49], info_B0[49], info_B1[49], info_A0[49], info_A1[49]};
     wire [4:0]  top_nbr_pred_l1    = {info_B2[48], info_B0[48], info_B1[48], info_A0[48], info_A1[48]};
-    wire [4:0]  top_nbr_inter      = top_nbr_pred_l0 | top_nbr_pred_l1;
     wire [59:0] top_nbr_mv_x_bus   = {info_B2[47:36], info_B0[47:36], info_B1[47:36], info_A0[47:36], info_A1[47:36]};
     wire [59:0] top_nbr_mv_y_bus   = {info_B2[35:24], info_B0[35:24], info_B1[35:24], info_A0[35:24], info_A1[35:24]};
     wire [59:0] top_nbr_mv_l1_x_bus= {info_B2[23:12], info_B0[23:12], info_B1[23:12], info_A0[23:12], info_A1[23:12]};
@@ -1614,9 +1641,35 @@ module hevc_encoder_top #(
     wire [12:0] br_x=pb_x+{eff_pu_bw,2'b0}, br_y=pb_y+{eff_pu_bh,2'b0};
     wire [12:0] ctr_x=pb_x+{eff_pu_bw,1'b0}, ctr_y=pb_y+{eff_pu_bh,1'b0};
     wire br_ok=br_x<FRAME_WIDTH && br_y<FRAME_HEIGHT && pb_y[12:6]==br_y[12:6];
-    wire [83:0] mf_br=br_ok ? motion_field[col_slot*MF_SIZE+br_y[12:4]*MF_COLS+br_x[12:4]] : 0;
-    wire [83:0] mf_ctr=motion_field[col_slot*MF_SIZE+ctr_y[12:4]*MF_COLS+ctr_x[12:4]];
+    // Separate address generation from the motion-field RAM read. Hold
+    // all five neighbours and both collocated records for the entire PU.
+    reg [$clog2(8*MF_SIZE)-1:0] br_addr, ctr_addr;
+    reg br_valid;
+    reg [83:0] mf_br, mf_ctr;
+    reg [4:0] query_l0, query_l1;
+    reg [59:0] query_x0, query_y0, query_x1, query_y1;
+    reg [19:0] query_idx0, query_idx1;
+    always @(posedge clk) begin
+        if (query_valid) begin
+            br_addr <= col_slot*MF_SIZE + br_y[12:4]*MF_COLS + br_x[12:4];
+            ctr_addr <= col_slot*MF_SIZE + ctr_y[12:4]*MF_COLS + ctr_x[12:4];
+            br_valid <= br_ok;
+        end
+        if (address_valid) begin
+            mf_br <= br_valid ? motion_field[br_addr] : 0;
+            mf_ctr <= motion_field[ctr_addr];
+            query_l0 <= top_nbr_pred_l0;
+            query_l1 <= top_nbr_pred_l1;
+            query_x0 <= top_nbr_mv_x_bus;
+            query_y0 <= top_nbr_mv_y_bus;
+            query_x1 <= top_nbr_mv_l1_x_bus;
+            query_y1 <= top_nbr_mv_l1_y_bus;
+            query_idx0 <= nbr_idx0;
+            query_idx1 <= nbr_idx1;
+        end
+    end
     mvp_predictor #(
+        .PIPELINED (1),
         .MV_W      (12),
         .RIF_W     (4),
         .N_MERGE   (5),
@@ -1624,7 +1677,7 @@ module hevc_encoder_top #(
     ) u_mvp_predictor (
         .clk                   (clk),
         .rst_n                 (rst_n),
-        .valid_in              (bup_active ? bup_mvp_valid_in : (spu_active ? spu_mvp_valid_in : cu_valid)),
+        .valid_in              (predictor_valid),
         .two_refs(two_refs),.alt0(alt0),.alt1(alt1),
         .temporal_enable(use_tmvp && ctu_slice_type!=SLICE_I),
         .cur_poc(gop_frame_poc),.col_poc(pic_order[col_slot]),
@@ -1632,10 +1685,10 @@ module hevc_encoder_top #(
         .col_br(mf_br),.col_ctr(mf_ctr),
         .no_backward(no_backward),.col_from_l0(col_from_l0),
         .target_ref_idx        (4'd0),
-        .nbr_inter             (top_nbr_inter),
-        .nbr_mv_x_flat         (top_nbr_mv_x_bus),
-        .nbr_mv_y_flat         (top_nbr_mv_y_bus),
-        .nbr_ref_flat          (nbr_idx0),
+        .nbr_inter             (query_l0 | query_l1),
+        .nbr_mv_x_flat         (query_x0),
+        .nbr_mv_y_flat         (query_y0),
+        .nbr_ref_flat          (query_idx0),
         .valid_out             (amvp_valid_out),
         .amvp_mv_x_flat        (amvp_mv_x_flat),
         .amvp_mv_y_flat        (amvp_mv_y_flat),
@@ -1647,11 +1700,11 @@ module hevc_encoder_top #(
         .slice_is_b            (ctu_slice_type == SLICE_B),
         .target_ref_idx_l1     (4'd0),
         .same_ref_poc_l0_l1    (ref_l0[2:0] == ref_l1[2:0]),
-        .nbr_pred_l0           (top_nbr_pred_l0),
-        .nbr_pred_l1           (top_nbr_pred_l1),
-        .nbr_mv_l1_x_flat      (top_nbr_mv_l1_x_bus),
-        .nbr_mv_l1_y_flat      (top_nbr_mv_l1_y_bus),
-        .nbr_ref_l1_flat       (nbr_idx1),
+        .nbr_pred_l0           (query_l0),
+        .nbr_pred_l1           (query_l1),
+        .nbr_mv_l1_x_flat      (query_x1),
+        .nbr_mv_l1_y_flat      (query_y1),
+        .nbr_ref_l1_flat       (query_idx1),
         .mask_a1               (spu_mask_a1),
         .mask_b1               (spu_mask_b1),
         .bipred_restricted     (spu_active && (spu_cu_l2_r == 3'd3)),
@@ -1855,7 +1908,7 @@ module hevc_encoder_top #(
                     spu_state        <= SPU_MVP_WAIT1;
                 end
                 SPU_MVP_WAIT1: begin
-                    spu_state <= SPU_MVP_WAIT2;
+                    if (merge_s2_valid_out) spu_state <= SPU_MVP_WAIT2;
                 end
                 SPU_MVP_WAIT2: begin
                     spu_state <= SPU_PU_LAUNCH;
@@ -2447,7 +2500,7 @@ module hevc_encoder_top #(
         .rate_cost_valid  (1'b0),
         .est_bit_rate     (32'd0),
         .eval_intra_start (eval_intra_start),
-        .eval_inter_start (eval_inter_start),
+        .eval_inter_start (eval_inter_request),
         .mode_valid       (md_mode_valid),
         .best_rd_cost     (md_best_rd_cost),
         .best_is_intra    (md_best_is_intra),
@@ -2625,7 +2678,7 @@ module hevc_encoder_top #(
                     end
                 end
 
-                BUP_64_MVP_W1: bup_state <= BUP_64_MVP_W2;
+                BUP_64_MVP_W1: if (merge_s2_valid_out) bup_state <= BUP_64_MVP_W2;
 
                 BUP_64_MVP_W2: begin
                     bup_node_x           <= 6'd0;
@@ -2762,7 +2815,7 @@ module hevc_encoder_top #(
                     end
                 end
 
-                BUP_NODE_MVP_W1: bup_state <= BUP_NODE_MVP_W2;
+                BUP_NODE_MVP_W1: if (merge_s2_valid_out) bup_state <= BUP_NODE_MVP_W2;
                 BUP_NODE_MVP_W2: bup_state <= BUP_NODE_LAUNCH;
 
                 BUP_NODE_LAUNCH: begin
@@ -5124,6 +5177,8 @@ module hevc_encoder_top #(
 
     // Use raster coordinates for scaling even when MDCS changes the scan.
     // The forward tap follows the same registered read as the DCT sample.
+    wire [8:0] rdoq_emit_pair, inv_lookup_pair;
+    reg [7:0] inv_weight0, inv_weight1;
     wire [9:0] weight_addr[0:3];
     wire [7:0] weight[0:3];
     wire [4:0] weight_x[0:3],weight_y[0:3];
@@ -5133,7 +5188,7 @@ module hevc_encoder_top #(
     generate for (wq=0;wq<4;wq=wq+1) begin : gen_scale
         if (wq>=2) begin : commit_lookup
             address_generator u_commit_addr(.tu_size_log2(dct_out_tu_size_log2),
-                .scan_mode(scan_mode),.scan_idx(wq==2 ? commit_out_scan_idx_0 : commit_out_scan_idx_1),
+                .scan_mode(scan_mode),.scan_idx({inv_lookup_pair,(wq==3)}),
                 .addr_x(weight_x[wq]),.addr_y(weight_y[wq]));
         end
         scaling_list_lookup u_weight(
@@ -5146,7 +5201,7 @@ module hevc_encoder_top #(
         fwd_weight0<=weight[0];
         fwd_weight1<=weight[1];
     end
-    fwd_quant u_fwd_quant_0 (
+    fwd_quant #(.PREPARE_TU_SCALE(1)) u_fwd_quant_0 (
         .scaling_en(|sl_mode),.weight(fwd_weight0),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5172,7 +5227,7 @@ module hevc_encoder_top #(
         .out_sign         (quant_out_sign_0)
     );
 
-    fwd_quant u_fwd_quant_1 (
+    fwd_quant #(.PREPARE_TU_SCALE(1)) u_fwd_quant_1 (
         .scaling_en(|sl_mode),.weight(fwd_weight1),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5236,6 +5291,7 @@ module hevc_encoder_top #(
         .out_tu_force_zero(rdoq_out_tu_force_zero),
         .out_tu_rd_cost   (rdoq_out_tu_rd_cost),
         .out_tu_est_bits_q2(rdoq_out_tu_est_bits_q2),
+        .emit_pair_idx    (rdoq_emit_pair),
         .busy             (rdoq_busy)
     );
 
@@ -5269,6 +5325,26 @@ module hevc_encoder_top #(
     wire       ts_p1_nz_fin  = (ts_pass1_has_nz || ts_cur_nz) && !rdoq_out_tu_force_zero;
     wire [31:0] ts_p1_cost_b = rdoq_out_tu_rd_cost + ts_flag_bias;
     wire       ts_choose_p1  = ts_p1_nz_fin && (ts_p1_cost_b < ts_pass0_cost);
+
+    // Pre-read the inverse scaling list in parallel with the RDOQ
+    // output register. Both lanes are always ready. Transform-skip replay
+    // starts at pair zero and advances once per TS_COMMIT cycle.
+    assign inv_lookup_pair = ts_rdo_state==TS_IDLE ? rdoq_emit_pair :
+                             ts_rdo_state==TS_COMMIT ? {6'd0,ts_commit_ptr+3'd1} : 9'd0;
+    always @(posedge clk) begin
+        inv_weight0 <= weight[2];
+        inv_weight1 <= weight[3];
+    end
+    // synthesis translate_off
+    reg [8:0] inv_lookup_pair_q;
+    always @(posedge clk) begin
+        inv_lookup_pair_q <= inv_lookup_pair;
+        if (rst_n && commit_out_valid &&
+            ({inv_lookup_pair_q,1'b0} !== commit_out_scan_idx_0 ||
+             {inv_lookup_pair_q,1'b1} !== commit_out_scan_idx_1))
+            $fatal(1,"Inverse scaling list address misaligned with level pair");
+    end
+    // synthesis translate_on
 
     assign commit_out_valid         = (ts_rdo_state == TS_IDLE) ? rdoq_out_valid         : (ts_rdo_state == TS_COMMIT);
     assign commit_out_scan_idx_0    = (ts_rdo_state == TS_IDLE) ? rdoq_out_scan_idx_0    : {6'd0, ts_commit_ptr, 1'b0};
@@ -5369,8 +5445,8 @@ module hevc_encoder_top #(
     wire       inv_quant_out_last_0;
     wire [9:0] inv_quant_out_scan_idx_1;
 
-    inv_quant u_inv_quant_0 (
-        .scaling_en(|sl_mode),.weight(weight[2]),
+    inv_quant #(.PREPARE_TU_SCALE(1)) u_inv_quant_0 (
+        .scaling_en(|sl_mode),.weight(inv_weight0),
         .clk              (clk),
         .rst_n            (rst_n),
         .qp               (ctu_eff_qp_r),
@@ -5390,8 +5466,8 @@ module hevc_encoder_top #(
         .out_last         (inv_quant_out_last_0)
     );
 
-    inv_quant u_inv_quant_1 (
-        .scaling_en(|sl_mode),.weight(weight[3]),
+    inv_quant #(.PREPARE_TU_SCALE(1)) u_inv_quant_1 (
+        .scaling_en(|sl_mode),.weight(inv_weight1),
         .clk              (clk),
         .rst_n            (rst_n),
         .qp               (ctu_eff_qp_r),

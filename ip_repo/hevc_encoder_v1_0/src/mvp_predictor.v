@@ -7,7 +7,9 @@
 //   TLibCommon/TComDataCU.cpp :: getInterMergeCandidates(), hasEqualMotion()
 //   ITU-T H.265 Clause 8.5.3.2.1 - 8.5.3.2.4 (incl. Combined Bi-Pred Merge)
 //
-// Pipeline Architecture (Catch #4 180 MHz Timing):
+// The integrated encoder selects PIPELINED=1 and waits for the AMVP
+// engine before these two Merge stages. Direct mode (default) retains
+// the standalone one/two-clock interface described below.
 //   Stage 1 (1 cycle after valid_in -> valid_out=1):
 //     - Dual-list AMVP L0 & L1 (same-list first, then opposite-list same-POC)
 //     - Spatial Merge candidates (A1, B1, B0, A0, B2) w/ dual-list hasEqualMotion
@@ -29,7 +31,8 @@ module mvp_predictor #(
     parameter NBR_A0    = 1,
     parameter NBR_B1    = 2,
     parameter NBR_B0    = 3,
-    parameter NBR_B2    = 4
+    parameter NBR_B2    = 4,
+    parameter PIPELINED = 0
 )(
     input  wire clk,
     input  wire rst_n,
@@ -153,14 +156,11 @@ module mvp_predictor #(
     // =========================================================================
     // V11 equations 8-179..183 and 8-205..209. Reciprocal constants
     // are elaborated once. Signed division by td truncates toward zero.
-    function automatic signed [15:0] scale_mv;
-        input signed [15:0] mv;
-        input signed [16:0] diff_col,diff_cur;
-        integer td,tb,tx,factor,product,value;
+    function automatic signed [15:0] reciprocal_tx;
+        input [7:0] magnitude;
+        reg signed [15:0] tx;
         begin
-            td=diff_col < -128 ? -128 : diff_col>127 ? 127 : diff_col;
-            tb=diff_cur < -128 ? -128 : diff_cur>127 ? 127 : diff_cur;
-            case (td<0 ? -td : td)
+            case (magnitude)
                 1: tx=16384;
                 2: tx=8192;
                 3: tx=5461;
@@ -291,6 +291,18 @@ module mvp_predictor #(
                 128: tx=128;
                 default: tx=0;
             endcase
+            reciprocal_tx=tx;
+        end
+    endfunction
+
+    function automatic signed [15:0] scale_mv;
+        input signed [15:0] mv;
+        input signed [16:0] diff_col,diff_cur;
+        integer td,tb,tx,factor,product,value;
+        begin
+            td=diff_col < -128 ? -128 : diff_col>127 ? 127 : diff_col;
+            tb=diff_cur < -128 ? -128 : diff_cur>127 ? 127 : diff_cur;
+            tx=reciprocal_tx(td<0 ? -td : td);
             if (td<0) tx=-tx;
             factor=(tb*tx+32) >>> 6;
             if (factor < -4096) factor=-4096;
@@ -337,11 +349,6 @@ module mvp_predictor #(
         end
     endfunction
     wire t_en = temporal_enable===1'b1;
-    wire [32:0] col0=temporal_candidate(0,col_br,col_ctr,no_backward,col_from_l0,
-                            cur_poc,col_poc,ref_pocs[15:0],ref_long[0],t_en);
-    wire [32:0] col1=temporal_candidate(2,col_br,col_ctr,no_backward,col_from_l0,
-                            cur_poc,col_poc,ref_pocs[47:32],ref_long[2],t_en && eff_slice_b);
-
     // Exact POC matches precede scaled matches. Prefer the target list at
     // each location. HEVC sets isScaledFlagLX on A availability, even
     // when the only A motion is incompatible with the requested LT class.
@@ -397,22 +404,248 @@ module mvp_predictor #(
             predictor_pair={b,a};
         end
     endfunction
-    wire [63:0] p0_pair=predictor_pair(0,col0,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
-        nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
-    wire [63:0] p1_pair=predictor_pair(2,col1,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
-        nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
+    // Single outstanding PU. Inputs are held by the request registers in
+    // hevc_encoder_top until merge_valid_out. Issue four temporal vectors,
+    // then four spatial vectors to one pipelined X/Y scaling unit.
+    function automatic signed [7:0] clip_distance;
+        input signed [16:0] diff;
+        begin
+            clip_distance = diff < -128 ? -8'sd128 : diff > 127 ? 8'sd127 : diff[7:0];
+        end
+    endfunction
 
-    wire multi=two_refs===1'b1;
-    wire [32:0] alt_col0=temporal_candidate(1,col_br,col_ctr,no_backward,col_from_l0,
-                            cur_poc,col_poc,ref_pocs[31:16],ref_long[1],t_en);
-    wire [32:0] alt_col1=temporal_candidate(3,col_br,col_ctr,no_backward,col_from_l0,
-                            cur_poc,col_poc,ref_pocs[63:48],ref_long[3],t_en && eff_slice_b);
-    always @(posedge clk) if (valid_in) begin
-        alt0<=predictor_pair(1,alt_col0,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+    function automatic signed [15:0] restore_mv;
+        input negative;
+        input [28:0] magnitude;
+        reg [20:0] rounded;
+        begin
+            rounded = (magnitude + 29'd127) >> 8;
+            if (negative)
+                restore_mv = rounded >= 32768 ? 16'h8000 : -rounded[15:0];
+            else
+                restore_mv = rounded > 32767 ? 16'h7fff : rounded[15:0];
+        end
+    endfunction
+
+    wire multi = two_refs === 1'b1;
+    wire [32:0] col0, col1;
+    wire [63:0] p0_pair, p1_pair;
+    wire candidates_ready;
+
+    generate if (PIPELINED) begin : pipe
+        // The issue tag is {spatial, list, reference index}.
+        reg issuing;
+        reg [2:0] issue;
+        reg [10:0] v;
+        reg [2:0] tag [0:10];
+        integer j;
+        always @(posedge clk) begin
+            if (!rst_n) begin
+                issuing <= 0;
+                issue <= 0;
+                v <= 0;
+            end else begin
+                if (valid_in) begin
+                    issuing <= 1;
+                    issue <= 0;
+                end else if (issuing) begin
+                    issuing <= issue != 7;
+                    issue <= issue + 1'b1;
+                end
+                v <= {v[9:0],issuing};
+                tag[0] <= issue;
+                for (j=1;j<=10;j=j+1) tag[j] <= tag[j-1];
+            end
+        end
+
+        // Form parallel match masks in A0,A1,B0,B1,B2 order, testing
+        // the target list first at each location. Split priority selection
+        // from the POC comparisons and from distance arithmetic.
+        wire [1:0] target = issue[1:0];
+        wire [15:0] goal = ref_pocs[16*target +: 16];
+        wire [9:0] exact_hit, compatible_hit;
+        wire [33:0] motion [0:9];
+        reg [9:0] exact_r, compatible_r;
+        genvar m;
+        for (m=0;m<10;m=m+1) begin : match_nbr
+            localparam integer POS = m<2 ? NBR_A0 : m<4 ? NBR_A1 :
+                                     m<6 ? NBR_B0 : m<8 ? NBR_B1 : NBR_B2;
+            wire list = issue[1] ^ (m%2 != 0);
+            wire [1:0] source = {list,list ? ref1[POS][0] : ref0[POS][0]};
+            wire usable = list ? has_l1[POS] : has_l0[POS];
+            assign exact_hit[m] = usable && ref_pocs[16*source +: 16]==goal;
+            assign compatible_hit[m] = usable && ref_long[source]==ref_long[target];
+            wire signed [15:0] x0=mvx0[POS], y0=mvy0[POS], x1=mvx1[POS], y1=mvy1[POS];
+            assign motion[m] = (tag[0][1] ^ (m%2 != 0)) ?
+                {1'b1,ref1[POS][0],x1,y1} : {1'b0,ref0[POS][0],x0,y0};
+        end
+        wire [41:0] br = col_entry(col_br,issue[1],no_backward,col_from_l0);
+        wire [41:0] ctr = col_entry(col_ctr,issue[1],no_backward,col_from_l0);
+        reg [41:0] col_r;
+        reg [15:0] goal_r, goal_sel;
+        reg lt_r, lt_sel;
+        always @(posedge clk) if (issuing) begin
+            exact_r <= exact_hit;
+            compatible_r <= compatible_hit;
+            goal_r <= goal;
+            lt_r <= ref_long[target];
+            col_r <= (br[41] && br[40]==ref_long[target]) ? br : ctr;
+        end
+
+        // Clause 8.5.3.2.6: any available A blocks scaled B, even if
+        // neither A motion has a compatible long-term classification.
+        wire use_a = |(eff_pred_l0_in[1:0] | eff_pred_l1_in[1:0]);
+        wire [3:0] a_hits = |exact_r[3:0] ? exact_r[3:0] : compatible_r[3:0];
+        wire [5:0] b_hits = exact_r[9:4];
+        wire [5:0] scaled_b_hits = compatible_r[9:4];
+        reg [33:0] a_pick, b_pick, scaled_b_pick;
+        integer k;
+        always @* begin
+            a_pick=0; b_pick=0; scaled_b_pick=0;
+            for (k=3;k>=0;k=k-1)
+                if (a_hits[k]) a_pick=motion[k];
+            for (k=5;k>=0;k=k-1) begin
+                if (b_hits[k]) b_pick=motion[k+4];
+                if (scaled_b_hits[k]) scaled_b_pick=motion[k+4];
+            end
+        end
+
+        // The other spatial vector is always the exact B match. With no
+        // A it becomes candidate zero and the scaled B is candidate one.
+        reg [31:0] exact_b [0:3];
+        reg have_b [0:3];
+        reg [33:0] scaled_sel;
+        reg [41:0] col_sel;
+        reg use_a_r;
+        reg present_sel;
+        always @(posedge clk) if (v[0]) begin
+            if (tag[0][2]) begin
+                exact_b[tag[0][1:0]] <= b_pick[31:0];
+                have_b[tag[0][1:0]] <= |b_hits;
+            end
+            use_a_r <= use_a;
+            scaled_sel <= use_a ? a_pick : scaled_b_pick;
+            col_sel <= col_r;
+            lt_sel <= lt_r;
+            goal_sel <= goal_r;
+            present_sel <= tag[0][2] ? (use_a ? |a_hits : |scaled_b_hits) :
+                (t_en && (!tag[0][1] || eff_slice_b) && col_r[41] && col_r[40]==lt_r);
+        end
+
+        reg [15:0] src_poc, base_poc, dst_poc;
+        reg signed [15:0] x2,y2;
+        reg bypass2;
+        reg [10:2] present;
+        always @(posedge clk) begin
+            present <= {present[9:2],present_sel};
+            if (v[1]) begin
+                base_poc <= tag[1][2] ? cur_poc : col_poc;
+                src_poc <= tag[1][2] ? ref_pocs[16*scaled_sel[33:32] +: 16] : col_sel[39:24];
+                dst_poc <= goal_sel;
+                x2 <= tag[1][2] ? scaled_sel[31:16] : {{4{col_sel[23]}},col_sel[23:12]};
+                y2 <= tag[1][2] ? scaled_sel[15:0] : {{4{col_sel[11]}},col_sel[11:0]};
+                bypass2 <= lt_sel;
+            end
+        end
+        // Compare full distances before Clip3. A factor of 256 passes
+        // either sign through the common rounding path exactly.
+        reg signed [16:0] dc3,dt3;
+        reg signed [7:0] td4,tb4,tb5;
+        reg signed [15:0] tx5;
+        reg signed [23:0] product6;
+        reg signed [12:0] factor7;
+        reg [6:3] bypass;
+        reg signed [15:0] x [3:7], y [3:7];
+        reg signed [28:0] px8,py8;
+        reg [28:0] ax9,ay9;
+        reg nx9, ny9;
+        reg [31:0] result;
+        wire [7:0] abs_td = td4[7] ? -td4 : td4;
+        wire signed [15:0] tx = reciprocal_tx(abs_td);
+        wire signed [23:0] factor = (product6 + 24'sd32) >>> 6;
+        integer d;
+        always @(posedge clk) begin
+            x[3] <= x2;
+            y[3] <= y2;
+            for (d=4;d<=7;d=d+1) begin
+                x[d] <= x[d-1];
+                y[d] <= y[d-1];
+            end
+            dc3 <= $signed({1'b0,base_poc}) - $signed({1'b0,src_poc});
+            dt3 <= $signed({1'b0,cur_poc}) - $signed({1'b0,dst_poc});
+            bypass[3] <= bypass2;
+            td4 <= clip_distance(dc3);
+            tb4 <= clip_distance(dt3);
+            bypass[4] <= bypass[3] || dc3==0 || dc3==dt3;
+            tx5 <= td4[7] ? -tx : tx;
+            tb5 <= tb4;
+            bypass[5] <= bypass[4];
+            product6 <= tb5 * tx5;
+            bypass[6] <= bypass[5];
+            factor7 <= bypass[6] ? 13'sd256 :
+                       factor < -4096 ? 13'h1000 : factor > 4095 ? 13'h0fff : factor[12:0];
+            px8 <= factor7 * x[7];
+            py8 <= factor7 * y[7];
+            // Sign(p) * ((Abs(p) + 127) >> 8), followed by signed Clip3.
+            nx9 <= px8[28]; ny9 <= py8[28];
+            ax9 <= px8[28] ? -px8 : px8;
+            ay9 <= py8[28] ? -py8 : py8;
+            result <= {restore_mv(nx9,ax9),restore_mv(ny9,ay9)};
+        end
+
+        reg [32:0] temporal [0:3];
+        reg [63:0] pairs [0:3];
+        wire [1:0] index = tag[10][1:0];
+        wire va = use_a_r ? present[10] : have_b[index];
+        wire vb = use_a_r ? have_b[index] : present[10];
+        wire [31:0] a = use_a_r ? result : exact_b[index];
+        wire [31:0] b = use_a_r ? exact_b[index] : result;
+        wire [31:0] fallback = temporal[index][31:0];
+        reg ready;
+        always @(posedge clk) begin
+            ready <= rst_n && v[10] && tag[10]==7;
+            if (v[10]) begin
+                if (!tag[10][2])
+                    temporal[index] <= present[10] ? {1'b1,result} : 33'd0;
+                else if (va)
+                    pairs[index] <= {(vb && a!=b) ? b : fallback,a};
+                else
+                    pairs[index] <= vb ? {fallback,b} : {32'd0,fallback};
+            end
+        end
+        assign candidates_ready = ready;
+        assign col0 = temporal[0];
+        assign col1 = temporal[2];
+        assign p0_pair = pairs[0];
+        assign p1_pair = pairs[2];
+        always @(posedge clk) if (ready) begin
+            alt0 <= pairs[1];
+            alt1 <= pairs[3];
+        end
+    end else begin : direct
+        // Original one-cycle interface for standalone clients and the
+        // independent candidate-priority reference in the regression.
+        assign candidates_ready = valid_in;
+        assign col0=temporal_candidate(0,col_br,col_ctr,no_backward,col_from_l0,
+                                cur_poc,col_poc,ref_pocs[15:0],ref_long[0],t_en);
+        assign col1=temporal_candidate(2,col_br,col_ctr,no_backward,col_from_l0,
+                                cur_poc,col_poc,ref_pocs[47:32],ref_long[2],t_en && eff_slice_b);
+        assign p0_pair=predictor_pair(0,col0,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
             nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
-        alt1<=predictor_pair(3,alt_col1,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+        assign p1_pair=predictor_pair(2,col1,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
             nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
-    end
+
+        wire [32:0] alt_col0=temporal_candidate(1,col_br,col_ctr,no_backward,col_from_l0,
+                                cur_poc,col_poc,ref_pocs[31:16],ref_long[1],t_en);
+        wire [32:0] alt_col1=temporal_candidate(3,col_br,col_ctr,no_backward,col_from_l0,
+                                cur_poc,col_poc,ref_pocs[63:48],ref_long[3],t_en && eff_slice_b);
+        always @(posedge clk) if (valid_in) begin
+            alt0<=predictor_pair(1,alt_col0,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+                nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
+            alt1<=predictor_pair(3,alt_col1,ref_pocs,ref_long,cur_poc,eff_pred_l0_in,eff_pred_l1_in,
+                nbr_ref_flat,eff_ref_l1_flat,nbr_mv_x_flat,nbr_mv_y_flat,eff_mv_l1_x_flat,eff_mv_l1_y_flat);
+        end
+    end endgenerate
 
     // Stage 1A: Dual-List AMVP Derivation (L0 & L1)
     // Checks same list unscaled first, then opposite list unscaled when same_ref_poc
@@ -669,8 +902,8 @@ module mvp_predictor #(
                 s1_mv1_x[i] <= {MV_W{1'b0}}; s1_mv1_y[i] <= {MV_W{1'b0}}; s1_ref1[i] <= {RIF_W{1'b0}};
             end
         end else begin
-            valid_out <= valid_in;
-            if (valid_in) begin
+            valid_out <= candidates_ready;
+            if (candidates_ready) begin
                 amvp_mv_x_flat   [MV_W*0 +: MV_W] <= amvp_l0_out0_x;
                 amvp_mv_x_flat   [MV_W*1 +: MV_W] <= amvp_l0_out1_x;
                 amvp_mv_y_flat   [MV_W*0 +: MV_W] <= amvp_l0_out0_y;

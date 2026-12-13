@@ -36,16 +36,17 @@
 //   IntraQPOffset  = -3  (applied at slice level before this unit)
 //
 // Pipeline:
-//   Single-cycle combinational quantization per coefficient.
-//   Coefficient stream arrives serially (one per cycle) from dct_top.
-//   out_valid follows in_valid with no latency (combinational path).
-//   Registered output for timing closure.
-//   1-cycle latency.
+//   Two elastic stages, product followed by rounding and clipping.
+//   The encoder prepares the per-TU scale before the first coefficient.
 //=============================================================================
 
 `include "parameter_pkg.vh"
 
-module fwd_quant (
+module fwd_quant #(
+    // Set when QP, component and offsets are stable at least one cycle
+    // before in_valid. Direct stream users may change QP on every beat.
+    parameter PREPARE_TU_SCALE = 0
+) (
     input  wire scaling_en,
     input  wire [7:0] weight,
     input  wire         clk,
@@ -182,7 +183,13 @@ module fwd_quant (
     wire signed [6:0] qbits_full      = $signed(QUANT_SHIFT) + $signed({2'b0, cQP_per}) + iTransformShift;
     wire [4:0] qbits = qbits_full[4:0];
 
-    wire [16:0] MF = quant_scale(qp_mod6);
+    // Decode the per-TU QP in parallel with the coefficient RAM read.
+    // This removes chroma QP mapping from the two scaling-list DSPs
+    // while preserving the original coefficient and reconstruction timing.
+    wire [16:0] decoded_mf = quant_scale(qp_mod6);
+    reg [16:0] prepared_mf;
+    always @(posedge clk) prepared_mf <= decoded_mf;
+    wire [16:0] MF = PREPARE_TU_SCALE ? prepared_mf : decoded_mf;
 
     //-------------------------------------------------------------------------
     // Deadzone offset
@@ -350,6 +357,8 @@ module fwd_quant (
     // synthesis translate_off
     always @(posedge clk) begin
         if (rst_n && in_valid && in_ready) begin
+            if (PREPARE_TU_SCALE && prepared_mf !== decoded_mf)
+                $fatal(1, "fwd_quant TU scale was not ready at coefficient acceptance");
             if (qp > `QP_MAX)
                 $display("ERROR [fwd_quant] QP=%0d out of range at time=%0t",
                          qp, $time);

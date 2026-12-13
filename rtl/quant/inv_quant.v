@@ -45,12 +45,16 @@
 //
 // Pipeline:
 //   Single-cycle combinational IQ per coefficient.
-//   1-cycle registered output (matches fwd_quant latency).
+//   Two elastic stages (matches fwd_quant latency).
 //=============================================================================
 
 `include "parameter_pkg.vh"
 
-module inv_quant (
+module inv_quant #(
+    // Same contract as fwd_quant. The TU parameters are available one
+    // clock before in_valid in the integrated encoder.
+    parameter PREPARE_TU_SCALE = 0
+) (
     input  wire scaling_en,
     input  wire [7:0] weight,
     input  wire         clk,
@@ -175,7 +179,10 @@ module inv_quant (
         else                         begin cQP_per = 5'd0;  qp_mod6 = qp_bd_eff[2:0];    end
     end
 
-    wire [6:0] IQS = inv_quant_scale(qp_mod6);
+    wire [6:0] decoded_iqs = inv_quant_scale(qp_mod6);
+    reg [6:0] prepared_iqs;
+    always @(posedge clk) prepared_iqs <= decoded_iqs;
+    wire [6:0] IQS = PREPARE_TU_SCALE ? prepared_iqs : decoded_iqs;
 
     // iTransformShift compensates for forward quant's TU-size-dependent shift
     wire signed [6:0] iTransformShift = $signed(MAX_TR_DYNAMIC_RANGE) - $signed(`BIT_DEPTH) - $signed({4'b0, tu_size_log2});
@@ -279,6 +286,8 @@ module inv_quant (
     // synthesis translate_off
     always @(posedge clk) begin
         if (rst_n && in_valid && in_ready) begin
+            if (PREPARE_TU_SCALE && prepared_iqs !== decoded_iqs)
+                $fatal(1, "inv_quant TU scale was not ready at level acceptance");
             if (qp > `QP_MAX)
                 $display("ERROR [inv_quant] QP=%0d out of range at time=%0t",
                          qp, $time);

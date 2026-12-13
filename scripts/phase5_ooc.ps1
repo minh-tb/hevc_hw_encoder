@@ -38,7 +38,18 @@ try {
     $used = [int]$Matches[1]
     $available = [int]$Matches[2]
     Write-Output "$small used $used of $available LUTs"
-    if ($used -gt $available) { Invoke-Phase5Synthesis 'xczu19eg-ffvb1517-2-e' }
+    # Keep the device fallback independent of setup slack. A timing miss
+    # must still fail this run, even when Vivado exits successfully.
+    $failed = @()
+    foreach ($device in @($small,'xczu19eg-ffvb1517-2-e')) {
+        if ($device -ne $small) {
+            if ($used -le $available) { break }
+            Invoke-Phase5Synthesis $device
+        }
+        & python -B scripts/check_phase5_timing.py "build_verilator/phase5/ooc-$device/timing_summary_synth.rpt"
+        if ($LASTEXITCODE -ne 0) { $failed += $device }
+    }
+    if ($failed.Count) { throw "OOC setup check failed on $($failed -join ', ')" }
 } finally {
     Pop-Location
     $env:VIVADO_PART = $originalPart

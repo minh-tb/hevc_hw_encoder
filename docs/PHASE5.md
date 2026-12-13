@@ -104,23 +104,36 @@ python -B scripts/phase5_units.py --xsim
 
 ### Vivado 2026.1 OOC results
 
-**The design exceeds the xczu7ev LUT budget and misses the 150 MHz setup target.** The larger device could not be synthesized with the available license.
+**All 560,006 setup endpoints meet 150 MHz after synthesis. The design is 13,487 CLB LUTs over the xczu7ev capacity.** Physical implementation and routed timing remain unverified.
 
-The run used the AXI wrapper `hevc_encoder_axi_top`, the repository's default 128×128 dimensions, and the 6.667 ns clock in `synth/hevc_encoder_top.xdc`. These are post-synthesis estimates. Larger resolutions require separate builds because the motion-field storage and several other memories depend on picture dimensions.
+Both runs use `hevc_encoder_axi_top`, 128x128, `xczu7ev-ffvc1156-2-e`, and the unchanged `synth/hevc_encoder_top.xdc` with a 6.667 ns period and 0.200 ns setup uncertainty. No exception was added. The OOC report estimates routing and does not model clock insertion delay or skew. Larger picture sizes require new builds because memory depths depend on the dimensions.
 
-| Metric | xczu7ev-ffvc1156-2-e |
-|---|---|
-| Synthesis | Completed with 0 errors, 0 critical warnings and 366 warnings |
-| CLB LUTs | 249,027 / 230,400 (108.08%, 18,627 over) |
-| Registers | 180,888 / 460,800, zero latches |
-| BRAM tiles | 85 / 312 |
-| DSPs | 249 / 1,728 |
-| Worst / total negative setup slack | −12.937 ns / −5,738.476 ns |
-| Failing setup endpoints | 812 of 556,310 |
-| Unconstrained internal endpoints | 0 |
+| Metric | Original 5G | After pipelining |
+|---|---:|---:|
+| WNS | -12.937 ns | +0.259 ns |
+| TNS | -5,738.476 ns | 0.000 ns |
+| Failing setup endpoints | 812 / 556,310 | 0 / 560,006 |
+| Unconstrained internal endpoints | 0 | 0 |
+| CLB LUTs (230,400 available) | 249,027 | 243,887 (105.85%) |
+| Registers (460,800 available) | 180,888 | 182,357 |
+| Latches | 0 | 0 |
+| BRAM tiles (312 available) | 85 | 85 |
+| DSPs (1,728 available) | 249 | 211 |
 
-All ten worst setup paths end in `u_mvp_predictor/amvp_mv_x_flat_reg`. The longest starts at `u_hevc_encoder_top/bup_state_reg[0]/C` and ends at `u_hevc_encoder_top/u_mvp_predictor/amvp_mv_x_flat_reg[23]/D`. The 79 logic levels take 19.385 ns including 11.289 ns of estimated routing. A timing follow-up should separate neighbor selection, distance scaling and predictor packing into registered steps and update the valid handshakes for all CU and PU search modes. The largest block is `u_inloop_filters` at 83,541 LUTs, including 39,166 in deblocking. Reducing the area of the predictor alone (3,451 LUTs) cannot recover the full LUT overage.
+The original checkpoint had 528 failing motion predictor endpoints, 192 forward quantizer endpoints and 92 inverse quantizer endpoints. The longest path ran from the bottom-up state register through neighbor selection, distance scaling and candidate packing in 79 logic levels.
 
-The fallback started for `xczu19eg-ffvb1517-2-e` and stopped at `create_project`. The installed device package includes ffvb1517. Vivado reported Device 21-9575 and Coretcl 2-106. The independent Tcl checks returned BASIC for `get_vivado_tier` and zero matches for `get_parts -quiet xczu19eg*`. There is no utilization or timing result for the second device. With a license covering xczu19eg, `./scripts/phase5_ooc.ps1 -UseExistingSmall` retries the larger device from the saved small-device utilization report. Run without that switch after changing RTL.
+- The top now issues one prediction request per search, captures its neighbor and collocated records and waits for `merge_valid_out` in normal, sub-PU and bottom-up searches. `PIPELINED=1` processes four temporal and four spatial vectors through one signed X/Y scaler. Standalone users retain the original direct mode.
+- Both quantizers prepare the per-TU multiplier one clock early. The inverse list lookup runs alongside RDOQ emission or transform-skip replay. The two-cycle coefficient interface is unchanged. Extending it changed overlapping intra decisions at QP 22, so the regression compares the encoded streams as well as the HM reconstructions.
+- The tightest paths now end at the prediction SRAM data inputs and the fractional-search SAD registers. All 35 endpoints below 0.300 ns have +0.259 ns slack.
 
-Local build artifacts are under `build_verilator/phase5/ooc-<part>/`. The small-device checkpoint SHA-256 is `fbc8163d5b1a9fecf239885ac8c316e10cfb35d203beb6d6910e9650cc5fea13`. The reports are `utilization_synth.rpt`, `utilization_hierarchical.rpt`, `timing_summary_synth.rpt`, and `methodology_synth.rpt`. Each run retains its own `run.log`.
+The new run finished synthesis with zero errors, zero critical warnings and 369 synthesis warnings. The methodology report still lists 893 asynchronous-driver warnings (DPIR-2), 71 RAM timing advisories (SYNTH-6) and one control-set warning (ULMTCS-1).
+
+The 19-case HM report matched `docs/phase5_integration.json` exactly. The 257-picture test reproduced the signed-off stream and every decoded sample. Directed tests compared 4,096 predictor requests and 4,096 quantizer input pairs, including 1,366 stalled cycles. All 14 legacy tests, XSim UVM, 10/10 RAL reset and bit-bash checks, and SHA-256 comparison of all 66 packaged files passed.
+
+The largest block is `u_inloop_filters` at 83,511 LUTs, including 39,335 in deblocking. The fallback run for `xczu19eg-ffvb1517-2-e` stopped at `create_project` with Device 21-9575 and Coretcl 2-106. The selected BASIC license excludes this device. There is no second-device capacity or timing result.
+
+`scripts/phase5_ooc.ps1` checks the timing summaries with `scripts/check_phase5_timing.py` and retains the larger-device fallback on LUT overflow. A fresh run writes to `build_verilator/phase5/ooc-<part>/`. The verification run used a separate directory to preserve the original checkpoint. Its local reports are under `build_verilator/timing/timing02/`, with log `build_verilator/timing/timing02.log` and checkpoint SHA-256 `e25e75e145443c95bd1d5a907dede26e5f3e5f49bc80e502288fd86028c38c8b`.
+
+```powershell
+python -B scripts/check_phase5_timing.py build_verilator/timing/timing02/timing_summary_synth.rpt
+```

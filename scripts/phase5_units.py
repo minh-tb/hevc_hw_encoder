@@ -10,10 +10,12 @@ TESTS = {
     'deblock/tb_bs_bipred_offsets': ['inloop_filters/boundary_strength', 'inloop_filters/db_filter_luma',
                                      'inloop_filters/db_filter_chroma'],
     'mvp_predictor/tb_phase5_temporal': ['inter/mvp_predictor'],
+    'mvp_predictor/tb_phase5_pipeline': ['inter/mvp_predictor'],
     'mvp_predictor/tb_phase5_rotation': ['inter/mvp_predictor'],
     'gop_controller/tb_phase5_wrap': ['top/gop_controller', 'top/slice_controller',
                                       'entropy/param_set_writer', 'entropy/rbsp_bit_packer'],
     'full_encoder/tb_phase5_weight': ['inter/sad_4x4'],
+    'quant/tb_phase5_quant_stalls': ['quant/fwd_quant', 'quant/inv_quant'],
     'full_encoder/tb_phase5_scaling': ['quant/fwd_quant', 'quant/inv_quant'],
 }
 
