@@ -101,3 +101,26 @@ python -B uvm/run_uvm_suite.py --simulator xsim --all
 python -B scripts/phase5_units.py --xsim
 ./scripts/phase5_ooc.ps1
 ```
+
+### Vivado 2026.1 OOC results
+
+**The design exceeds the xczu7ev LUT budget and misses the 150 MHz setup target.** The larger device could not be synthesized with the available license.
+
+The run used the AXI wrapper `hevc_encoder_axi_top`, the repository's default 128×128 dimensions, and the 6.667 ns clock in `synth/hevc_encoder_top.xdc`. These are post-synthesis estimates. Larger resolutions require separate builds because the motion-field storage and several other memories depend on picture dimensions.
+
+| Metric | xczu7ev-ffvc1156-2-e |
+|---|---|
+| Synthesis | Completed with 0 errors, 0 critical warnings and 366 warnings |
+| CLB LUTs | 249,027 / 230,400 (108.08%, 18,627 over) |
+| Registers | 180,888 / 460,800, zero latches |
+| BRAM tiles | 85 / 312 |
+| DSPs | 249 / 1,728 |
+| Worst / total negative setup slack | −12.937 ns / −5,738.476 ns |
+| Failing setup endpoints | 812 of 556,310 |
+| Unconstrained internal endpoints | 0 |
+
+All ten worst setup paths end in `u_mvp_predictor/amvp_mv_x_flat_reg`. The longest starts at `u_hevc_encoder_top/bup_state_reg[0]/C` and ends at `u_hevc_encoder_top/u_mvp_predictor/amvp_mv_x_flat_reg[23]/D`. The 79 logic levels take 19.385 ns including 11.289 ns of estimated routing. A timing follow-up should separate neighbor selection, distance scaling and predictor packing into registered steps and update the valid handshakes for all CU and PU search modes. The largest block is `u_inloop_filters` at 83,541 LUTs, including 39,166 in deblocking. Reducing the area of the predictor alone (3,451 LUTs) cannot recover the full LUT overage.
+
+The fallback started for `xczu19eg-ffvb1517-2-e` and stopped at `create_project`. The installed device package includes ffvb1517. Vivado reported Device 21-9575 and Coretcl 2-106. The independent Tcl checks returned BASIC for `get_vivado_tier` and zero matches for `get_parts -quiet xczu19eg*`. There is no utilization or timing result for the second device. With a license covering xczu19eg, `./scripts/phase5_ooc.ps1 -UseExistingSmall` retries the larger device from the saved small-device utilization report. Run without that switch after changing RTL.
+
+Local build artifacts are under `build_verilator/phase5/ooc-<part>/`. The small-device checkpoint SHA-256 is `fbc8163d5b1a9fecf239885ac8c316e10cfb35d203beb6d6910e9650cc5fea13`. The reports are `utilization_synth.rpt`, `utilization_hierarchical.rpt`, `timing_summary_synth.rpt`, and `methodology_synth.rpt`. Each run retains its own `run.log`.
