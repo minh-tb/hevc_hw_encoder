@@ -664,6 +664,8 @@ module hevc_encoder_top #(
     wire        eff_mvd_l1_zero     = (cfg_mvd_l1_zero === 1'b1);
     wire        eff_db_ctrl_en      = (cfg_db_ctrl_en === 1'b1);
     wire        eff_rt_fast_mode    = (cfg_rt_fast_mode === 1'b1);
+    wire tq_enabled = phase6[1:0]!=0;
+    wire exact_picture = phase6[1:0]==2;
     wire        eff_sdh_en          = (cfg_sdh_en !== 1'b0)  && !eff_rt_fast_mode;
     wire        eff_rdoq_en         = (cfg_rdoq_en !== 1'b0) && !eff_rt_fast_mode;
     wire        eff_ts_en           = (cfg_ts_en !== 1'b0)   && !eff_rt_fast_mode;
@@ -676,8 +678,8 @@ module hevc_encoder_top #(
     wire        eff_inter_rect_en   = eff_sub_pu_en && (eff_rqt_max_depth > 2'd0);
     wire        eff_inter_amp_en    = eff_sub_pu_en && eff_amp_en && (eff_rqt_max_depth > 2'd0);
     wire        eff_bup_rdo_en      = (cfg_bup_rdo_en !== 1'b0)   && !eff_rt_fast_mode;
-    wire        eff_cu64_skip_en    = (cfg_cu64_skip_en !== 1'b0);
-    wire        eff_aq_en           = (cfg_aq_en === 1'b1);
+    wire        eff_cu64_skip_en    = (cfg_cu64_skip_en !== 1'b0) && !tq_enabled;
+    wire        eff_aq_en           = (cfg_aq_en === 1'b1) && !exact_picture;
     wire        eff_dqp_en          = eff_aq_en;
     wire [5:0]  ctu_eff_qp          = eff_aq_en ? rc_ctu_aq_qp : ctu_qp;
     reg  [5:0]  ctu_eff_qp_r;
@@ -756,6 +758,7 @@ module hevc_encoder_top #(
         .cfg_db_ctrl_en         (eff_db_ctrl_en),
         .cfg_db_beta_offset_div2(eff_db_beta_offset_div2),
         .cfg_db_tc_offset_div2  (eff_db_tc_offset_div2),
+        .cfg_tq_bypass_en       (tq_enabled),
         .cfg_sdh_en             (eff_sdh_en),
         .cfg_ts_en              (eff_ts_en),
         .cfg_cu_qp_delta_en     (eff_dqp_en),
@@ -1090,7 +1093,9 @@ module hevc_encoder_top #(
     wire [23:0] md_eff_intra_modes_nxn   = md_mode_valid ? rmd_eff_intra_modes_nxn   : md_latched_intra_modes_nxn;
     wire [2:0]  md_eff_chroma_pred_mode  = md_mode_valid ? rmd_eff_chroma_pred_mode  : md_latched_chroma_pred_mode;
     wire [5:0]  md_eff_chroma_dir        = md_mode_valid ? rmd_eff_chroma_dir        : md_latched_chroma_dir;
-    wire        md_eff_skip_flag         = md_mode_valid ? md_best_skip_flag         : md_latched_skip_flag;
+    // Only promote a protected merge to skip after all three planes prove zero.
+    wire leaf_bypass = exact_picture;
+    wire md_eff_skip_flag = !leaf_bypass && (md_mode_valid ? md_best_skip_flag : md_latched_skip_flag);
     wire        md_eff_merge_flag        = md_mode_valid ? md_best_merge_flag        : md_latched_merge_flag;
     wire [2:0]  md_eff_merge_idx         = md_mode_valid ? md_best_merge_idx         : md_latched_merge_idx;
     wire [11:0] md_eff_inter_mv_x        = md_mode_valid ? md_best_inter_mv_x        : md_latched_inter_mv_x;
@@ -1135,6 +1140,11 @@ module hevc_encoder_top #(
     reg         latched_cu_is_nxn;
     reg [23:0]  latched_cu_intra_modes_nxn;
     reg [5:0]   latched_cu_chroma_dir;
+    reg latched_bypass;
+    always @(posedge clk) begin
+        if (!rst_n) latched_bypass<=0;
+        else if(trigger_leaf_cu) latched_bypass<=leaf_bypass;
+    end
     reg         latched_cu_skip;
     reg         latched_cu_merge;
     reg [2:0]   latched_cu_part_mode;
@@ -5075,6 +5085,7 @@ module hevc_encoder_top #(
         .tu_size_log2       (idct_start ? dct_out_tu_size_log2 : tq_tu_size_log2),
         .is_dst7            (idct_start ? ((dct_out_tu_size_log2 == 3'd2) && latched_cu_is_intra && (tq_tu_comp == 2'd0))
                                         : ((tq_tu_size_log2 == 3'd2)     && latched_cu_is_intra && (tq_tu_comp == 2'd0))),
+        .tq_bypass(latched_bypass),
         .is_ts              (idct_start ? (ts_win_is_ts && (dct_out_tu_size_log2 == 3'd2)) : ts_pass1_dct_start),
         .in_valid           (dct_in_valid | ts_pass1_dct_start | idct_start),
         .in_ready           (),  // streaming pipeline, never stalls
@@ -5226,6 +5237,7 @@ module hevc_encoder_top #(
         .is_intra         (latched_cu_is_intra),
         .in_valid         (p2s_active),
         .in_ready         (fwd_quant_in_ready_0),
+        .tq_bypass(latched_bypass),
         .in_coeff         (dct_stream_out_rd_data0),
         .in_scan_idx      (p2s_cur_idx),
         .in_last          (p2s_cur_last),
@@ -5252,6 +5264,7 @@ module hevc_encoder_top #(
         .is_intra         (latched_cu_is_intra),
         .in_valid         (p2s_active),
         .in_ready         (),
+        .tq_bypass(latched_bypass),
         .in_coeff         (dct_stream_out_rd_data1),
         .in_scan_idx      (p2s_cur_idx | 10'd1),
         .in_last          (p2s_cur_last),
@@ -5280,8 +5293,8 @@ module hevc_encoder_top #(
         .cb_qp_offset     (eff_total_cb_off_r),
         .cr_qp_offset     (eff_total_cr_off_r),
         .is_intra         (latched_cu_is_intra),
-        .rdoq_en          (eff_rdoq_en),
-        .sdh_en           (eff_sdh_en),
+        .rdoq_en          (eff_rdoq_en && !latched_bypass),
+        .sdh_en           (eff_sdh_en && !latched_bypass),
         .in_valid         (quant_out_valid_0),
         .in_ready         (rdoq_in_ready),
         .in_scan_idx_0    (quant_out_scan_idx_0),
@@ -5329,7 +5342,7 @@ module hevc_encoder_top #(
     reg               ts_win_force_zero;
     reg        [2:0]  ts_commit_ptr;
 
-    wire       cur_tu_try_ts = eff_ts_en && !latched_cu_skip && (reg_tu_size_log2 == 3'd2);
+    wire       cur_tu_try_ts = eff_ts_en && !latched_bypass && !latched_cu_skip && (reg_tu_size_log2 == 3'd2);
     wire [31:0] ts_flag_bias = eff_rdoq_en
                              ? ((ctu_slice_type == SLICE_I) ? 32'd58 :
                                 (ctu_slice_type == SLICE_P) ? 32'd69 : 32'd86)
@@ -5469,6 +5482,7 @@ module hevc_encoder_top #(
         .tu_size_log2     (dct_out_tu_size_log2),
         .in_valid         (commit_out_valid),
         .in_ready         (),
+        .tq_bypass(latched_bypass),
         .in_level         (commit_out_level_0),
         .in_scan_idx      (commit_out_scan_idx_0),
         .in_last          (commit_out_last),
@@ -5490,6 +5504,7 @@ module hevc_encoder_top #(
         .tu_size_log2     (dct_out_tu_size_log2),
         .in_valid         (commit_out_valid),
         .in_ready         (),
+        .tq_bypass(latched_bypass),
         .in_level         (commit_out_level_1),
         .in_scan_idx      (commit_out_scan_idx_1),
         .in_last          (commit_out_last),
@@ -5901,6 +5916,7 @@ module hevc_encoder_top #(
         .sao_enable       (cfg_sao_enable),
         .ctu_qp           (ctu_eff_qp),
         .sao_stats_done   (inloop_sao_stats_done),
+        .map_protected(latched_bypass),
         .map_update_valid (map_update_valid_r),
         .map_update_cbf_only(map_update_cbf_only_r),
         .map_update_x     (map_update_x_r),
@@ -7421,6 +7437,8 @@ module hevc_encoder_top #(
     reg         cu_fifo_is_split        [0:3];
     reg [1:0]   cu_fifo_depth           [0:3];
     reg [1:0]   cu_fifo_split_ctx       [0:3];
+    reg cu_fifo_bypass[0:3];
+    reg cabac_bypass;
     reg         cu_fifo_skip            [0:3];
     reg [1:0]   cu_fifo_skip_ctx        [0:3];
     reg         cu_fifo_merge           [0:3];
@@ -7529,6 +7547,12 @@ module hevc_encoder_top #(
     wire        cabac_cu_pop  = (cabac_state == CABAC_IDLE) && (cu_fifo_count > 3'd0) && !cabac_ctx_init_busy &&
                                 (cfg_sao_enable ? cabac_bin_wr_ready : ((cabac_be_state == CABAC_BE_IDLE) && (cabac_be_pending_cnt == 2'd0)));
     wire        cu_fifo_pop   = cabac_cu_pop;
+
+    always @(posedge clk) begin
+        if (cu_fifo_push_imm) cu_fifo_bypass[cu_fifo_wr_ptr]<=!node_split_start && leaf_bypass;
+        else if (rqt_cu_fin_push) cu_fifo_bypass[cu_fifo_wr_ptr]<=latched_bypass;
+        if (cu_fifo_pop) cabac_bypass<=cu_fifo_bypass[cu_fifo_rd_ptr];
+    end
 
     integer cf_i;
     always @(posedge clk or negedge rst_n) begin
@@ -8494,6 +8518,8 @@ module hevc_encoder_top #(
         
         .cu_req           (wire_cu_req),
         .cu_done          (cabac_cu_done),
+        .tq_enabled(tq_enabled),
+        .tq_bypass(cabac_state==CABAC_IDLE ? cu_fifo_bypass[cu_fifo_rd_ptr] : cabac_bypass),
         .cu_is_split      (cabac_in_cu_is_split),
         .slice_is_intra   (cabac_in_slice_type == SLICE_I),
         .cu_skip          (cabac_in_cu_skip),
@@ -8551,8 +8577,8 @@ module hevc_encoder_top #(
         .real_cbf_en         (1'b1),
         .cu_cbf_cb           (cabac_cur_node_cb),
         .cu_cbf_cr           (cabac_cur_node_cr),
-        .sdh_en              (eff_sdh_en),
-        .ts_en               (eff_ts_en),
+        .sdh_en              (eff_sdh_en && !cabac_bypass),
+        .ts_en               (eff_ts_en && !cabac_bypass),
         .tu_ts_flag          (cabac_cur_ts),
         .dqp_en              (eff_dqp_en),
         .cu_code_dqp         (cabac_rqt_dqp_pending),

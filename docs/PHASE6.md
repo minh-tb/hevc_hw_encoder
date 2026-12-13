@@ -25,3 +25,21 @@ python -B uvm/run_uvm_suite.py --simulator xsim --all
 python -B scripts/phase5_units.py --xsim
 ./scripts/phase6_ooc.ps1 -Stage 6a
 ```
+
+## 6B — Transquant bypass
+
+Set 0x40 bits 1:0 to 2 for exact coding. Context 185 precedes skip on every leaf. The raw pair path covers 4×4 through 32×32 TUs in both directions. Protected CUs retain ordinary Main10 intra reference preparation and delta-QP syntax. Transform skip, scaling, rounding, sign hiding and rate-based coefficient suppression are inactive on those CUs. A protected Merge can promote to skip only after its Y, Cb and Cr residuals are all zero.
+
+Each reconstruction bank carries one protection flag per 8×8 CU region. Deblocking computes the full two-sided result and masks destinations by sample owner. Current, left, top and corner masks follow deferred border updates. SAO leaves protected centres unchanged and excludes them from the histogram and EO distortion sums. They still enter the sliding window as neighbor samples.
+
+The 128×128 Foreman I/P/B test at QP22 produced 54,277 bytes and reproduced all 73,728 source samples in both RTL and HM. The four disabled-feature QPs retained their legacy hashes. A directed policy override alternated protected 32×32 regions to test the filter and syntax paths independently of adaptive selection. With AQ, hierarchical B, two references, LT, WP, uploaded scaling lists and DDR stalls, HM matched the entire reconstruction. All 36,864 protected samples matched the input. The alternating 0/1023 fast test was source-exact. The Rice/EG oracle checked 30,660 symbol, base-level and Rice parameter combinations over signed magnitudes up to 1023.
+
+Run these commands from the repository root. Set PHASE6_BUILD to relocate the stream and Foreman build directories.
+
+```powershell
+python -B scripts/phase6_checks.py --units
+python -B scripts/phase6_foreman.py --name check6b
+python -B scripts/phase6_stream.py --fast --name fast6b
+python -B scripts/phase6_stream.py --fast --name edges6b --pattern edges --args +P5=5f +GOP=2 +ZERO_L1 +STALL_DPB
+python -B scripts/phase6_stream.py --mixed --mode 1 --width 128 --height 128 --name mixed3 --qp 32 --args +P5=5f +GOP=2 +STALL_DPB +ZERO_L1
+```

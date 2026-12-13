@@ -79,6 +79,7 @@ module syntax_cu #(
 
     // ── CU parameters (held stable while cu_valid→cu_done) ───────────────
     input  wire [1:0]  cu_depth,       // quad-tree depth 0..3
+    input  wire        tq_enabled, tq_bypass,
     input  wire        cu_is_split,    // 1 = split CU (only split_flag encoded)
     input  wire        slice_is_intra, // 1 = I-slice (skip/merge not encoded)
     input  wire        cu_skip,        // cu_skip_flag value
@@ -124,7 +125,9 @@ module syntax_cu #(
         S_PART_AMP    = 5'd14,  // part_mode AMP flag      (ctx=11)
         S_PART_AMP_EP = 5'd15,  // part_mode AMP pos EP    (0=U/L, 1=D/R)
         // 5'd12 reserved (rqt_root_cbf handled in syntax_coeff.v)
+        S_BYPASS      = 5'd16,
         S_DONE        = 5'd13;
+    wire send_bypass = tq_enabled === 1'b1;
 
     reg [4:0] state;
 
@@ -196,6 +199,11 @@ module syntax_cu #(
                     bin_value  = cu_is_split;
                     bin_ctx_id = CTX_SPLIT_0 + {6'd0, split_ctx_offset};
                 end
+            end
+            S_BYPASS: begin
+                bin_valid = 1'b1;
+                bin_value = tq_bypass;
+                bin_ctx_id = 8'd185;
             end
             S_SKIP: begin
                 bin_valid  = 1'b1;
@@ -280,13 +288,17 @@ module syntax_cu #(
 
             S_SPLIT: begin
                 if (cu_depth == 2'd3) begin
-                    state <= slice_is_intra ? S_PART0 : S_SKIP;
+                    state <= send_bypass ? S_BYPASS : slice_is_intra ? S_PART0 : S_SKIP;
                 end else if (bin_rdy) begin
-                    if (cu_is_split || slice_is_intra) state <= S_DONE;
+                    if (cu_is_split) state <= S_DONE;
+                    else if (send_bypass) state <= S_BYPASS;
+                    else if (slice_is_intra) state <= S_DONE;
                     else state <= S_SKIP;
                 end
             end
 
+            S_BYPASS: if (bin_rdy)
+                state <= !slice_is_intra ? S_SKIP : cu_depth==3 ? S_PART0 : S_DONE;
             S_SKIP: begin
                 if (bin_rdy) state <= cu_skip ? S_MERGE_IDX0 : S_PRED_MODE;
             end

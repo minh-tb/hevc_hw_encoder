@@ -54,6 +54,7 @@ module fwd_quant #(
 
     // QP input — fixed at QP_DEFAULT=32 when MaxDeltaQP=0
     // Accept as port for future delta-QP extension
+    input  wire         tq_bypass,
     input  wire [5:0]   qp,                     // 0..51
     input  wire [1:0]   tu_comp,                // 0=Y, 1=Cb, 2=Cr
     input  wire signed [5:0] cb_qp_offset,      // X/Z-safe pps + slice cb_qp_offset (-24..+24)
@@ -261,9 +262,9 @@ module fwd_quant #(
         end else if (in_ready) begin
             s1_valid <= in_valid;
             if (in_valid) begin
-                s1_product  <= product;
-                s1_offset   <= offset;
-                s1_qbits    <= qbits;
+                s1_product  <= (tq_bypass===1'b1) ? {18'd0,coeff_abs} : product;
+                s1_offset   <= (tq_bypass===1'b1) ? 0 : offset;
+                s1_qbits    <= (tq_bypass===1'b1) ? 0 : qbits;
                 s1_sign     <= coeff_sign;
                 s1_scan_idx <= in_scan_idx;
                 s1_last     <= in_last;

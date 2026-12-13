@@ -31,7 +31,7 @@ def mirror(write):
 
 def units():
     BUILD.mkdir(exist_ok=True, parents=True)
-    for case in ('records', 'dense', 'restart'):
+    for case in ('records', 'dense', 'restart', 'rice'):
         top = 'tb_phase6_'+case
         exe = BUILD/(case+'.vvp')
         subprocess.run(['iverilog', '-g2012', '-Irtl/common', '-s', top, '-o', exe,

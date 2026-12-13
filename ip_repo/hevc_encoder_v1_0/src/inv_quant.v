@@ -60,6 +60,7 @@ module inv_quant #(
     input  wire         clk,
     input  wire         rst_n,
 
+    input  wire         tq_bypass,
     input  wire [5:0]   qp,
     input  wire [1:0]   tu_comp,            // 0=Y, 1=Cb, 2=Cr
     input  wire signed [5:0] cb_qp_offset,  // X/Z-safe pps + slice cb_qp_offset (-24..+24)
@@ -232,10 +233,10 @@ module inv_quant #(
         end else if (in_ready) begin
             s1_valid <= in_valid;
             if (in_valid) begin
-                s1_product        <= product;
+                s1_product        <= (tq_bypass===1'b1) ? {{19{in_level[15]}},in_level} : product;
                 s1_do_right_shift <= do_right_shift;
-                s1_right_shift    <= right_shift;
-                s1_left_shift     <= left_shift;
+                s1_right_shift    <= (tq_bypass===1'b1) ? 0 : right_shift;
+                s1_left_shift     <= (tq_bypass===1'b1) ? 0 : left_shift;
                 s1_scan_idx       <= in_scan_idx;
                 s1_last           <= in_last;
             end

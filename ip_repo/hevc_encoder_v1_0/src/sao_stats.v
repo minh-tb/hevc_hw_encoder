@@ -10,6 +10,7 @@ module sao_stats #(
     parameter PARALLEL_YCBCR_MODE     = 0,
     parameter FULL_FRAME_EO_EN        = 1
 )(
+    input  wire [63:0]  protect_map,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -282,6 +283,13 @@ module sao_stats #(
     reg       rd_req_d1, rd_req_d2;
     reg [5:0] rd_x_d1,   rd_x_d2;
     reg [5:0] rd_y_d1,   rd_y_d2;
+    // EO uses the centre of the delayed 3x3 window. Always shift samples
+    // including protected taps, only disable the centre's statistics.
+    wire [5:0] center_x=rd_x_d2-1'b1,center_y=rd_y_d2-1'b1;
+    wire bo_skip_y=protect_map[{rd_y_d2[5:3],rd_x_d2[5:3]}]===1'b1;
+    wire bo_skip_c=protect_map[{rd_y_d2[4:2],rd_x_d2[4:2]}]===1'b1;
+    wire eo_skip_y=protect_map[{center_y[5:3],center_x[5:3]}]===1'b1;
+    wire eo_skip_c=protect_map[{center_y[4:2],center_x[4:2]}]===1'b1;
     reg [1:0] flush_cnt;
 
     wire signed [10:0] pix_diff    = $signed({1'b0, org_resp_data}) - $signed({1'b0, rec_resp_data});
@@ -705,8 +713,8 @@ module sao_stats #(
             eo_win_valid_c_q <= 1'b0;
 
             if (rd_req_d2) begin
-                bo_cnt[pix_band]  <= bo_cnt[pix_band] + 13'd1;
-                bo_diff[pix_band] <= bo_diff[pix_band] + $signed({{13{pix_diff[10]}}, pix_diff});
+                if(!bo_skip_y) bo_cnt[pix_band]  <= bo_cnt[pix_band] + 13'd1;
+                if(!bo_skip_y) bo_diff[pix_band] <= bo_diff[pix_band] + $signed({{13{pix_diff[10]}}, pix_diff});
 
                 if (allow_eo) begin
                     // 3x3 sliding window update for last-CTU EO evaluation
@@ -724,7 +732,7 @@ module sao_stats #(
 
                     // Center C = (rd_x_d2 - 1, rd_y_d2 - 1) is interior iff x >= 2 and y >= 2
                     if ((rd_x_d2 >= 6'd2) && (rd_y_d2 >= 6'd2)) begin
-                        eo_win_valid_q <= 1'b1;
+                        eo_win_valid_q <= !eo_skip_y;
                         eo_win_diff_q  <= w_c_diff;
                         eo_win_cat_q0  <= calc_eo_cat(w_m_m1, w_m_m2, cur_m_in); // 0 deg: L, R
                         eo_win_cat_q1  <= calc_eo_cat(w_m_m1, w_t_m1, w_b_m1);   // 90 deg: T, B
@@ -735,10 +743,10 @@ module sao_stats #(
 
                 // Parallel Chroma (Cb + Cr) BO/EO statistics during single Luma scan
                 if ((PARALLEL_YCBCR_MODE != 0) && (comp == 2'd0) && chroma_in_bounds) begin
-                    bo_cnt_cb[pix_band_cb]  <= bo_cnt_cb[pix_band_cb] + 13'd1;
-                    bo_diff_cb[pix_band_cb] <= bo_diff_cb[pix_band_cb] + $signed({{13{pix_diff_cb[10]}}, pix_diff_cb});
-                    bo_cnt_cr[pix_band_cr]  <= bo_cnt_cr[pix_band_cr] + 13'd1;
-                    bo_diff_cr[pix_band_cr] <= bo_diff_cr[pix_band_cr] + $signed({{13{pix_diff_cr[10]}}, pix_diff_cr});
+                    if(!bo_skip_c) bo_cnt_cb[pix_band_cb]  <= bo_cnt_cb[pix_band_cb] + 13'd1;
+                    if(!bo_skip_c) bo_diff_cb[pix_band_cb] <= bo_diff_cb[pix_band_cb] + $signed({{13{pix_diff_cb[10]}}, pix_diff_cb});
+                    if(!bo_skip_c) bo_cnt_cr[pix_band_cr]  <= bo_cnt_cr[pix_band_cr] + 13'd1;
+                    if(!bo_skip_c) bo_diff_cr[pix_band_cr] <= bo_diff_cr[pix_band_cr] + $signed({{13{pix_diff_cr[10]}}, pix_diff_cr});
 
                     if (allow_eo) begin
                         w_t_m2_cb   <= w_t_m1_cb;
@@ -764,7 +772,7 @@ module sao_stats #(
                         row_m1_diff_cr[rd_x_d2[4:0]] <= pix_diff_cr;
 
                         if ((rd_x_d2 >= 6'd2) && (rd_y_d2 >= 6'd2)) begin
-                            eo_win_valid_c_q <= 1'b1;
+                            eo_win_valid_c_q <= !eo_skip_c;
                             eo_win_diff_cb_q <= w_c_diff_cb;
                             eo_win_cat_cb_q0 <= calc_eo_cat(w_m_m1_cb, w_m_m2_cb, cur_m_in_cb);
                             eo_win_cat_cb_q1 <= calc_eo_cat(w_m_m1_cb, w_t_m1_cb, w_b_m1_cb);

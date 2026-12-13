@@ -344,6 +344,21 @@ module tb_b_frame_encoder;
     initial if (!$value$plusargs("GOP=%d",sim_gop)) sim_gop=`DEFAULT_GOP_STRUCTURE;
     reg sl_we=0;
     reg [9:0] sl_ptr=0;
+    // Override only the CU policy in the directed integration bench. Exercise
+    // real residual, entropy, filter, DDR and header paths on both edge sides.
+`ifdef TEST_MIXED_TQ
+    always @(negedge clk) begin
+        if (tb_phase6[1:0]==1) begin
+            if (uut.cu_x[5] ^ uut.cu_y[5] ^ uut.gop_frame_poc[0])
+                force uut.leaf_bypass = 1'b1;
+            else force uut.leaf_bypass = 1'b0;
+        end
+    end
+`endif
+    reg [3:0] tb_phase6;
+    reg [31:0] tb_layout;
+    initial if (!$value$plusargs("P6=%h",tb_phase6)) tb_phase6=0;
+    initial if (!$value$plusargs("LAYOUT=%h",tb_layout)) tb_layout=0;
     reg [31:0] tb_phase5;
     wire [7:0] sl_byte=sl_ptr>=992 ? 12+(sl_ptr-992) : 8+((sl_ptr*17+7)%29);
     initial if (!$value$plusargs("P5=%h",tb_phase5)) tb_phase5=0;
@@ -420,6 +435,7 @@ module tb_b_frame_encoder;
         .cfg_sub_pu_en(TB_SUB_PU_EN),
         .cfg_amp_en(TB_AMP_EN),
         .cfg_bup_rdo_en(TB_BUP_RDO_EN),
+        .cfg_phase6(tb_phase6),.cfg_layout(tb_layout),
         .cfg_phase5(tb_phase5),.sl_we(sl_we),.sl_addr(sl_ptr),.sl_data(sl_byte),
         .cfg_cu64_skip_en(TB_CU64_SKIP_EN),
         .cfg_db_beta_offset_div2(TB_DB_BETA_OFF),

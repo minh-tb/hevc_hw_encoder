@@ -40,6 +40,7 @@ module decoder_inloop_filters #(
     input  wire [9:0]   orig_in_v,
 
     // CU map update (for deblock boundary strength)
+    input  wire         map_protected,
     input  wire         map_update_valid,
     input  wire         map_update_cbf_only,
     input  wire [5:0]   map_update_x,
@@ -634,7 +635,17 @@ module decoder_inloop_filters #(
     wire [5:0]  db_pix_rd_x, db_pix_rd_y;
     wire [1:0]  db_pix_rd_comp;
     reg  [9:0]  db_pix_resp_data;
-    wire        db_pix_wr_valid;
+    // Protect 8x8 CU owners. Deblock decisions still see the original samples
+    // and both sides' bS, QP, gradients and deltas. Gate only destination writes.
+    reg [63:0] protect_map[0:1];
+    reg [7:0] protect_left,protect_top[0:63];
+    reg protect_corner;
+    wire [63:0] protect_cur=protect_map[proc_bank];
+    function automatic [5:0] owner8(input [1:0] c,input [5:0] x,input [5:0] y);
+        owner8=c==0 ? {y[5:3],x[5:3]} : {y[4:2],x[4:2]};
+    endfunction
+    wire db_pix_wr_valid,db_pix_wr_raw;
+    wire db_protected,neo_protected;
     wire [5:0]  db_pix_wr_x, db_pix_wr_y;
     wire [1:0]  db_pix_wr_comp;
     wire [9:0]  db_pix_wr_data;
@@ -683,7 +694,7 @@ module decoder_inloop_filters #(
         .pix_resp_valid (db_pix_resp_valid_q),
         .pix_resp_ready (),
         .pix_resp_data  (db_pix_resp_data),
-        .pix_wr_valid   (db_pix_wr_valid),
+        .pix_wr_valid   (db_pix_wr_raw),
         .pix_wr_ready   (db_pix_wr_ready),
         .pix_wr_x       (db_pix_wr_x),
         .pix_wr_y       (db_pix_wr_y),
@@ -773,6 +784,7 @@ module decoder_inloop_filters #(
         .PARALLEL_YCBCR_MODE(1),
         .FULL_FRAME_EO_EN(1)
     ) u_sao_stats (
+        .protect_map(protect_cur),
         .clk(clk), .rst_n(rst_n),
         .start            (filter_state == S_STATS && !stats_ctu_done),
         .done             (stats_ctu_done),
@@ -1523,7 +1535,7 @@ module decoder_inloop_filters #(
                     s3_valid <= s2_valid;
                     s3_last  <= s2_last;
                     s3_comp  <= s2_comp;
-                    s3_pixel <= s2_sao_pix;
+                    s3_pixel <= protect_cur[owner8(s2_comp,s2_abs_x[5:0],s2_abs_y[5:0])] ? s2_c_pix : s2_sao_pix;
                     s3_abs_x <= s2_abs_x;
                     s3_abs_y <= s2_abs_y;
                 end else if (dump_wait_drain) begin
@@ -1819,7 +1831,7 @@ module decoder_inloop_filters #(
                             n1_a_from_ram <= neo_tap0_ram;
                             n1_b_from_ram <= neo_tap1_ram;
                             n1_pic_bnd    <= neo_tap0_oob || neo_tap1_oob;
-                            n1_eo_off     <= neo_eo_off;
+                            n1_eo_off     <= neo_protected ? 25'd0 : neo_eo_off;
 
                             if (!neo_px_end) begin
                                 if (neo_x < neo_xmax) begin
@@ -1922,6 +1934,29 @@ module decoder_inloop_filters #(
     wire db_wr_is_left_ctu = db_pix_wr_corner ? 
                              1'b1 :
                              db_pix_wr_is_vert;
+
+    integer px,py;
+    always @(posedge clk) begin
+        if(map_update_valid && !map_update_cbf_only)
+            for(py=0;py<8;py=py+1)
+                for(px=0;px<8;px=px+1)
+                    if(map_mask[py*32+px*2])
+                        protect_map[fill_bank][py*8+px]<=map_protected===1'b1;
+        if(filter_state==S_DUMP && dump_wait_drain && dump_last_drained) begin
+            protect_top[cur_ctu_x]<=protect_cur[63:56];
+            protect_corner<=protect_top[cur_ctu_x][7];
+            for(py=0;py<8;py=py+1) protect_left[py]<=protect_cur[py*8+7];
+        end
+    end
+
+    wire [5:0] db_owner=owner8(db_pix_wr_comp,db_pix_wr_x,db_pix_wr_y);
+    wire [5:0] neo_owner=owner8(neo_comp,neo_x,neo_y);
+    assign db_protected = !db_pix_wr_neighbor ? protect_cur[db_owner] :
+        db_wr_is_top_ctu && db_wr_is_left_ctu ? protect_corner :
+        db_wr_is_top_ctu ? protect_top[cur_ctu_x][db_owner[2:0]] : protect_left[db_owner[5:3]];
+    assign db_pix_wr_valid=db_pix_wr_raw && !db_protected;
+    assign neo_protected = neo_reg==0 ? protect_corner :
+        neo_reg==1 ? protect_top[cur_ctu_x][neo_owner[2:0]] : protect_left[neo_owner[5:3]];
 
     wire [11:0] db_nbr_ctu_x = (db_wr_is_left_ctu && cur_ctu_x > 0) ? ({6'd0, cur_ctu_x} - 12'd1) : {6'd0, cur_ctu_x};
     wire [11:0] db_nbr_ctu_y = (db_wr_is_top_ctu  && cur_ctu_y > 0) ? ({6'd0, cur_ctu_y} - 12'd1) : {6'd0, cur_ctu_y};

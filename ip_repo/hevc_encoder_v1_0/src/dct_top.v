@@ -42,6 +42,7 @@ module dct_top #(
     input  wire         fwd_inv_n,          // 1=forward, 0=inverse
     input  wire [2:0]   tu_size_log2,       // 2=4x4, 3=8x8, 4=16x16, 5=32x32
     input  wire         is_dst7,
+    input  wire         tq_bypass,
     input  wire         is_ts,              // X/Z-safe 4x4 Transform Skip bypass
 
     // Input — max 32x32, smaller TUs packed in top-left (legacy STREAM_IO==0)
@@ -93,6 +94,7 @@ module dct_top #(
     reg [2:0]  latched_tu_size_log2;
     reg        latched_is_dst7;
     reg        ts_fwd_in_done_r;
+    wire lossless = tq_bypass === 1'b1;
     wire       eff_is_ts = (is_ts === 1'b1) && (tu_size_log2 == 3'd2);
     wire [5:0] tu_size = (6'd1 << latched_tu_size_log2); // 4, 8, 16, or 32
 
@@ -241,7 +243,13 @@ module dct_top #(
                             feed_cnt             <= 6'd0;
                             wr_cnt               <= 6'd0;
                             out_cnt              <= 6'd0;
-                            if (eff_is_ts) begin : ts_bypass_blk
+                            if (lossless) begin
+                                ts_fwd_in_done_r <= fwd_inv_n;
+                                for (r=0;r<32;r=r+1)
+                                    for (c=0;c<32;c=c+1)
+                                        out_data_reg[r][c]<=in_data[(r*32+c)*16 +: 16];
+                                state<=S_DONE;
+                            end else if (eff_is_ts) begin : ts_bypass_blk
                                 reg signed [15:0] ts_in_s;
                                 reg signed [19:0] ts_in20;
                                 reg signed [19:0] ts_val20;
@@ -387,9 +395,20 @@ module dct_top #(
         // 4x4 Transform Skip streaming read/write state
         reg       ts_mode_r;
         reg       ts_rd_active;
-        reg [2:0] ts_rd_cnt;
+        reg [8:0] ts_rd_cnt;
+        reg bypass_r;
+        wire [8:0] pair_last = latched_tu_size_log2==2 ? 7 :
+            latched_tu_size_log2==3 ? 31 : latched_tu_size_log2==4 ? 127 : 511;
+        function automatic [9:0] pair_addr(input [8:0] idx, input [2:0] lg);
+            case(lg)
+                2: pair_addr={3'd0,idx[2:1],3'd0,idx[0],1'b0};
+                3: pair_addr={2'd0,idx[4:2],2'd0,idx[1:0],1'b0};
+                4: pair_addr={1'b0,idx[6:3],1'b0,idx[2:0],1'b0};
+                default: pair_addr={idx,1'b0};
+            endcase
+        endfunction
         reg       ts_pipe_v;
-        reg [2:0] ts_wr_idx;
+        reg [8:0] ts_wr_idx;
 
         // Pass 1 2-sample/cycle row/col loader into 512-bit row_buf
         reg         ld_active;
@@ -432,12 +451,12 @@ module dct_top #(
         wire [4:0] dr_p0 = {drain_pair, 1'b0};
         wire [4:0] dr_p1 = {drain_pair, 1'b1};
         wire       out_wr_en    = (ts_mode_r && ts_pipe_v) || drain_active;
-        wire [9:0] out_wr_addr0 = ts_mode_r ? {3'd0, ts_wr_idx[2:1], 3'd0, ts_wr_idx[0], 1'b0}
+        wire [9:0] out_wr_addr0 = ts_mode_r ? (pair_addr(ts_wr_idx,latched_tu_size_log2) | 10'd0)
                                             : (latched_fwd_inv_n ? {dr_p0, drain_col} : {drain_col, dr_p0});
-        wire [9:0] out_wr_addr1 = ts_mode_r ? {3'd0, ts_wr_idx[2:1], 3'd0, ts_wr_idx[0], 1'b1}
+        wire [9:0] out_wr_addr1 = ts_mode_r ? (pair_addr(ts_wr_idx,latched_tu_size_log2) | 10'd1)
                                             : (latched_fwd_inv_n ? {dr_p1, drain_col} : {drain_col, dr_p1});
-        wire signed [15:0] out_wr_data0 = ts_mode_r ? ts_calc0 : $signed(drain_vec[dr_p0*16 +: 16]);
-        wire signed [15:0] out_wr_data1 = ts_mode_r ? ts_calc1 : $signed(drain_vec[dr_p1*16 +: 16]);
+        wire signed [15:0] out_wr_data0 = ts_mode_r ? (bypass_r ? stream_in_data0 : ts_calc0) : $signed(drain_vec[dr_p0*16 +: 16]);
+        wire signed [15:0] out_wr_data1 = ts_mode_r ? (bypass_r ? stream_in_data1 : ts_calc1) : $signed(drain_vec[dr_p1*16 +: 16]);
 
         always @(posedge clk) begin
             if (out_wr_en) out_buf_ram[out_wr_addr0] <= out_wr_data0;
@@ -533,7 +552,8 @@ module dct_top #(
                             wr_cnt               <= 6'd0;
                             out_cnt              <= 6'd0;
                             st_in_fwd_sel        <= fwd_inv_n;
-                            if (eff_is_ts) begin
+                            bypass_r<=lossless;
+                            if (eff_is_ts || lossless) begin
                                 ts_mode_r    <= 1'b1;
                                 ts_rd_active <= 1'b1;
                                 ts_rd_cnt    <= 3'd0;
@@ -595,19 +615,19 @@ module dct_top #(
                         if (ts_mode_r) begin
                             ts_pipe_v <= ts_rd_active;
                             if (ts_rd_active) begin : ts_rd_step
-                                reg [2:0] nxt_ts;
+                                reg [8:0] nxt_ts;
                                 ts_wr_idx <= ts_rd_cnt;
-                                if (ts_rd_cnt == 3'd7) begin
+                                if (ts_rd_cnt == pair_last) begin
                                     ts_rd_active     <= 1'b0;
                                     ts_fwd_in_done_r <= latched_fwd_inv_n;
                                 end else begin
                                     nxt_ts      = ts_rd_cnt + 3'd1;
                                     ts_rd_cnt   <= nxt_ts;
-                                    st_in_addr0 <= {3'd0, nxt_ts[2:1], 3'd0, nxt_ts[0], 1'b0};
-                                    st_in_addr1 <= {3'd0, nxt_ts[2:1], 3'd0, nxt_ts[0], 1'b1};
+                                    st_in_addr0 <= (pair_addr(nxt_ts,latched_tu_size_log2) | 10'd0);
+                                    st_in_addr1 <= (pair_addr(nxt_ts,latched_tu_size_log2) | 10'd1);
                                 end
                             end
-                            if (ts_pipe_v && (ts_wr_idx == 3'd7)) begin
+                            if (ts_pipe_v && (ts_wr_idx == pair_last)) begin
                                 ts_pipe_v <= 1'b0;
                                 ts_mode_r <= 1'b0;
                                 state     <= S_DONE;

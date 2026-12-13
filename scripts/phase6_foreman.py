@@ -1,0 +1,32 @@
+"""Check a live Phase 6 build against the four QPs and the original Foreman YUV."""
+from concurrent.futures import ThreadPoolExecutor
+import argparse
+import json
+import os
+from pathlib import Path
+
+from phase5_gate import ROOT, QPS, compile_sim, measure, sha
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--name',required=True)
+parser.add_argument('--jobs',type=int,default=3)
+opt = parser.parse_args()
+folder = Path(os.environ.get('PHASE6_BUILD',ROOT/'build_verilator/phase6'))/opt.name
+exe,env = compile_sim(ROOT,folder)
+ref = json.loads((ROOT/'docs/phase5_integration.json').read_text())
+
+def check(case):
+    name,qp,args = case
+    b = folder/name
+    row = measure(b,qp,exe,env,args.split())
+    assert sha((b/'input.yuv').read_bytes()) == ref['input_sha256']
+    if name.startswith('legacy'):
+        assert row == ref['results']['legacy']['sweep'][QPS.index(qp)]
+    if name.startswith('exact'):
+        assert (b/'input.yuv').read_bytes() == (b/'hw_recon.yuv').read_bytes()
+    return name
+
+cases = [('exact',22,'+P6=2 +HASH +STALL_DPB')]
+cases += [(f'legacy{qp}',qp,'') for qp in QPS]
+with ThreadPoolExecutor(opt.jobs) as pool:
+    print('PASS',list(pool.map(check,cases)))
