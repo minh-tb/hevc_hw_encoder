@@ -8,8 +8,14 @@ $ErrorActionPreference = 'Stop'
 
 function Invoke-Phase6Synthesis([string]$Device) {
     $env:VIVADO_PART = $Device
-    $dir = "build_verilator/phase6/$Stage-$Size-$Device"
+    $dir = "$buildRoot/$Stage-$Size-$Device"
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    # Snapshot each checkpoint before launching Vivado. Keep its working
+    # directory, XDC and journal on one drive for write_xdc on Windows.
+    $dir = (Resolve-Path -LiteralPath $dir).Path.Replace('\','/')
+    Copy-Item -LiteralPath 'rtl' -Destination $dir -Recurse -Force
+    New-Item -ItemType Directory -Force -Path "$dir/synth" | Out-Null
+    Copy-Item -LiteralPath 'synth/hevc_encoder_top.xdc' -Destination "$dir/synth" -Force
     $flow = Get-Content -Raw -LiteralPath 'synth/synth_vivado.tcl'
     $flow = $flow.Replace('set output_dir "synth/vivado_output"', ('set output_dir "'+$dir+'"'))
     if ($Size -eq '512x256') {
@@ -18,8 +24,13 @@ function Invoke-Phase6Synthesis([string]$Device) {
     if (!$flow.Contains('set output_dir "'+$dir+'"')) { throw 'Output directory override failed' }
     Set-Content -LiteralPath "$dir/synth.tcl" -Value $flow -Encoding ascii
     Write-Output "Running OOC for $Device at the clock in synth/hevc_encoder_top.xdc"
-    & $Vivado -mode batch -source "$dir/synth.tcl" -log "$dir/run.log" -journal "$dir/run.jou" *> "$dir/console.log"
-    if ($LASTEXITCODE -ne 0) {
+    Push-Location -LiteralPath $dir
+    try {
+        & $Vivado -mode batch -source synth.tcl -log run.log -journal run.jou *> console.log
+    } finally {
+        Pop-Location
+    }
+    if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir/console.log" -Pattern '^ERROR:' -Quiet)) {
         Get-Content -LiteralPath "$dir/console.log" -Tail 15
         throw "Vivado failed for $Device"
     }
@@ -28,6 +39,8 @@ function Invoke-Phase6Synthesis([string]$Device) {
     }
 }
 
+$buildRoot = 'build_verilator/phase6'
+if ($env:PHASE6_BUILD) { $buildRoot = $env:PHASE6_BUILD.Replace('\','/') }
 $originalPart = $env:VIVADO_PART
 $originalTop = $env:TOP_MODULE
 Push-Location (Split-Path -Parent $PSScriptRoot)
@@ -35,7 +48,7 @@ try {
     $env:TOP_MODULE = 'hevc_encoder_axi_top'
     $small = 'xczu7ev-ffvc1156-2-e'
     Invoke-Phase6Synthesis $small
-    $util = Get-Content -Raw -LiteralPath "build_verilator/phase6/$Stage-$Size-$small/utilization_synth.rpt"
+    $util = Get-Content -Raw -LiteralPath "$buildRoot/$Stage-$Size-$small/utilization_synth.rpt"
     if ($util -notmatch '(?m)^\|\s*CLB LUTs\*?\s*\|\s*(\d+)\s*\|[^|]*\|[^|]*\|\s*(\d+)\s*\|') {
         throw 'Missing CLB LUT counts'
     }
@@ -50,7 +63,7 @@ try {
             if ($used -le $available) { break }
             Invoke-Phase6Synthesis $device
         }
-        & python -B scripts/check_phase5_timing.py "build_verilator/phase6/$Stage-$Size-$device/timing_summary_synth.rpt"
+        & python -B scripts/check_phase5_timing.py "$buildRoot/$Stage-$Size-$device/timing_summary_synth.rpt"
         if ($LASTEXITCODE -ne 0) { $failed += $device }
     }
     if ($failed.Count) { throw "OOC setup check failed on $($failed -join ', ')" }

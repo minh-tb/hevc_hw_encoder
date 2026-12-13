@@ -26,7 +26,7 @@ def check(case):
         assert (b/'input.yuv').read_bytes() == (b/'hw_recon.yuv').read_bytes()
     return name
 
-cases = [('exact',22,'+P6=2 +HASH +STALL_DPB')]
+cases = [('exact',22,'+P6=2 +HASH +STALL_DPB'), ('adaptive',27,'+P6=5 +HASH')]
 cases += [(f'legacy{qp}',qp,'') for qp in QPS]
 with ThreadPoolExecutor(opt.jobs) as pool:
     print('PASS',list(pool.map(check,cases)))

@@ -14,7 +14,7 @@ parser.add_argument('--mode', type=int, default=2)
 parser.add_argument('--layout', default='0')
 parser.add_argument('--qp', type=int, default=22)
 parser.add_argument('--fast', action='store_true')
-parser.add_argument('--pattern', choices=['ramp','edges','noise','zero'], default='ramp')
+parser.add_argument('--pattern', choices=['ramp','edges','noise','zero','split'], default='ramp')
 parser.add_argument('--args', nargs='*', default=[])
 parser.add_argument('--mixed', action='store_true')
 opt = parser.parse_args()
@@ -38,7 +38,7 @@ for poc in range(opt.frames):
                 v = (180+3*x+2*y if c==0 else 440+x-y+c*19) + (poc*7)%80
                 if opt.pattern=='edges':
                     v = 1023*((x//8+y//8+poc+c)%2)
-                if opt.pattern=='noise':
+                if opt.pattern=='noise' or (opt.pattern=='split' and (x*s < w//2)):
                     v = rng.randrange(1024)
                 if opt.pattern=='zero':
                     v = 0
@@ -50,7 +50,14 @@ for plane,values in zip('yuv',planes):
 for name in ('str_b_frame.bin','hw_recon.yuv','decoded.yuv'):
     (b/name).unlink(missing_ok=True)
 run(b,[exe,f'+QP={opt.qp}','+HASH',f'+P6={opt.mode:x}',f'+LAYOUT={opt.layout}',*opt.args],'rtl.log',env)
-assert 'Encoding Finished Successfully' in (b/'rtl.log').read_text(errors='replace')
+log = (b/'rtl.log').read_text(errors='replace')
+assert 'Encoding Finished Successfully' in log
+pcm_count=log.count('P6_CU pcm=1')
+bypass_count=log.count('P6_CU pcm=0 bypass=1')
+normal_count=log.count('P6_CU pcm=0 bypass=0')
+print('PCM, bypass, ordinary',pcm_count,bypass_count,normal_count)
+if opt.pattern=='split' and opt.mode==2:
+    assert pcm_count and bypass_count
 run(b,[BIN/'TAppDecoder.exe','-b','str_b_frame.bin','-o','decoded.yuv','-d','10'],'decoder.log')
 rtl = array('H',(b/'hw_recon.yuv').read_bytes())
 hm = array('H',(b/'decoded.yuv').read_bytes())

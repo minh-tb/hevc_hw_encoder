@@ -314,7 +314,10 @@ module param_set_writer #(
                         next_step      = eff_scl_en ? 6'd27 : 6'd28;
                     end
                     6'd27: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // sps_scaling_list_data_present_flag = 0 (default)
-                    6'd28: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd3;  next_cmd_val = {29'd0, eff_amp_en, eff_sao_en, eff_pcm_en}; end // amp, sao, pcm
+                    6'd28: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd3;  next_cmd_val = {29'd0, eff_amp_en, eff_sao_en, eff_pcm_en}; next_step=eff_pcm_en ? 49 : 29; end // amp, sao, pcm
+                    // 10-bit Y/C, MinPCM=8, MaxPCM=32, PCM loop filtering disabled.
+                    6'd49: begin next_cmd_type=CMD_BITS; next_cmd_nbits=13;
+                        next_cmd_val={4'd9,4'd9,1'b1,3'b011,1'b1}; next_step=29; end
                     6'd29: begin next_cmd_type = CMD_UE;   next_cmd_val   = multi ? 0 : 1; next_step=multi ? 34 : 30; end // inline RPS for multiple references
                     6'd30: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // st_rps[0]: num_negative_pics = 1
                     6'd31: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // st_rps[0]: num_positive_pics = 0

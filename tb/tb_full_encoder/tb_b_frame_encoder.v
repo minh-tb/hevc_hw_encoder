@@ -355,6 +355,8 @@ module tb_b_frame_encoder;
         end
     end
 `endif
+    always @(posedge clk) if (uut.trigger_leaf_cu && tb_phase6!=0)
+        $display("P6_CU pcm=%b bypass=%b size=%0d",uut.leaf_pcm,uut.leaf_bypass,uut.cu_size);
     reg [3:0] tb_phase6;
     reg [31:0] tb_layout;
     initial if (!$value$plusargs("P6=%h",tb_phase6)) tb_phase6=0;

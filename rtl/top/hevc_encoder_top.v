@@ -379,6 +379,7 @@ module hevc_encoder_top #(
     wire        cabac_cu_done;
     wire        master_cu_ready;
     // FSM States for CABAC Frontend (FE) & Backend (BE)
+    localparam [3:0] CABAC_PCM_FLAG=8, CABAC_PCM_READ=9, CABAC_PCM_SEND=10;
     localparam [3:0] CABAC_IDLE             = 4'd0;
     localparam [3:0] CABAC_WAIT_CU_DONE     = 4'd1;
     localparam [3:0] CABAC_WAIT_PRED        = 4'd2;
@@ -666,6 +667,9 @@ module hevc_encoder_top #(
     wire        eff_rt_fast_mode    = (cfg_rt_fast_mode === 1'b1);
     wire tq_enabled = phase6[1:0]!=0;
     wire exact_picture = phase6[1:0]==2;
+    wire pcm_enabled=phase6[2] || exact_picture;
+    wire delay_syntax=cfg_sao_enable || pcm_enabled;
+    wire [31:0] picture_bins;
     wire        eff_sdh_en          = (cfg_sdh_en !== 1'b0)  && !eff_rt_fast_mode;
     wire        eff_rdoq_en         = (cfg_rdoq_en !== 1'b0) && !eff_rt_fast_mode;
     wire        eff_ts_en           = (cfg_ts_en !== 1'b0)   && !eff_rt_fast_mode;
@@ -758,6 +762,7 @@ module hevc_encoder_top #(
         .cfg_db_ctrl_en         (eff_db_ctrl_en),
         .cfg_db_beta_offset_div2(eff_db_beta_offset_div2),
         .cfg_db_tc_offset_div2  (eff_db_tc_offset_div2),
+        .cfg_pcm_enable(pcm_enabled),
         .cfg_tq_bypass_en       (tq_enabled),
         .cfg_sdh_en             (eff_sdh_en),
         .cfg_ts_en              (eff_ts_en),
@@ -925,8 +930,14 @@ module hevc_encoder_top #(
 
     wire tq_cu_idle;
 
+    wire policy_enable=(tq_enabled || pcm_enabled) && cu_size<=32;
+    wire policy_decided,policy_pcm,policy_bypass,pcm_recon,pcm_last;
+    wire [9:0] pcm_pixel;
+    wire [5:0] pcm_x,pcm_y;
+    wire [1:0] pcm_comp;
+    wire leaf_pcm=policy_enable && policy_decided && policy_pcm;
     assign master_cu_ready = leaf_cu_start
-                           ? (rqt_cu_ready && cabac_cu_ready && tq_cu_idle && (md_mode_valid || md_result_latched))
+                           ? ((!policy_enable || policy_decided) && rqt_cu_ready && cabac_cu_ready && tq_cu_idle && (md_mode_valid || md_result_latched))
                            : node_split_start
                            ? (rqt_cu_ready && cabac_cu_ready && tq_cu_idle)
                            : 1'b0;
@@ -1087,16 +1098,16 @@ module hevc_encoder_top #(
         end
     end
 
-    wire        md_eff_is_intra          = md_mode_valid ? md_best_is_intra          : md_latched_is_intra;
-    wire [5:0]  md_eff_intra_mode        = md_mode_valid ? md_best_intra_mode        : md_latched_intra_mode;
-    wire        md_eff_is_nxn            = md_mode_valid ? rmd_eff_is_nxn            : md_latched_is_nxn;
+    wire        md_eff_is_intra          = leaf_pcm ? 1 : md_mode_valid ? md_best_is_intra          : md_latched_is_intra;
+    wire [5:0]  md_eff_intra_mode        = leaf_pcm ? 1 : md_mode_valid ? md_best_intra_mode        : md_latched_intra_mode;
+    wire        md_eff_is_nxn            = leaf_pcm ? 0 : md_mode_valid ? rmd_eff_is_nxn            : md_latched_is_nxn;
     wire [23:0] md_eff_intra_modes_nxn   = md_mode_valid ? rmd_eff_intra_modes_nxn   : md_latched_intra_modes_nxn;
     wire [2:0]  md_eff_chroma_pred_mode  = md_mode_valid ? rmd_eff_chroma_pred_mode  : md_latched_chroma_pred_mode;
-    wire [5:0]  md_eff_chroma_dir        = md_mode_valid ? rmd_eff_chroma_dir        : md_latched_chroma_dir;
+    wire [5:0]  md_eff_chroma_dir        = leaf_pcm ? 1 : md_mode_valid ? rmd_eff_chroma_dir        : md_latched_chroma_dir;
     // Only promote a protected merge to skip after all three planes prove zero.
-    wire leaf_bypass = exact_picture;
-    wire md_eff_skip_flag = !leaf_bypass && (md_mode_valid ? md_best_skip_flag : md_latched_skip_flag);
-    wire        md_eff_merge_flag        = md_mode_valid ? md_best_merge_flag        : md_latched_merge_flag;
+    wire leaf_bypass = !leaf_pcm && (exact_picture || (policy_enable && policy_decided && policy_bypass));
+    wire md_eff_skip_flag = !leaf_pcm && !leaf_bypass && (md_mode_valid ? md_best_skip_flag : md_latched_skip_flag);
+    wire        md_eff_merge_flag        = leaf_pcm ? 0 : md_mode_valid ? md_best_merge_flag        : md_latched_merge_flag;
     wire [2:0]  md_eff_merge_idx         = md_mode_valid ? md_best_merge_idx         : md_latched_merge_idx;
     wire [11:0] md_eff_inter_mv_x        = md_mode_valid ? md_best_inter_mv_x        : md_latched_inter_mv_x;
     wire [11:0] md_eff_inter_mv_y        = md_mode_valid ? md_best_inter_mv_y        : md_latched_inter_mv_y;
@@ -1140,7 +1151,8 @@ module hevc_encoder_top #(
     reg         latched_cu_is_nxn;
     reg [23:0]  latched_cu_intra_modes_nxn;
     reg [5:0]   latched_cu_chroma_dir;
-    reg latched_bypass;
+    reg latched_bypass,latched_pcm;
+    always @(posedge clk) if(trigger_leaf_cu) latched_pcm<=leaf_pcm;
     always @(posedge clk) begin
         if (!rst_n) latched_bypass<=0;
         else if(trigger_leaf_cu) latched_bypass<=leaf_bypass;
@@ -3050,6 +3062,16 @@ module hevc_encoder_top #(
         me_orig_rd_data <= orig_y_ram_me[{orig_rd_bank, me_orig_rd_addr}];
     end
 
+    phase6_leaf u_leaf_policy (
+        .clk(clk),.rst_n(rst_n),.load(core_in_valid && core_in_ready && (tq_enabled || pcm_enabled)),
+        .wr_bank(orig_wr_bank),.rd_bank(orig_rd_bank),.wr_addr(orig_write_ptr),
+        .y_in(core_in_pixel_y),.u_in(core_in_pixel_u),.v_in(core_in_pixel_v),
+        .request(policy_enable && leaf_cu_start && tq_cu_idle && (md_mode_valid || md_result_latched)),
+        .accept(trigger_leaf_cu),.exact(exact_picture),.allow_bypass(tq_enabled),.allow_pcm(pcm_enabled),
+        .x0(cu_x),.y0(cu_y),.size(cu_size),.qp(ctu_eff_qp),.lambda(md_lambda_mode_q8),
+        .decided(policy_decided),.use_pcm(policy_pcm),.use_bypass(policy_bypass),
+        .valid(pcm_recon),.last(pcm_last),.pel(pcm_pixel),.x(pcm_x),.y(pcm_y),.comp(pcm_comp)
+    );
     wire orig_ctu_load_done = core_in_valid && core_in_ready && (orig_write_ptr == 12'd4095);
 
     // Phase 3D: Pipelined 1-DSP 64x64 Luma Variance Accumulator for Variance AQ
@@ -3275,14 +3297,14 @@ module hevc_encoder_top #(
     wire       recon_rd_y = (recon_out_valid && (recon_out_comp == 2'd0)) || rqt_flush_out_valid;
     wire       recon_rd_u = recon_out_valid && (recon_out_comp == 2'd1);
     wire       recon_rd_v = recon_out_valid && (recon_out_comp == 2'd2);
-    wire [5:0] orig_y_rd_x = rqt_flush_out_valid ? rqt_flush_out_x :
+    wire [5:0] orig_y_rd_x = pcm_recon ? pcm_x : rqt_flush_out_valid ? rqt_flush_out_x :
                              (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_x[5:0] : orig_res_rd_x;
-    wire [5:0] orig_y_rd_y = rqt_flush_out_valid ? rqt_flush_out_y :
+    wire [5:0] orig_y_rd_y = pcm_recon ? pcm_y : rqt_flush_out_valid ? rqt_flush_out_y :
                              (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_y[5:0] : orig_res_rd_y;
-    wire [4:0] orig_u_rd_x = recon_rd_u ? recon_out_x[4:0] : orig_res_rd_x[4:0];
-    wire [4:0] orig_u_rd_y = recon_rd_u ? recon_out_y[4:0] : orig_res_rd_y[4:0];
-    wire [4:0] orig_v_rd_x = recon_rd_v ? recon_out_x[4:0] : orig_res_rd_x[4:0];
-    wire [4:0] orig_v_rd_y = recon_rd_v ? recon_out_y[4:0] : orig_res_rd_y[4:0];
+    wire [4:0] orig_u_rd_x = pcm_recon ? pcm_x[4:0] : recon_rd_u ? recon_out_x[4:0] : orig_res_rd_x[4:0];
+    wire [4:0] orig_u_rd_y = pcm_recon ? pcm_y[4:0] : recon_rd_u ? recon_out_y[4:0] : orig_res_rd_y[4:0];
+    wire [4:0] orig_v_rd_x = pcm_recon ? pcm_x[4:0] : recon_rd_v ? recon_out_x[4:0] : orig_res_rd_x[4:0];
+    wire [4:0] orig_v_rd_y = pcm_recon ? pcm_y[4:0] : recon_rd_v ? recon_out_y[4:0] : orig_res_rd_y[4:0];
 
     reg [9:0] orig_y_data_q, orig_u_data_q, orig_v_data_q;
     reg [9:0] rmd_orig_u_data_q, rmd_orig_v_data_q;
@@ -3467,16 +3489,16 @@ module hevc_encoder_top #(
 
     // Mask raw speculative Luma recon_out_valid from CTU border buffers, pixel counter & deblock;
     // RQT_LUMA_FLUSH streams winning Luma samples once via rqt_flush_out_*.
-    assign inloop_in_valid = (recon_out_valid && !(rqt_speculative_luma && (recon_out_comp == 2'd0))) || rqt_flush_out_valid;
-    assign inloop_in_pixel = rqt_flush_out_valid ? rqt_flush_out_pixel : recon_out_pixel;
-    assign inloop_in_x     = rqt_flush_out_valid ? rqt_flush_out_x     : recon_out_x;
-    assign inloop_in_y     = rqt_flush_out_valid ? rqt_flush_out_y     : recon_out_y;
-    assign inloop_in_comp  = rqt_flush_out_valid ? 2'd0                : recon_out_comp;
+    assign inloop_in_valid = pcm_recon || (recon_out_valid && !(rqt_speculative_luma && (recon_out_comp == 2'd0))) || rqt_flush_out_valid;
+    assign inloop_in_pixel = pcm_recon ? pcm_pixel : rqt_flush_out_valid ? rqt_flush_out_pixel : recon_out_pixel;
+    assign inloop_in_x     = pcm_recon ? pcm_x : rqt_flush_out_valid ? rqt_flush_out_x     : recon_out_x;
+    assign inloop_in_y     = pcm_recon ? pcm_y : rqt_flush_out_valid ? rqt_flush_out_y     : recon_out_y;
+    assign inloop_in_comp  = pcm_recon ? pcm_comp : rqt_flush_out_valid ? 2'd0                : recon_out_comp;
 
     reg  [5:0] rqt_cu_ctu_x_r;
     reg  [5:0] rqt_cu_ctu_y_r;
-    wire [5:0] active_inloop_ctu_x = rqt_flush_out_valid ? rqt_cu_ctu_x_r : recon_ctu_x;
-    wire [5:0] active_inloop_ctu_y = rqt_flush_out_valid ? rqt_cu_ctu_y_r : recon_ctu_y;
+    wire [5:0] active_inloop_ctu_x = (pcm_recon || rqt_flush_out_valid) ? rqt_cu_ctu_x_r : recon_ctu_x;
+    wire [5:0] active_inloop_ctu_y = (pcm_recon || rqt_flush_out_valid) ? rqt_cu_ctu_y_r : recon_ctu_y;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rqt_cu_ctu_x_r <= 6'd0;
@@ -3557,12 +3579,17 @@ module hevc_encoder_top #(
 
     // Pure synchronous write for CTU Reconstruction RAMs (with RQT parent restore mux on Y)
     always @(posedge clk) begin
-        if (rqt_restore_recon_we) begin
+        if (pcm_recon && pcm_comp==0) begin
+            recon_y_ram[{pcm_y,pcm_x}]<=pcm_pixel;
+        end else if (rqt_restore_recon_we) begin
             recon_y_ram[{rqt_restore_recon_y, rqt_restore_recon_x}] <= rqt_restore_recon_pix;
         end else if (recon_out_valid && (recon_out_comp == 2'd0)) begin
             recon_y_ram[{recon_out_y[5:0], recon_out_x[5:0]}] <= recon_out_pixel;
         end
-        if (recon_out_valid) begin
+        if(pcm_recon) begin
+            if(pcm_comp==1) recon_u_ram[{pcm_y[4:0],pcm_x[4:0]}]<=pcm_pixel;
+            if(pcm_comp==2) recon_v_ram[{pcm_y[4:0],pcm_x[4:0]}]<=pcm_pixel;
+        end else if (recon_out_valid) begin
             if (recon_out_comp == 2'd1) begin
                 recon_u_ram[{recon_out_y[4:0], recon_out_x[4:0]}] <= recon_out_pixel;
             end else if (recon_out_comp == 2'd2) begin
@@ -5849,7 +5876,7 @@ module hevc_encoder_top #(
         .hash_cr            (pic_hash_cr)
     );
 
-    wire combined_frame_done = cabac_finished && recon_finished && frame_committed && (!eff_sei_hash_enable || slice_done_seen);
+    wire combined_frame_done = cabac_finished && recon_finished && frame_committed && ((pcm_enabled || tq_enabled) ? (slice_done_seen && nal_writer_ready) : (!eff_sei_hash_enable || slice_done_seen));
     reg  combined_frame_done_d;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) combined_frame_done_d <= 1'b0;
@@ -5916,7 +5943,7 @@ module hevc_encoder_top #(
         .sao_enable       (cfg_sao_enable),
         .ctu_qp           (ctu_eff_qp),
         .sao_stats_done   (inloop_sao_stats_done),
-        .map_protected(latched_bypass),
+        .map_protected(latched_bypass || latched_pcm),
         .map_update_valid (map_update_valid_r),
         .map_update_cbf_only(map_update_cbf_only_r),
         .map_update_x     (map_update_x_r),
@@ -6290,6 +6317,7 @@ module hevc_encoder_top #(
         RQT_CHROMA_LAUNCH      = 5'd14,
         RQT_CHROMA_WAIT        = 5'd15,
         RQT_CU_FIN             = 5'd16,
+        RQT_PCM                = 5'd21,
         RQT_NXN_LAUNCH         = 5'd18,
         RQT_NXN_WAIT           = 5'd19,
         RQT_LUMA_D0_CMP        = 5'd20;
@@ -6861,7 +6889,9 @@ module hevc_encoder_top #(
                         rqt_cu_any_cr_cbf   <= 1'b0;
                         rqt_cur_slot        <= 4'd0;
                         rqt_cur_node        <= 5'd0;
-                        if (md_eff_skip_flag) begin
+                        if (leaf_pcm) begin
+                            rqt_state <= RQT_PCM;
+                        end else if (md_eff_skip_flag) begin
                             rqt_sub_step <= 2'd0;
                             rqt_skip64_q <= 2'd0;
                             rqt_state    <= RQT_SKIP_LAUNCH;
@@ -7200,6 +7230,7 @@ module hevc_encoder_top #(
                 end
 
                 // ---- Finalize CU: dQP update, Merge-to-Skip check, cu_fifo push ----
+                RQT_PCM: if (pcm_last) rqt_state<=RQT_CU_FIN;
                 RQT_CU_FIN: begin
                     if (rqt_leaf_emit_dqp) begin
                         ctu_dqp_coded <= 1'b1;
@@ -7437,6 +7468,7 @@ module hevc_encoder_top #(
     reg         cu_fifo_is_split        [0:3];
     reg [1:0]   cu_fifo_depth           [0:3];
     reg [1:0]   cu_fifo_split_ctx       [0:3];
+    reg cu_fifo_pcm[0:3],cabac_pcm;
     reg cu_fifo_bypass[0:3];
     reg cabac_bypass;
     reg         cu_fifo_skip            [0:3];
@@ -7545,10 +7577,13 @@ module hevc_encoder_top #(
     wire        cu_fifo_push_imm = trigger_cu && (node_split_start || md_eff_skip_flag);
     wire        cu_fifo_push     = cu_fifo_push_imm || rqt_cu_fin_push;
     wire        cabac_cu_pop  = (cabac_state == CABAC_IDLE) && (cu_fifo_count > 3'd0) && !cabac_ctx_init_busy &&
-                                (cfg_sao_enable ? cabac_bin_wr_ready : ((cabac_be_state == CABAC_BE_IDLE) && (cabac_be_pending_cnt == 2'd0)));
+                                (delay_syntax ? cabac_bin_wr_ready : ((cabac_be_state == CABAC_BE_IDLE) && (cabac_be_pending_cnt == 2'd0)));
     wire        cu_fifo_pop   = cabac_cu_pop;
 
     always @(posedge clk) begin
+        if (cu_fifo_push_imm) cu_fifo_pcm[cu_fifo_wr_ptr]<=0;
+        else if (rqt_cu_fin_push) cu_fifo_pcm[cu_fifo_wr_ptr]<=latched_pcm;
+        if (cu_fifo_pop) cabac_pcm<=cu_fifo_pcm[cu_fifo_rd_ptr];
         if (cu_fifo_push_imm) cu_fifo_bypass[cu_fifo_wr_ptr]<=!node_split_start && leaf_bypass;
         else if (rqt_cu_fin_push) cu_fifo_bypass[cu_fifo_wr_ptr]<=latched_bypass;
         if (cu_fifo_pop) cabac_bypass<=cu_fifo_bypass[cu_fifo_rd_ptr];
@@ -8005,7 +8040,25 @@ module hevc_encoder_top #(
 
     wire cabac_wait_has_cb   = (cabac_cur_comp == 2'd0) && cabac_cur_need_chroma && cabac_cur_node_cb;
     wire cabac_wait_has_cr   = (cabac_cur_comp != 2'd2) && cabac_cur_need_chroma && cabac_cur_node_cr;
-    wire cabac_cu_finishing  = ((cabac_state == CABAC_WAIT_CU_DONE) && cabac_cu_done && (cabac_cu_is_split || cabac_cu_skip)) ||
+    // Raw raster payload follows the same two-bank ownership as coefficients.
+    (* ram_style="block" *) reg [9:0] pcm_store[0:4095];
+    reg [10:0] pcm_wp,pcm_rp;
+    reg [9:0] pcm_rd;
+    wire pcm_fe_flag=cabac_state==CABAC_PCM_FLAG;
+    wire pcm_fe_send=cabac_state==CABAC_PCM_SEND;
+    wire pcm_fe_last=pcm_rp==(cabac_cu_l2==5 ? 1535 : cabac_cu_l2==4 ? 383 : 95);
+    wire pcm_fe_done=pcm_fe_send && cabac_bin_wr_ready && pcm_fe_last;
+    always @(posedge clk) begin
+        if(trigger_leaf_cu) pcm_wp<=0;
+        else if(pcm_recon) begin
+            pcm_store[{tq_cu_bank,pcm_wp}]<=pcm_pixel;
+            pcm_wp<=pcm_wp+1'b1;
+        end
+        pcm_rd<=pcm_store[{cabac_cu_coeff_bank,pcm_rp}];
+        if(pcm_fe_flag) pcm_rp<=0;
+        else if(pcm_fe_send && cabac_bin_wr_ready) pcm_rp<=pcm_rp+1'b1;
+    end
+    wire cabac_cu_finishing  = pcm_fe_done || ((cabac_state == CABAC_WAIT_CU_DONE) && cabac_cu_done && (cabac_cu_is_split || cabac_cu_skip)) ||
                                ((cabac_state == CABAC_RQT_ROOT)     && cabac_coeff_done && !cabac_cu_any_cbf) ||
                                ((cabac_state == CABAC_RQT_WAIT_COEFF) && cabac_coeff_done && !cabac_cur_hdr_only &&
                                 !cabac_wait_has_cb && !cabac_wait_has_cr && (rqt_stk_ptr == 4'd0));
@@ -8101,6 +8154,8 @@ module hevc_encoder_top #(
                     if (cabac_cu_done) begin
                         if (cabac_cu_is_split || cabac_cu_skip) begin
                             cabac_state <= CABAC_IDLE;
+                        end else if (pcm_enabled && cabac_cu_is_intra && !cabac_cu_is_nxn && cabac_cu_depth!=0) begin
+                            cabac_state <= CABAC_PCM_FLAG;
                         end else if (cabac_cu_merge) begin
                             cabac_rqt_dqp_pending <= cabac_cu_code_dqp;
                             rqt_stk_ptr           <= 4'd1;
@@ -8117,6 +8172,11 @@ module hevc_encoder_top #(
                         end
                     end
                 end
+                CABAC_PCM_FLAG: if(cabac_bin_wr_ready)
+                    cabac_state<=cabac_pcm ? CABAC_PCM_READ : CABAC_WAIT_PRED;
+                CABAC_PCM_READ: cabac_state<=CABAC_PCM_SEND;
+                CABAC_PCM_SEND: if(cabac_bin_wr_ready)
+                    cabac_state<=pcm_fe_last ? CABAC_IDLE : CABAC_PCM_READ;
                 CABAC_WAIT_PRED: begin
                     cabac_state <= CABAC_WAIT_PRED_DONE;
                 end
@@ -8310,7 +8370,7 @@ module hevc_encoder_top #(
                                 cabac_be_state  <= CABAC_BE_WAIT_SAO_STATS;
                             end
                         end else begin
-                            cabac_be_state <= CABAC_BE_TRM_CTU;
+                            cabac_be_state <= delay_syntax ? CABAC_BE_DRAIN : CABAC_BE_TRM_CTU;
                         end
                     end
                 end
@@ -8512,6 +8572,9 @@ module hevc_encoder_top #(
         .clk              (clk),
         .rst_n            (rst_n),
         .qp_in            ({1'b0, rc_frame_qp}),
+        .pcm_valid(pcm_fe_flag || pcm_fe_send),.pcm_raw(pcm_fe_send),
+        .pcm_payload(pcm_fe_flag ? {7'd0,cabac_cu_depth,cabac_pcm} : pcm_rd),
+        .picture_bins(picture_bins),
         .arithmetic_restart(1'b0),.record_overflow(record_overflow),
         .slice_init       (gop_frame_start),
         .slice_type       (gop_frame_slice_type),
@@ -8611,7 +8674,7 @@ module hevc_encoder_top #(
         .sao_merge_up        (latched_sao_merge_up),
 
         // CTU Delay / Drain
-        .ctu_sao_delay_en    (cfg_sao_enable),
+        .ctu_sao_delay_en    (delay_syntax),
         .ctu_fe_done         (cabac_fe_ctu_done),
         .ctu_bin_wr_ready    (cabac_bin_wr_ready),
         .ctu_bin_drain_en    (cabac_bin_drain_en),
@@ -8633,7 +8696,10 @@ module hevc_encoder_top #(
     // Write slice payload (CABAC) to output stream
     // Or slice header (from slice_controller) to output stream.
     // nal_writer handles multiplexing RBSP from CABAC vs Header!
+    localparam [31:0] RAW_DIV32=((FRAME_WIDTH+7)/8)*((FRAME_HEIGHT+7)/8)*30;
     nal_writer u_nal_writer (
+        .picture_start(gop_frame_start),.pad_final(pcm_enabled || tq_enabled),
+        .picture_bins(picture_bins),.raw_bits_div32(RAW_DIV32),
         .clk              (clk),
         .rst_n            (rst_n),
         .nal_start        (nal_start),
@@ -8796,5 +8862,125 @@ module source_reorder #(parameter WIDTH=128,HEIGHT=128)(
             end
             default: state<=IDLE;
         endcase
+    end
+endmodule
+
+// Serial CU policy. Estimate coding cost from planar first differences.
+// Each candidate uses the same Q8 lambda. Raw output replays the original
+// samples and never enters prediction, transform or coefficient coding.
+module phase6_leaf (
+    input wire clk,rst_n,load,wr_bank,rd_bank,
+    input wire [11:0] wr_addr,
+    input wire [9:0] y_in,u_in,v_in,
+    input wire request,accept,exact,allow_bypass,allow_pcm,
+    input wire [5:0] x0,y0,qp,
+    input wire [6:0] size,
+    input wire [27:0] lambda,
+    output wire decided,output reg use_pcm,use_bypass,
+    output wire valid,last,output wire [9:0] pel,
+    output reg [5:0] x,y,output reg [1:0] comp
+);
+    (* ram_style="block" *) reg [9:0] lum[0:8191],cb[0:2047],cr[0:2047];
+    localparam IDLE=0,SCAN=1,TAIL=2,COST=3,SELECT=4,HOLD=5,RAW=6,END_RAW=7;
+    reg [2:0] state;
+    reg [5:0] sx,sy,xx,yy,side;
+    reg bank;
+    reg [1:0] plane;
+    reg [9:0] ly,lu,lv,prev;
+    reg vld,first,eoc;
+    wire scanning=state==SCAN || state==RAW;
+    wire [5:0] limit=plane==0 ? side-1'b1 : (side>>1)-1'b1;
+    wire [5:0] ax=(plane==0 ? sx : sx>>1)+xx,ay=(plane==0 ? sy : sy>>1)+yy;
+    wire tail=xx==limit && yy==limit && plane==2;
+    always @(posedge clk) begin
+        if(load) begin
+            lum[{wr_bank,wr_addr}]<=y_in;
+            cb[{wr_bank,wr_addr[11:7],wr_addr[5:1]}]<=u_in;
+            cr[{wr_bank,wr_addr[11:7],wr_addr[5:1]}]<=v_in;
+        end
+        ly<=lum[{bank,ay,ax}];
+        lu<=cb[{bank,ay[4:0],ax[4:0]}];
+        lv<=cr[{bank,ay[4:0],ax[4:0]}];
+        comp<=plane; x<=ax; y<=ay;
+        vld<=scanning; first<=xx==0; eoc<=tail;
+    end
+    assign pel=comp==0 ? ly : comp==1 ? lu : lv;
+    assign valid=vld && (state==RAW || state==END_RAW);
+    assign last=valid && eoc;
+    assign decided=state==HOLD;
+    wire [9:0] predictor=first ? 10'd512 : prev;
+    wire [9:0] mag=pel>predictor ? pel-predictor : predictor-pel;
+    function automatic [4:0] rate(input [9:0] z);
+        // Signed residual estimate including significance and sign.
+        if(z==0) rate=1;
+        else if(z<2) rate=3;
+        else if(z<4) rate=4;
+        else if(z<8) rate=5;
+        else if(z<16) rate=6;
+        else if(z<32) rate=7;
+        else if(z<64) rate=9;
+        else if(z<128) rate=11;
+        else if(z<256) rate=13;
+        else if(z<512) rate=15;
+        else rate=17;
+    endfunction
+    reg [3:0] shift;
+    reg [27:0] lam;
+    reg [15:0] raw_bits,normal_bits,exact_bits;
+    reg [31:0] distortion;
+    reg [47:0] normal_cost,exact_cost,pcm_cost;
+    wire [10:0] rounded=({1'b0,mag}+(11'd1<<(shift-1'b1)))>>shift;
+    wire [10:0] residual=(rounded<<shift)-{1'b0,mag};
+    wire [10:0] error=residual[10] ? -residual : residual;
+    wire choose_exact=exact || (allow_bypass && exact_cost<normal_cost);
+    always @(posedge clk) begin
+        if(!rst_n) begin
+            state<=IDLE; use_pcm<=0; use_bypass<=0;
+            xx<=0; yy<=0; plane<=0;
+        end else begin
+            if(scanning) begin
+                if(xx!=limit) xx<=xx+1;
+                else begin
+                    xx<=0;
+                    if(yy!=limit) yy<=yy+1;
+                    else begin
+                        yy<=0;
+                        plane<=plane==2 ? 0 : plane+1;
+                    end
+                end
+            end
+            if(vld && (state==SCAN || state==TAIL)) begin
+                prev<=pel;
+                normal_bits<=normal_bits+rate(rounded[9:0]);
+                exact_bits<=exact_bits+rate(mag);
+                distortion<=distortion+error*error;
+            end
+            case(state)
+                IDLE: if(request) begin
+                    sx<=x0; sy<=y0; side<=size[5:0]; bank<=rd_bank;
+                    shift<=qp/6+1; lam<=lambda;
+                    // Include flag, termination and alignment budget.
+                    raw_bits<=(size==32 ? 15360 : size==16 ? 3840 : 960)+16;
+                    normal_bits<=12; exact_bits<=13; distortion<=0;
+                    state<=SCAN;
+                end
+                SCAN: if(tail) state<=TAIL;
+                TAIL: state<=COST;
+                COST: begin
+                    normal_cost<=({16'd0,distortion}<<8)+normal_bits*lam;
+                    exact_cost<=exact_bits*lam;
+                    pcm_cost<=raw_bits*lam;
+                    state<=SELECT;
+                end
+                SELECT: begin
+                    use_pcm<=allow_pcm && pcm_cost<(choose_exact ? exact_cost : normal_cost);
+                    use_bypass<=choose_exact;
+                    state<=HOLD;
+                end
+                HOLD: if(accept) state<=use_pcm ? RAW : IDLE;
+                RAW: if(tail) state<=END_RAW;
+                END_RAW: state<=IDLE;
+            endcase
+        end
     end
 endmodule

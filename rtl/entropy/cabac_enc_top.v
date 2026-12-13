@@ -51,6 +51,9 @@ module cabac_enc_top #(
     input  wire        rst_n,
 
     // ── Slice initialization ─────────────────────────────────────────────
+    input  wire        pcm_valid,pcm_raw,
+    input  wire [9:0]  pcm_payload,
+    output wire [31:0] picture_bins,
     input  wire        arithmetic_restart,
     output wire        record_overflow,
     input  wire        slice_init,     // pulse: reset contexts + range coder
@@ -201,6 +204,14 @@ module cabac_enc_top #(
     // =========================================================================
     // range_coder
     // =========================================================================
+    wire pcm_trm,pcm_finish,pcm_restart,pcm_active,pcm_byte_valid,rc_byte_valid,rc_finished;
+    wire [7:0] pcm_byte,rc_byte;
+    reg [1:0] pcm_state,pcm_depth;
+    reg [31:0] bin_count;
+    assign picture_bins=bin_count;
+    assign byte_valid = pcm_active ? pcm_byte_valid : rc_byte_valid;
+    assign byte_out = pcm_active ? pcm_byte : rc_byte;
+    assign flush_done = rc_finished && pcm_state==0;
     wire        rc_bin_valid, rc_bin_value, rc_bin_ready;
     wire [5:0]  rc_pstate;
     wire        rc_valmps;
@@ -215,7 +226,7 @@ module cabac_enc_top #(
     range_coder u_rc (
         .clk        (clk),
         .rst_n      (rst_n),
-        .coder_init (slice_init || (arithmetic_restart === 1'b1)),
+        .coder_init (slice_init || pcm_restart || (arithmetic_restart === 1'b1)),
         .bin_valid  (rc_bin_valid),
         .bin_value  (rc_muxed_bin_value),
         .bin_pstate (rc_pstate),
@@ -224,11 +235,11 @@ module cabac_enc_top #(
         .bin_ready  (rc_bin_ready),
         .ep_valid   (rc_ep_valid),
         .trm_valid  (eff_trm_valid),
-        .flush_valid(flush_req),
-        .flush_done (flush_done),
-        .byte_valid (byte_valid),
-        .byte_out   (byte_out),
-        .byte_ready (byte_ready),
+        .flush_valid(flush_req || pcm_finish),
+        .flush_done (rc_finished),
+        .byte_valid (rc_byte_valid),
+        .byte_out   (rc_byte),
+        .byte_ready (byte_ready && !pcm_active),
         .coder_busy (rc_coder_busy)
     );
 
@@ -560,7 +571,10 @@ module cabac_enc_top #(
     wire cu_bin_is_ep = sc_bin_valid ? sc_is_ep : sp_bin_valid ? sp_is_ep : sf_is_ep;
     wire [1:0] drain_tag;
     wire [9:0] drain_data;
-    wire drain_bin_valid,record_done;
+    wire record_valid,record_done,record_ready,pcm_take;
+    wire extra_record = pcm_valid===1'b1;
+    wire normal_phase = pcm_state==0 && !pcm_active && !pcm_restart;
+    wire drain_bin_valid=record_valid && !drain_tag[1] && normal_phase;
     wire drain_bin_value = drain_tag==1 ? drain_data[0] : drain_data[8];
     wire drain_is_ep = drain_tag==1;
     wire [7:0] drain_ctx_id = drain_data[7:0];
@@ -572,10 +586,10 @@ module cabac_enc_top #(
         .seal(eff_ctu_sao_delay_en && ctu_fe_done),
         .retire(eff_ctu_sao_delay_en && trm_req),
         .drain(eff_ctu_sao_delay_en && eff_ctu_bin_drain_en && !ss_bin_valid),
-        .valid(eff_ctu_sao_delay_en && cu_bin_valid),.in_ready(ctu_bin_wr_ready),
-        .tag_in({1'b0,cu_bin_is_ep}),
-        .data_in(cu_bin_is_ep ? {9'd0,cu_bin_value} : {1'b0,cu_bin_value,cu_bin_ctx_id}),
-        .ready(be_skid_in_ready),.out_valid(drain_bin_valid),.done(record_done),
+        .valid(eff_ctu_sao_delay_en && (cu_bin_valid || extra_record)),.in_ready(ctu_bin_wr_ready),
+        .tag_in(extra_record ? {1'b1,pcm_raw} : {1'b0,cu_bin_is_ep}),
+        .data_in(extra_record ? pcm_payload : cu_bin_is_ep ? {9'd0,cu_bin_value} : {1'b0,cu_bin_value,cu_bin_ctx_id}),
+        .ready(record_ready),.out_valid(record_valid),.done(record_done),
         .tag_out(drain_tag),.data_out(drain_data),.overflow(record_overflow)
     );
 
@@ -608,8 +622,30 @@ module cabac_enc_top #(
     assign be_ctx_id    = be_skid_mem[be_skid_rd_ptr][7:0];
 
     wire trm_can_fire_now = (be_skid_count == 2'd0) && rc_bin_ready;
-    assign eff_trm_valid  = (trm_pending && trm_can_fire_now) || (trm_req && !trm_pending && trm_can_fire_now);
-    assign eff_trm_val    = trm_pending ? trm_pending_val : trm_bin_val;
+    // A PCM flag is a terminating bin even when its value is zero.
+    // Finish here is internal. Only the segment finish can close the NAL.
+    assign record_ready = !drain_tag[1] ? (normal_phase && be_skid_in_ready) :
+        drain_tag==2 ? (normal_phase && trm_can_fire_now && !trm_pending) : pcm_take;
+    assign pcm_trm = record_valid && drain_tag==2 && record_ready;
+    assign pcm_finish = pcm_state==1 && !rc_coder_busy;
+    always @(posedge clk) begin
+        if(!rst_n || slice_init) begin
+            pcm_state<=0; pcm_depth<=0; bin_count<=0;
+        end else begin
+            if(eff_trm_valid || be_skid_pop) bin_count<=bin_count+1;
+            if(pcm_trm && drain_data[0]) begin
+                pcm_state<=1;
+                pcm_depth<=drain_data[2:1];
+            end else if(pcm_finish) pcm_state<=2;
+            else if(rc_finished && pcm_state==2) pcm_state<=0;
+        end
+    end
+    pcm_output u_pcm(.clk(clk),.rst_n(rst_n),.depth(pcm_depth),
+        .start(rc_finished && pcm_state==2),.valid(record_valid && drain_tag==3),
+        .pel(drain_data),.take(pcm_take),.active(pcm_active),.ready(byte_ready),
+        .byte_valid(pcm_byte_valid),.byte_out(pcm_byte),.restart(pcm_restart));
+    assign eff_trm_valid  = pcm_trm || (trm_pending && trm_can_fire_now) || (trm_req && !trm_pending && trm_can_fire_now);
+    assign eff_trm_val    = pcm_trm ? drain_data[0] : trm_pending ? trm_pending_val : trm_bin_val;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -658,7 +694,7 @@ module cabac_enc_top #(
     assign enc_busy = (eff_ctu_sao_delay_en ? (drain_bin_valid | ss_bin_valid) : (cu_bin_valid | ss_bin_valid))
                     | (be_skid_count != 2'd0)
                     | trm_pending
-                    | ctx_init_busy | rc_coder_busy;
+                    | ctx_init_busy | rc_coder_busy | (pcm_state!=0) | pcm_active | pcm_restart;
 
     // =========================================================================
     // Simulation
@@ -769,6 +805,41 @@ module cabac_record_buffer (
                 if(next_word) bit_idx<=0;
                 else if(out_valid && ready) bit_idx<=bit_idx+1'b1;
             end
+        end
+    end
+endmodule
+
+// The PCM payload is byte aligned for 4:2:0 Main10 at all three CU sizes.
+// Hold the oldest byte while stalled. No context store access during PCM.
+module pcm_output(
+    input wire clk,rst_n,start,valid,ready,
+    input wire [1:0] depth,
+    input wire [9:0] pel,
+    output wire take,active,byte_valid,
+    output wire [7:0] byte_out,
+    output reg restart
+);
+    reg [10:0] remaining;
+    reg [17:0] reservoir;
+    reg [4:0] bits;
+    assign active=remaining!=0 || bits!=0;
+    assign take=remaining!=0 && bits<8;
+    assign byte_valid=bits>=8;
+    assign byte_out=reservoir[17:10];
+    always @(posedge clk) begin
+        restart<=0;
+        if(!rst_n || start) begin
+            remaining<=!rst_n ? 0 : depth==1 ? 1536 : depth==2 ? 384 : 96;
+            bits<=0;
+            reservoir<=0;
+        end else if(take && valid) begin
+            reservoir<=reservoir | ({pel,8'b0} >> bits);
+            remaining<=remaining-1'b1;
+            bits<=bits+10;
+        end else if(byte_valid && ready) begin
+            bits<=bits-8;
+            reservoir<=reservoir<<8;
+            restart<=remaining==0 && bits==8;
         end
     end
 endmodule

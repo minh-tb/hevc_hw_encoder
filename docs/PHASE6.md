@@ -43,3 +43,20 @@ python -B scripts/phase6_stream.py --fast --name fast6b
 python -B scripts/phase6_stream.py --fast --name edges6b --pattern edges --args +P5=5f +GOP=2 +ZERO_L1 +STALL_DPB
 python -B scripts/phase6_stream.py --mixed --mode 1 --width 128 --height 128 --name mixed3 --qp 32 --args +P5=5f +GOP=2 +STALL_DPB +ZERO_L1
 ```
+
+## 6C — Intra PCM
+
+Exact mode (0x40 bits 1:0 equal to 2) now permits both PCM and transquant bypass. Bit 2 also enables PCM in ordinary or adaptive mode. The leaf selector estimates costs with planar first differences and the current Q8 lambda. This is a rate and distortion proxy. In exact mode it excludes ordinary lossy coding. PCM uses DC mode 1 for subsequent MPM derivation and sends original samples through the protected reconstruction path.
+
+The delayed CABAC bank records the terminating bin and the raw 10-bit samples. On a one, the backend finishes and byte-aligns the arithmetic code, emits Y, Cb and Cr in planar MSB-first order and restarts only the arithmetic engine. The picture bin counter excludes raw samples. Padding follows the local HM 18.0 TEncGOP.cpp routine. The NAL writer counts escaped VCL bytes including headers and excluding start codes and emits complete 00 00 03 words on the final VCL NAL.
+
+- Random stalls passed for 8, 16 and 32 square PCM blocks, arithmetic restart and two-segment VCL padding.
+- Mixed noise and ramp over three pictures selected 96 PCM and six bypass CUs. HM and the input both matched all 18,432 reconstructed samples.
+- The Foreman exact stream measured 54,278 bytes. HM matched the exact and adaptive reconstructions and all four disabled-feature QPs retained their hashes. The exact reconstruction also matched all 73,728 input samples.
+- The 14 legacy benches, Phase 5 units and XSim UVM passed, including 1,266/1,266 CABAC bytes, both 10/10 RAL tests and 66/66 IP hashes. The OOC script takes a local source snapshot to keep Vivado constraint validation on one drive.
+
+```powershell
+python -B scripts/phase6_foreman.py --name check6c --jobs 3
+python -B scripts/phase6_stream.py --fast --name split6c --pattern split --args +GOP=2 +P5=5f +STALL_DPB
+./scripts/phase6_ooc.ps1 -Stage 6c
+```
