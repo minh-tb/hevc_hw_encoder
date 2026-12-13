@@ -3,7 +3,7 @@ import argparse
 import os
 from pathlib import Path
 from array import array
-from phase6_headers import check_segments
+from phase6_headers import check_segments,check_entries
 from phase5_gate import ROOT, BIN, run, compile_sim
 
 parser = argparse.ArgumentParser()
@@ -61,6 +61,8 @@ if opt.pattern=='split' and opt.mode==2:
     assert pcm_count and bypass_count
 check_segments((b/'str_b_frame.bin').read_bytes(),opt.frames,w,h,int(opt.layout,16))
 run(b,[BIN/'TAppDecoder.exe','-b','str_b_frame.bin','-o','decoded.yuv','-d','10'],'decoder.log')
+if opt.mode&8 or int(opt.layout,16)>>16:
+    check_entries((b/'str_b_frame.bin').read_bytes(),log,(b/'decoder.log').read_text(errors='replace'))
 rtl = array('H',(b/'hw_recon.yuv').read_bytes())
 hm = array('H',(b/'decoded.yuv').read_bytes())
 assert len(rtl)==len(hm)==len(source), (len(rtl),len(hm),len(source))

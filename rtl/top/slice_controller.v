@@ -35,6 +35,13 @@ module slice_controller #(
     input  wire signed [3:0] cfg_db_tc_offset_div2,
     input  wire         cfg_pcm_enable,
     input  wire         dependent_enabled,
+    input  wire         wpp_enable,
+    input  wire         staged,
+    output wire         play,
+    input  wire [11:0]  entries,
+    input  wire [4:0]   length_m1,
+    output reg [11:0]   entry_index,
+    input  wire [31:0]  entry_offset,
     input  wire         more_segments,
     input  wire [15:0]  next_segment_rs,
     input  wire         next_segment_dep,
@@ -110,7 +117,9 @@ module slice_controller #(
         S_SEI_START     = 5'd20,
         S_SEI_SEND      = 5'd21,
         S_SEI_WAIT      = 5'd22,
-        S_SEGMENT_WAIT  = 5'd23;
+        S_SEGMENT_WAIT  = 5'd23,
+        S_COLLECT       = 5'd24;
+    wire framed = wpp_enable===1'b1;
 
     localparam integer PIC_CTUS = ((FRAME_WIDTH+63)/64)*((FRAME_HEIGHT+63)/64);
     localparam integer ADDR_BITS = $clog2(PIC_CTUS);
@@ -255,7 +264,7 @@ module slice_controller #(
         .cfg_wbp_en        (wp_b),
         .cfg_tq_bypass_en  (cfg_tq_bypass_en),
         .cfg_tiles_en      (1'b0),
-        .cfg_wpp_en        (1'b0),
+        .cfg_wpp_en        (wpp_enable),
         .cfg_db_ctrl_en    (latched_db_ctrl_en),
         .cfg_db_beta_offset_div2(latched_db_beta),
         .cfg_db_tc_offset_div2  (latched_db_tc),
@@ -313,7 +322,9 @@ module slice_controller #(
     wire wp_more_lists=latched_slice_type==SLICE_B && !wp_idx[1];
     reg [4:0] hdr_step;
     reg       hdr_pack_done;
-    assign segment_restart = state==S_HDR_SEND && hdr_pack_done && hdr_packer_idle && !first_segment;
+    assign segment_restart = !first_segment && (framed ? state==S_NAL_START :
+                             state==S_HDR_SEND && hdr_pack_done && hdr_packer_idle);
+    assign play = framed && state==S_CTU_SCAN;
     reg       hdr_step_last;
     reg [1:0] hdr_next_type;
     reg [31:0] hdr_next_val;
@@ -344,7 +355,7 @@ module slice_controller #(
                 // Fixed u(v) raster address, optionally preceded by the dependent flag.
                 hdr_next_nbits = ADDR_BITS + dep_present;
                 hdr_next_val = {16'd0,segment_rs} | ({31'd0,segment_dep} << ADDR_BITS);
-                hdr_next_step = segment_dep ? 5'd15 : 5'd2;
+                hdr_next_step = segment_dep ? (framed ? 5'd26 : 5'd15) : 5'd2;
             end
             5'd2: begin // slice_type (0=B, 1=P, 2=I)
                 hdr_next_type = CMD_UE;
@@ -465,7 +476,21 @@ module slice_controller #(
                 hdr_next_type  = CMD_BITS;
                 hdr_next_nbits = 6'd1;
                 hdr_next_val   = 32'd0;
-                hdr_next_step  = 5'd15;
+                hdr_next_step  = framed ? 5'd26 : 5'd15;
+            end
+            5'd26: begin
+                hdr_next_type=CMD_UE;
+                hdr_next_val=entries;
+                hdr_next_step=entries==0 ? 5'd15 : 5'd27;
+            end
+            5'd27: begin
+                hdr_next_type=CMD_UE;
+                hdr_next_val=length_m1;
+            end
+            5'd28: begin
+                hdr_next_nbits={1'b0,length_m1}+1'b1;
+                hdr_next_val=entry_offset;
+                hdr_next_step=entry_index+1'b1==entries ? 5'd15 : 5'd28;
             end
             default: begin // byte_alignment()
                 hdr_next_type = CMD_ALIGN;
@@ -507,7 +532,8 @@ module slice_controller #(
             S_PPS_START: next_state = S_PPS_SEND;
             S_PPS_SEND:  if (psw_pps_done) next_state = S_PPS_WAIT;
             S_PPS_WAIT:  if (wait_cnt == 3'd3 && nal_ready) next_state = S_NAL_START;
-            S_NAL_START: next_state = S_HDR_PACK;
+            S_NAL_START: next_state = framed ? S_COLLECT : S_HDR_PACK;
+            S_COLLECT: if (staged) next_state=S_HDR_PACK;
             S_HDR_PACK:  next_state = S_HDR_SEND;
             S_HDR_SEND: begin
                 if (hdr_pack_done && hdr_packer_idle)
@@ -700,6 +726,8 @@ module slice_controller #(
                 end
 
                 S_NAL_START: begin
+                    entry_index <= 0;
+                    if(framed && first_segment) ctu_frame_start<=1;
                     wait_cnt        <= 3'd0;
                     nal_start       <= 1'b1;
                     out_nal_type    <= latched_nal_type;
@@ -730,6 +758,7 @@ module slice_controller #(
                             end
                         end else if (hdr_bp_cmd_ready) begin
                             hdr_bp_cmd_valid <= 1'b0;
+                            if (hdr_step==28) entry_index<=entry_index+1'b1;
                             if (hdr_step==24) begin
                                 if (wp_field==5) begin
                                     wp_field<=0;
@@ -742,7 +771,7 @@ module slice_controller #(
                                 hdr_step <= hdr_next_step;
                         end
                     end else if (hdr_packer_idle) begin
-                        ctu_frame_start <= first_segment;
+                        ctu_frame_start <= first_segment && !framed;
                     end
                 end
 

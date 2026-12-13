@@ -59,6 +59,11 @@ module tb_b_frame_encoder;
     reg         axi_bvalid;
     reg [4:0]   b_delay;
     reg         delay_writes;
+    reg [15:0] out_random=16'h4ac3;
+    always @(negedge clk) if ($test$plusargs("STALL_OUT")) begin
+        out_random <= {out_random[14:0],out_random[15]^out_random[13]^out_random[12]^out_random[10]};
+        out_ready <= |out_random[1:0];
+    end
     initial delay_writes = $test$plusargs("STALL_DPB");
     wire        axi_bready;
 
@@ -196,7 +201,7 @@ module tb_b_frame_encoder;
     localparam FRAME_PIXELS_C  = (TB_WIDTH / 2) * (TB_HEIGHT / 2);
     localparam CHROMA_WIDTH    = TB_WIDTH / 2;
     localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
-    localparam DRAM_ADDR_BITS  = $clog2(24*TB_WIDTH*TB_HEIGHT + 16*TOTAL_CTUS*16384);
+    localparam DRAM_ADDR_BITS  = $clog2(24*TB_WIDTH*TB_HEIGHT + 16*TOTAL_CTUS*16384 + TOTAL_CTUS*32768);
     localparam DRAM_WORDS      = (1 << (DRAM_ADDR_BITS - 5));
 
 `ifdef CFG_CROP_RIGHT
@@ -357,6 +362,11 @@ module tb_b_frame_encoder;
 `endif
     always @(posedge clk) if (uut.trigger_leaf_cu && tb_phase6!=0)
         $display("P6_CU pcm=%b bypass=%b size=%0d",uut.leaf_pcm,uut.leaf_bypass,uut.cu_size);
+    // Independent byte oracle observes raw arithmetic output before staging.
+    always @(posedge clk) if (uut.framed) begin
+        if (uut.cabac_out_valid && uut.stage_ready) $display("P6_BYTE %02h",uut.cabac_out_byte);
+        if (uut.cabac_flush_done) $display("P6_END %b",uut.subset_restart);
+    end
     reg [3:0] tb_phase6;
     reg [31:0] tb_layout;
     initial if (!$value$plusargs("P6=%h",tb_phase6)) tb_phase6=0;

@@ -80,6 +80,7 @@ module ctx_model_store #(
     input  wire                  rst_n,
 
     // ── Slice initialization ──────────────────────────────────────────────
+    input  wire                  snapshot, restore,
     input  wire                  slice_init,   // pulse: begin context reset
     input  wire [1:0]            slice_type,   // 0=B, 1=P, 2=I (per HEVC Table 7-23)
     input  wire [6:0]            qp_in,        // QP 0..51; tie to 7'd32 for fixed-QP
@@ -188,6 +189,12 @@ module ctx_model_store #(
     // (1,302 state bits; small enough to be registers, infers LUTRAM in FPGA targets)
     // =========================================================================
     reg [CTX_W-1:0] ctx_mem [0:N_CTX-1];
+    // All contexts have retired when the delayed CTU termination is accepted.
+    reg [CTX_W-1:0] row_ctx [0:N_CTX-1];
+    integer si;
+    always @(posedge clk)
+        if (snapshot===1'b1)
+            for (si=0;si<N_CTX;si=si+1) row_ctx[si]<=ctx_mem[si];
 
     // =========================================================================
     // Init sequencer — writes computed initial state for one context per cycle
@@ -211,7 +218,9 @@ module ctx_model_store #(
             for (i = 0; i < N_CTX; i = i + 1)
                 ctx_mem[i] <= {CTX_W{1'b0}};
         end else begin
-            if (slice_init && !init_busy) begin
+            if (restore===1'b1) begin
+                for (i=0;i<N_CTX;i=i+1) ctx_mem[i]<=row_ctx[i];
+            end else if (slice_init && !init_busy) begin
                 // synthesis translate_off
 `ifndef QUIET_SIM
                 $display("Time=%0t: [CTX_MODEL_STORE] slice_init received, starting init! slice_type=%0d, qp=%0d", $time, slice_type, qp_in);

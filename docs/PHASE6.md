@@ -74,3 +74,23 @@ python -B scripts/phase6_foreman.py --name check6d --jobs 3
 python -B scripts/phase6_stream.py --fast --name drows --height 192 --width 128 --mode 0 --layout 102 --args +STALL_DPB
 python -B scripts/phase6_stream.py --name dmix --height 192 --width 128 --mode 1 --layout 102 --mixed --qp 32 --args +GOP=2 +P5=5f +ZERO_L1 +STALL_DPB
 ```
+
+## 6E — Wavefront synchronization and entry points
+
+Set 0x40 bit 3 for WPP. Each row ends with an arithmetic flush. Rows inside a segment first encode end_of_slice_segment_flag zero and end_of_subset_one_bit one. The backend snapshots 186 context states just after termination of column 1. A dependent segment starting on the next row restores that snapshot in preference to the preceding end-of-row state. A new independent slice or an unavailable donor requests ordinary initialization.
+
+Each framed segment is collected before writing its header. The DDR staging region starts at byte offset 24 × width × height + 16 × CTU count × 16,384. Reserve an additional 32,768 bytes per CTU. Payloads are stored unescaped. The size accumulator tracks emulation prevention separately so replay through the NAL writer inserts each EPB once. The write owner stays locked through AW, W and B, with round robin between staging and ordinary traffic. The SAO FIFO pops only on command acceptance, including when a later CTU is ready while a prior segment is replaying.
+
+The 6C full-wrapper synthesis used 208,671/230,400 LUTs, with WNS −1.691 ns and TNS −84.972 ns across 64/482,831 failing endpoints. The worst path ran from the leaf chroma BRAM through the cost arithmetic. This revision registers magnitude, rounded level, squared error and final cost separately. A direct sum oracle checked the pipeline over 54 size/QP combinations.
+
+The directed byte test covered 18 EPBs and independent address, data and response stalls. The 192×192 exact WPP test produced six entry offsets, four EPBs and 165,888 source-exact samples. The test compares each raw pre-DDR substream, the independently escaped payload, the actual header suffix, and the instrumented HM parser's offsets. The zero-entry case omits offset_len_minus1.
+
+```powershell
+python -B scripts/phase6_checks.py --units
+python -B scripts/phase6_foreman.py --name gate6e_pipe
+python -B scripts/phase6_stream.py --fast --name ewpppcm --height 192 --width 192 --mode 10 --pattern split --args +STALL_DPB +STALL_OUT
+python -B scripts/phase6_stream.py --fast --name edep_pipe --height 192 --width 192 --mode 10 --layout 102 --pattern split --args +STALL_DPB +STALL_OUT +GOP=2 +P5=5f
+./scripts/phase6_ooc.ps1 -Stage 6e
+```
+
+All eleven Foreman cases matched HM, including the four legacy hashes. The 192×192 dependent-segment test was source-exact across 165,888 samples with 77 EPBs, 864 PCM CUs and 96 bypass CUs. The single-column fallback decoded with zero mismatch. All 14 legacy benches, XSim UVM including both 10/10 RAL checks, the upload bench, Phase 5 units and the 66-file SHA-256 comparison passed.

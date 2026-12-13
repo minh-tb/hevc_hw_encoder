@@ -670,8 +670,15 @@ module hevc_encoder_top #(
     wire pcm_enabled=phase6[2] || exact_picture;
     // Rows per slice and rows per dependent segment. Build both maps
     // before scanning the rows, without a variable divider.
+    wire wpp=phase6[3];
+    wire framed=wpp;
+    wire staged,stage_play,stage_done,stage_ready,stage_valid;
+    wire [7:0] stage_byte;
+    wire [11:0] stage_entries,stage_index;
+    wire [4:0] stage_length_m1;
+    wire [31:0] stage_offset;
     wire segmented=|layout_cfg[15:0];
-    wire delay_syntax=cfg_sao_enable || pcm_enabled || segmented;
+    wire delay_syntax=cfg_sao_enable || pcm_enabled || segmented || framed;
     reg [63:0] slice_heads, segment_heads;
     reg [6:0] plan_row;
     reg [7:0] slice_rows, segment_rows;
@@ -787,6 +794,8 @@ module hevc_encoder_top #(
         .cfg_db_beta_offset_div2(eff_db_beta_offset_div2),
         .cfg_db_tc_offset_div2  (eff_db_tc_offset_div2),
         .cfg_pcm_enable(pcm_enabled),
+        .wpp_enable(wpp),.staged(staged),.play(stage_play),.entries(stage_entries),
+        .length_m1(stage_length_m1),.entry_index(stage_index),.entry_offset(stage_offset),
         .dependent_enabled(|layout_cfg[15:8]),.more_segments(more_segments),
         .next_segment_rs(next_segment_rs),.next_segment_dep(next_segment_dep),
         .segment_restart(segment_restart),
@@ -816,7 +825,7 @@ module hevc_encoder_top #(
         .pic_hash_cr        (pic_hash_cr),
         .frame_done         (slice_frame_done),
         .ctu_frame_start    (ctu_frame_start),
-        .ctu_frame_done     (cabac_flush_done),
+        .ctu_frame_done     (framed ? stage_done : cabac_flush_done),
         .nal_start          (nal_start),
         .out_nal_type       (nal_type),
         .out_temporal_id    (nal_temporal_id),
@@ -5789,7 +5798,9 @@ module hevc_encoder_top #(
 
     reg [1:0]  cabac_be_pending_cnt;
     wire       sao_fifo_push = inloop_sao_stats_done;
-    wire       sao_fifo_pop  = (((cabac_be_state == CABAC_BE_IDLE) && (cabac_be_pending_cnt > 2'd0) && cfg_sao_enable) ||
+    // Consume exactly when the backend can launch the SAO command.
+    wire       backend_launch = cabac_be_pending_cnt!=0 && !slice_trm_done && !cabac_ctx_init_busy;
+    wire       sao_fifo_pop  = (((cabac_be_state == CABAC_BE_IDLE) && backend_launch && cfg_sao_enable) ||
                                 (cabac_be_state == CABAC_BE_WAIT_SAO_STATS)) && (sao_fifo_count > 2'd0);
 
     always @(posedge clk or negedge rst_n) begin
@@ -5880,7 +5891,7 @@ module hevc_encoder_top #(
         end else begin
             recon_finished_d1 <= recon_finished;
             recon_finished_d2 <= recon_finished_d1;
-            if (cabac_flush_done && !more_segments) cabac_finished  <= 1'b1;
+            if ((framed ? stage_done : cabac_flush_done) && !more_segments) cabac_finished  <= 1'b1;
             if (slice_frame_done) slice_done_seen <= 1'b1;
             if (inloop_ctu_done) begin
                 inloop_ctus_done_count <= inloop_ctus_done_count + 16'd1;
@@ -5903,7 +5914,7 @@ module hevc_encoder_top #(
         .hash_cr            (pic_hash_cr)
     );
 
-    wire combined_frame_done = cabac_finished && recon_finished && frame_committed && ((pcm_enabled || tq_enabled || segmented) ? (slice_done_seen && nal_writer_ready) : (!eff_sei_hash_enable || slice_done_seen));
+    wire combined_frame_done = cabac_finished && recon_finished && frame_committed && ((pcm_enabled || tq_enabled || segmented || framed) ? (slice_done_seen && nal_writer_ready) : (!eff_sei_hash_enable || slice_done_seen));
     reg  combined_frame_done_d;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) combined_frame_done_d <= 1'b0;
@@ -6044,19 +6055,44 @@ module hevc_encoder_top #(
     wire [32:0] src_awaddr,src_araddr;
     wire [255:0] src_wdata,src_rdata;
     wire src_arvalid,src_arready,src_rvalid,src_rready;
-    assign axi_awvalid=capturing ? src_awvalid : dpb_axi_awvalid;
-    assign dpb_axi_awready=!capturing && axi_awready;
-    assign axi_awaddr=capturing ? src_awaddr : dpb_axi_awaddr;
-    assign axi_awlen=capturing ? 0 : dpb_axi_awlen;
-    assign axi_awsize=capturing ? 5 : dpb_axi_awsize;
-    assign axi_awburst=capturing ? 1 : dpb_axi_awburst;
-    assign axi_wvalid=capturing ? src_wvalid : dpb_axi_wvalid;
-    assign dpb_axi_wready=!capturing && axi_wready;
-    assign axi_wdata=capturing ? src_wdata : dpb_axi_wdata;
-    assign axi_wstrb=capturing ? 32'hffffffff : dpb_axi_wstrb;
-    assign axi_wlast=capturing ? 1 : dpb_axi_wlast;
-    assign dpb_axi_bvalid=!capturing && axi_bvalid;
-    assign axi_bready=capturing ? src_bready : dpb_axi_bready;
+    wire spool_awvalid,spool_wvalid,spool_bready,spool_arvalid,spool_arready,spool_rvalid,spool_rready;
+    wire [32:0] spool_awaddr,spool_araddr;
+    wire [255:0] spool_wdata,spool_rdata;
+
+    // Preserve the AW and W owner from the first VALID through B, even
+    // under independent channel stalls. Alternate owners at responses.
+    reg wr_locked,wr_owner,prefer_spool;
+    wire normal_aw=capturing ? src_awvalid : dpb_axi_awvalid;
+    wire normal_w=capturing ? src_wvalid : dpb_axi_wvalid;
+    wire spool_sel=wr_locked ? wr_owner :
+        ((spool_awvalid || spool_wvalid) && (prefer_spool || !(normal_aw || normal_w)));
+    always @(posedge clk) begin
+        if(!rst_n) begin wr_locked<=0; wr_owner<=0; prefer_spool<=0; end
+        else if(axi_bvalid && axi_bready) begin
+            wr_locked<=0; prefer_spool<=!spool_sel;
+        end else if(axi_awvalid || axi_wvalid) begin
+            wr_locked<=1; wr_owner<=spool_sel;
+        end
+    end
+    assign axi_awvalid=spool_sel ? spool_awvalid : normal_aw;
+    assign dpb_axi_awready=!spool_sel && !capturing && axi_awready;
+    assign axi_awaddr=spool_sel ? spool_awaddr : capturing ? src_awaddr : dpb_axi_awaddr;
+    assign axi_awlen=spool_sel || capturing ? 0 : dpb_axi_awlen;
+    assign axi_awsize=spool_sel || capturing ? 5 : dpb_axi_awsize;
+    assign axi_awburst=spool_sel || capturing ? 1 : dpb_axi_awburst;
+    assign axi_wvalid=spool_sel ? spool_wvalid : normal_w;
+    assign dpb_axi_wready=!spool_sel && !capturing && axi_wready;
+    assign axi_wdata=spool_sel ? spool_wdata : capturing ? src_wdata : dpb_axi_wdata;
+    assign axi_wstrb=spool_sel || capturing ? 32'hffffffff : dpb_axi_wstrb;
+    assign axi_wlast=spool_sel || capturing ? 1 : dpb_axi_wlast;
+    assign dpb_axi_bvalid=!spool_sel && !capturing && axi_bvalid;
+    assign axi_bready=spool_sel ? spool_bready : capturing ? src_bready : dpb_axi_bready;
+    wire replay_arvalid,replay_arready,replay_rvalid,replay_rready,replay_rlast;
+    wire [32:0] replay_araddr;
+    wire [255:0] replay_rdata;
+    wire [7:0] replay_arlen;
+    wire [2:0] replay_arsize;
+    wire [1:0] replay_arburst;
 
     source_reorder #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT)) u_source (
         .clk(clk),.rst_n(rst_n),.start(encode_start),.enable(buffered),
@@ -6064,8 +6100,8 @@ module hevc_encoder_top #(
         .in_valid(in_valid),.in_ready(in_ready),.pixel({in_pixel_v,in_pixel_u,in_pixel_y}),
         .out_valid(core_in_valid),.out_ready(core_in_ready),
         .sample({core_in_pixel_v,core_in_pixel_u,core_in_pixel_y}),
-        .capturing(capturing),.awvalid(src_awvalid),.awaddr(src_awaddr),.awready(axi_awready),
-        .wvalid(src_wvalid),.wdata(src_wdata),.wready(axi_wready),.bvalid(axi_bvalid),.bready(src_bready),
+        .capturing(capturing),.awvalid(src_awvalid),.awaddr(src_awaddr),.awready(!spool_sel && axi_awready),
+        .wvalid(src_wvalid),.wdata(src_wdata),.wready(!spool_sel && axi_wready),.bvalid(!spool_sel && axi_bvalid),.bready(src_bready),
         .arvalid(src_arvalid),.araddr(src_araddr),.arready(src_arready),
         .rvalid(src_rvalid),.rdata(src_rdata),.rready(src_rready)
     );
@@ -6077,6 +6113,18 @@ module hevc_encoder_top #(
         .p1_arvalid(src_arvalid),.p1_arready(src_arready),.p1_araddr(src_araddr),
         .p1_arlen(8'd0),.p1_arsize(3'd5),.p1_arburst(2'd1),
         .p1_rvalid(src_rvalid),.p1_rready(src_rready),.p1_rdata(src_rdata),.p1_rlast(),
+        .m_arvalid(replay_arvalid),.m_arready(replay_arready),.m_araddr(replay_araddr),
+        .m_arlen(replay_arlen),.m_arsize(replay_arsize),.m_arburst(replay_arburst),
+        .m_rvalid(replay_rvalid),.m_rready(replay_rready),.m_rdata(replay_rdata),.m_rlast(replay_rlast)
+    );
+    axi_read_arbiter u_stage_arb (
+        .clk(clk),.rst_n(rst_n),
+        .p0_arvalid(replay_arvalid),.p0_arready(replay_arready),.p0_araddr(replay_araddr),
+        .p0_arlen(replay_arlen),.p0_arsize(replay_arsize),.p0_arburst(replay_arburst),
+        .p0_rvalid(replay_rvalid),.p0_rready(replay_rready),.p0_rdata(replay_rdata),.p0_rlast(replay_rlast),
+        .p1_arvalid(spool_arvalid),.p1_arready(spool_arready),.p1_araddr(spool_araddr),
+        .p1_arlen(8'd0),.p1_arsize(3'd5),.p1_arburst(2'd1),
+        .p1_rvalid(spool_rvalid),.p1_rready(spool_rready),.p1_rdata(spool_rdata),.p1_rlast(),
         .m_arvalid(axi_arvalid),.m_arready(axi_arready),.m_araddr(axi_araddr),
         .m_arlen(axi_arlen),.m_arsize(axi_arsize),.m_arburst(axi_arburst),
         .m_rvalid(axi_rvalid),.m_rready(axi_rready),.m_rdata(axi_rdata),.m_rlast(axi_rlast)
@@ -6828,7 +6876,7 @@ module hevc_encoder_top #(
             rqt_flush_out_valid    <= 1'b0;
 
             if (ctu_begin_pulse) begin
-                if (ctu_x==0 && slice_heads[ctu_y]) last_coded_qp<=rc_frame_qp;
+                if (ctu_x==0 && (wpp || slice_heads[ctu_y])) last_coded_qp<=rc_frame_qp;
                 ctu_dqp_coded <= 1'b0;
             end
 
@@ -8390,7 +8438,7 @@ module hevc_encoder_top #(
 
             case (cabac_be_state)
                 CABAC_BE_IDLE: begin
-                    if (cabac_be_pending_cnt > 2'd0 && !slice_trm_done && !cabac_ctx_init_busy) begin
+                    if (backend_launch) begin
                         if (cfg_sao_enable) begin
                             if (sao_fifo_count > 2'd0) begin
                                 cabac_sao_req_r <= 1'b1;
@@ -8454,6 +8502,29 @@ module hevc_encoder_top #(
     wire last_picture_ctu=(cabac_ctus_encoded_count >= total_frame_ctus - 16'd1);
     wire is_last_slice_ctu=last_picture_ctu ||
         (segmented && be_x==CTU_COLS-1 && segment_heads[following_row]);
+    wire substream_end=wpp && be_x==CTU_COLS-1 && !is_last_slice_ctu;
+    reg subset_pending,subset_closing;
+    reg snapshot_ctx;
+    wire extra_termination=subset_pending && !cabac_enc_busy;
+    wire subset_restart=subset_closing && cabac_flush_done;
+    wire stream_restart=segment_restart || subset_restart;
+    // A dependent segment at column zero synchronizes from the donor
+    // CTU, even though a dependent segment normally carries its contexts.
+    wire sync_row=wpp && (subset_restart || (segment_restart && next_segment_dep));
+    wire restore_row=sync_row && CTU_COLS>1;
+    wire reload_ctx=(segment_restart && !next_segment_dep) || (sync_row && CTU_COLS==1);
+    always @(posedge clk) begin
+        if (!rst_n || gop_frame_start) begin
+            subset_pending<=0; subset_closing<=0; snapshot_ctx<=0;
+        end else begin
+            snapshot_ctx<=wpp && ctu_trm_pulse_w && be_x==1;
+            if (ctu_trm_pulse_w && substream_end) begin
+                subset_pending<=1; subset_closing<=1;
+            end
+            if (extra_termination) subset_pending<=0;
+            if (subset_restart) subset_closing<=0;
+        end
+    end
     // A second sealed bank may already be pending at segment end.
     always @(posedge clk) begin
         if (!rst_n || gop_frame_start) begin
@@ -8470,16 +8541,16 @@ module hevc_encoder_top #(
             cabac_flush_state <= 2'd0;
             cabac_idle_timer <= 8'd0;
             slice_trm_done <= 1'b0;
-        end else if (ctu_frame_start || segment_restart) begin
+        end else if (ctu_frame_start || stream_restart) begin
             cabac_flush_state <= 2'd0;
             cabac_idle_timer <= 8'd0;
             slice_trm_done <= 1'b0;
         end else begin
-            if (ctu_trm_pulse_w && is_last_slice_ctu) begin
+            if (ctu_trm_pulse_w && (is_last_slice_ctu || substream_end)) begin
                 slice_trm_done <= 1'b1;
             end
 
-            if (cabac_be_state == CABAC_BE_IDLE && slice_trm_done && !cabac_enc_busy) begin
+            if (cabac_be_state == CABAC_BE_IDLE && slice_trm_done && !subset_pending && !cabac_enc_busy) begin
                 if (cabac_flush_state == 2'd0)
                     cabac_flush_state <= 2'd1;
             end
@@ -8499,8 +8570,8 @@ module hevc_encoder_top #(
         end
     end
 
-    wire top_trm_req       = ctu_trm_pulse_w;
-    wire top_trm_bin_val   = is_last_slice_ctu; // 1 for the last CTU in slice, 0 for others
+    wire top_trm_req       = ctu_trm_pulse_w || extra_termination;
+    wire top_trm_bin_val   = is_last_slice_ctu || extra_termination; // 1 for the last CTU in slice, 0 for others
     wire cabac_flush_pulse = (cabac_flush_state == 2'd1 && !cabac_enc_busy && cabac_idle_timer == 8'd3);
 
     // =========================================================================
@@ -8619,7 +8690,8 @@ module hevc_encoder_top #(
         .pcm_valid(pcm_fe_flag || pcm_fe_send),.pcm_raw(pcm_fe_send),
         .pcm_payload(pcm_fe_flag ? {7'd0,cabac_cu_depth,cabac_pcm} : pcm_rd),
         .picture_bins(picture_bins),
-        .arithmetic_restart(segment_restart),.context_restart(segment_restart && !next_segment_dep),
+        .arithmetic_restart(stream_restart),.context_restart(reload_ctx),
+        .snapshot(snapshot_ctx),.restore(restore_row),.subset_trm(extra_termination),
         .record_overflow(record_overflow),
         .slice_init       (gop_frame_start),
         .slice_type       (gop_frame_slice_type),
@@ -8733,7 +8805,7 @@ module hevc_encoder_top #(
 
         .byte_valid       (cabac_out_valid),
         .byte_out         (cabac_out_byte),
-        .byte_ready       (rbsp_ready),
+        .byte_ready       (framed ? stage_ready : rbsp_ready),
 
         .enc_busy         (cabac_enc_busy)
     );
@@ -8742,8 +8814,21 @@ module hevc_encoder_top #(
     // Or slice header (from slice_controller) to output stream.
     // nal_writer handles multiplexing RBSP from CABAC vs Header!
     localparam [31:0] RAW_DIV32=((FRAME_WIDTH+7)/8)*((FRAME_HEIGHT+7)/8)*30;
+    segment_store #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT)) u_segments (
+        .clk(clk),.rst_n(rst_n),.clear(gop_frame_start || segment_restart),.enable(framed),
+        .valid(cabac_out_valid),.ready(stage_ready),.data(cabac_out_byte),
+        .boundary(subset_restart),.finish(cabac_flush_done && !subset_closing),
+        .entries(stage_entries),.index(stage_index),.offset(stage_offset),.length_m1(stage_length_m1),
+        .staged(staged),.play(stage_play),.done(stage_done),
+        .out_valid(stage_valid),.out_byte(stage_byte),.out_ready(rbsp_ready),
+        .awvalid(spool_awvalid),.awready(spool_sel && axi_awready),.awaddr(spool_awaddr),
+        .wvalid(spool_wvalid),.wready(spool_sel && axi_wready),.wdata(spool_wdata),
+        .bvalid(spool_sel && axi_bvalid),.bready(spool_bready),
+        .arvalid(spool_arvalid),.arready(spool_arready),.araddr(spool_araddr),
+        .rvalid(spool_rvalid),.rready(spool_rready),.rdata(spool_rdata)
+    );
     nal_writer u_nal_writer (
-        .picture_start(gop_frame_start),.pad_final(!more_segments && (pcm_enabled || tq_enabled || segmented)),
+        .picture_start(gop_frame_start),.pad_final(!more_segments && (pcm_enabled || tq_enabled || segmented || framed)),
         .picture_bins(picture_bins),.raw_bits_div32(RAW_DIV32),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -8752,9 +8837,9 @@ module hevc_encoder_top #(
         .temporal_id      (nal_temporal_id),
         .nal_end          (nal_end),
         .nal_ready        (nal_writer_ready),
-        .rbsp_valid       (rbsp_valid | cabac_out_valid),
+        .rbsp_valid       (rbsp_valid | (framed ? stage_valid : cabac_out_valid)),
         .rbsp_ready       (rbsp_ready),
-        .rbsp_byte        (rbsp_valid ? rbsp_byte : cabac_out_byte),
+        .rbsp_byte        (rbsp_valid ? rbsp_byte : framed ? stage_byte : cabac_out_byte),
         .rbsp_last        (rbsp_last),
         .out_valid        (out_valid),
         .out_ready        (out_ready),
@@ -8926,8 +9011,8 @@ module phase6_leaf (
     output reg [5:0] x,y,output reg [1:0] comp
 );
     (* ram_style="block" *) reg [9:0] lum[0:8191],cb[0:2047],cr[0:2047];
-    localparam IDLE=0,SCAN=1,TAIL=2,COST=3,SELECT=4,HOLD=5,RAW=6,END_RAW=7;
-    reg [2:0] state;
+    localparam IDLE=0,SCAN=1,TAIL=2,COST=3,SELECT=4,HOLD=5,RAW=6,END_RAW=7,ADD_COST=8;
+    reg [3:0] state;
     reg [5:0] sx,sy,xx,yy,side;
     reg bank;
     reg [1:0] plane;
@@ -8974,9 +9059,33 @@ module phase6_leaf (
     reg [15:0] raw_bits,normal_bits,exact_bits;
     reg [31:0] distortion;
     reg [47:0] normal_cost,exact_cost,pcm_cost;
-    wire [10:0] rounded=({1'b0,mag}+(11'd1<<(shift-1'b1)))>>shift;
-    wire [10:0] residual=(rounded<<shift)-{1'b0,mag};
-    wire [10:0] error=residual[10] ? -residual : residual;
+    // Keep BRAM read, magnitude, quantization and the DSP multiply on
+    // separate cycles. Only the cost scan enters this pipeline.
+    reg [2:0] cost_valid,cost_last;
+    reg [9:0] magnitude,delayed_mag;
+    reg [10:0] rounded;
+    reg signed [10:0] error;
+    reg [21:0] square;
+    reg [4:0] normal_rate,exact_rate;
+    reg [47:0] normal_product;
+    wire [10:0] step=11'd1<<shift;
+    wire [10:0] half_step=step>>1;
+    wire [10:0] biased={1'b0,magnitude}+half_step;
+    always @(posedge clk) begin
+        if (!rst_n) begin cost_valid<=0; cost_last<=0; end
+        else begin
+            cost_valid<={cost_valid[1:0],vld && (state==SCAN || state==TAIL)};
+            cost_last<={cost_last[1:0],eoc};
+        end
+        magnitude<=mag;
+        delayed_mag<=magnitude;
+        rounded<=biased>>shift;
+        // Centered remainder equals the negative of reconstruction error.
+        error<=$signed(biased & (step-1'b1))-$signed(half_step);
+        normal_rate<=rate(rounded[9:0]);
+        exact_rate<=rate(delayed_mag);
+        square<=error*error;
+    end
     wire choose_exact=exact || (allow_bypass && exact_cost<normal_cost);
     always @(posedge clk) begin
         if(!rst_n) begin
@@ -8996,9 +9105,11 @@ module phase6_leaf (
             end
             if(vld && (state==SCAN || state==TAIL)) begin
                 prev<=pel;
-                normal_bits<=normal_bits+rate(rounded[9:0]);
-                exact_bits<=exact_bits+rate(mag);
-                distortion<=distortion+error*error;
+            end
+            if (cost_valid[2]) begin
+                normal_bits<=normal_bits+normal_rate;
+                exact_bits<=exact_bits+exact_rate;
+                distortion<=distortion+square;
             end
             case(state)
                 IDLE: if(request) begin
@@ -9010,11 +9121,15 @@ module phase6_leaf (
                     state<=SCAN;
                 end
                 SCAN: if(tail) state<=TAIL;
-                TAIL: state<=COST;
+                TAIL: if(cost_valid[2] && cost_last[2]) state<=COST;
                 COST: begin
-                    normal_cost<=({16'd0,distortion}<<8)+normal_bits*lam;
+                    normal_product<=normal_bits*lam;
                     exact_cost<=exact_bits*lam;
                     pcm_cost<=raw_bits*lam;
+                    state<=ADD_COST;
+                end
+                ADD_COST: begin
+                    normal_cost<=({16'd0,distortion}<<8)+normal_product;
                     state<=SELECT;
                 end
                 SELECT: begin
@@ -9025,6 +9140,112 @@ module phase6_leaf (
                 HOLD: if(accept) state<=use_pcm ? RAW : IDLE;
                 RAW: if(tail) state<=END_RAW;
                 END_RAW: state<=IDLE;
+            endcase
+        end
+    end
+endmodule
+
+ // One segment at a time. Counts refer to escaped bytes on the wire,
+ // while DDR holds raw RBSP so nal_writer performs escaping exactly once.
+module segment_store #(
+    parameter WIDTH=128, HEIGHT=128
+)(
+    input wire clk,rst_n,clear,enable,
+    input wire valid,output wire ready,input wire [7:0] data,
+    input wire boundary,finish,
+    output reg [11:0] entries,input wire [11:0] index,
+    output wire [31:0] offset,output reg [4:0] length_m1,
+    output reg staged,input wire play,
+    output wire out_valid,input wire out_ready,output wire [7:0] out_byte,output reg done,
+    output wire awvalid,input wire awready,output wire [32:0] awaddr,
+    output wire wvalid,input wire wready,output reg [255:0] wdata,
+    input wire bvalid,output wire bready,
+    output wire arvalid,input wire arready,output wire [32:0] araddr,
+    input wire rvalid,output wire rready,input wire [255:0] rdata
+);
+    localparam N=((WIDTH+63)/64)*((HEIGHT+63)/64);
+    localparam [32:0] BASE=24*WIDTH*HEIGHT+16*N*16384;
+    localparam COLLECT=0,WRITE=1,RESP=2,WAIT_HDR=3,READ=4,RECV=5,EMIT=6;
+    reg [2:0] state;
+    reg [31:0] offsets [0:N-1];
+    reg [31:0] escaped,bytes,pos;
+    reg [1:0] zeros;
+    reg a_sent,d_sent,closing,partial;
+    reg [255:0] rd_word;
+    reg [32:0] cursor;
+    assign ready=enable && state==COLLECT && !closing;
+    assign offset=offsets[index];
+    assign awvalid=state==WRITE && !a_sent;
+    assign wvalid=state==WRITE && !d_sent;
+    assign bready=state==RESP;
+    assign awaddr=cursor;
+    assign araddr=cursor;
+    assign arvalid=state==READ;
+    assign rready=state==RECV;
+    assign out_valid=state==EMIT;
+    assign out_byte=rd_word[7:0];
+    wire epb=zeros==2 && data<=3;
+    function automatic [4:0] highest;
+        input [31:0] v;
+        integer i;
+        begin
+            highest=0;
+            for(i=1;i<32;i=i+1) if(v[i]) highest=i;
+        end
+    endfunction
+    always @(posedge clk) begin
+        if(!rst_n || clear) begin
+            state<=COLLECT; bytes<=0; pos<=0; partial<=0;
+            a_sent<=0; d_sent<=0; staged<=0; done<=0; closing<=0;
+            entries<=0; length_m1<=0; zeros<=0; escaped<=0;
+            cursor<=BASE; wdata<=0;
+        end else if(enable) begin
+            done<=0;
+            if(finish) closing<=1;
+            if(boundary) begin
+                offsets[entries]<=escaped-1;
+                if(highest(escaped-1)>length_m1) length_m1<=highest(escaped-1);
+                entries<=entries+1'b1;
+                escaped<=0; zeros<=0;
+            end
+            case(state)
+                COLLECT: begin
+                    if(valid && ready) begin
+                        escaped<=escaped+(epb ? 2 : 1);
+                        zeros<=data!=0 ? 0 : epb ? 1 : zeros+1'b1;
+                        wdata[bytes[4:0]*8+:8]<=data;
+                        bytes<=bytes+1'b1;
+                        partial<=bytes[4:0]!=31;
+                        if(bytes[4:0]==31) state<=WRITE;
+                    end else if(closing) begin
+                        if (partial)
+                            state<=WRITE;
+                        else begin
+                            staged<=1; state<=WAIT_HDR; cursor<=BASE;
+                        end
+                    end
+                end
+                WRITE: begin
+                    if(awready) a_sent<=1;
+                    if(wready) d_sent<=1;
+                    if((a_sent || awready) && (d_sent || wready)) state<=RESP;
+                end
+                RESP: if(bvalid) begin
+                    a_sent<=0; d_sent<=0; partial<=0; wdata<=0; cursor<=cursor+33'd32; state<=COLLECT;
+                end
+                WAIT_HDR: if(play && staged) state<=READ;
+                READ: if(arready) state<=RECV;
+                RECV: if(rvalid) begin rd_word<=rdata; state<=EMIT; end
+                EMIT: if(out_ready) begin
+                    pos<=pos+1'b1;
+                    rd_word<=rd_word>>8;
+                    if(pos+1==bytes) begin
+                        state<=WAIT_HDR; staged<=0; done<=1;
+                    end else if(pos[4:0]==31) begin
+                        cursor<=cursor+33'd32; state<=READ;
+                    end
+                end
+                default: state<=COLLECT;
             endcase
         end
     end

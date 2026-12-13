@@ -56,6 +56,7 @@ module cabac_enc_top #(
     output wire [31:0] picture_bins,
     input  wire        arithmetic_restart,
     input  wire        context_restart,
+    input  wire        snapshot,restore,subset_trm,
     output wire        record_overflow,
     input  wire        slice_init,     // pulse: reset contexts + range coder
     input  wire [1:0]  slice_type,     // 0=I, 1=P, 2=B
@@ -191,6 +192,7 @@ module cabac_enc_top #(
     ctx_model_store #(.CTX_ID_W(CTX_ID_W)) u_ctx (
         .clk        (clk),
         .rst_n      (rst_n),
+        .snapshot(snapshot),.restore(restore),
         .slice_init (slice_init || (context_restart===1'b1)),
         .slice_type (slice_type),
         .qp_in      (qp_in),
@@ -585,7 +587,7 @@ module cabac_enc_top #(
     cabac_record_buffer u_records (
         .clk(clk),.rst_n(rst_n),.clear(slice_init),
         .seal(eff_ctu_sao_delay_en && ctu_fe_done),
-        .retire(eff_ctu_sao_delay_en && trm_req),
+        .retire(eff_ctu_sao_delay_en && trm_req && !(subset_trm===1'b1)),
         .drain(eff_ctu_sao_delay_en && eff_ctu_bin_drain_en && !ss_bin_valid),
         .valid(eff_ctu_sao_delay_en && (cu_bin_valid || extra_record)),.in_ready(ctu_bin_wr_ready),
         .tag_in(extra_record ? {1'b1,pcm_raw} : {1'b0,cu_bin_is_ep}),

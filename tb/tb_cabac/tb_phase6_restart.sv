@@ -1,9 +1,11 @@
 // Regression for independent arithmetic restart after a completed finish.
 module tb_phase6_restart;
+    reg snapshot=0,restore=0;
     reg clk=0,rst_n=0,init=0,restart=0,trm=0,flush=0,trm_value=1;
     always #1 clk=~clk;
     wire busy,done,init_busy;
     cabac_enc_top dut(.clk(clk),.rst_n(rst_n),.slice_init(init),
+        .snapshot(snapshot),.restore(restore),.subset_trm(1'b0),
         .arithmetic_restart(restart),.slice_type(2'd2),.qp_in(7'd22),
         .cu_req(1'b0),.pred_req(1'b0),.coeff_req(1'b0),.sao_req(1'b0),
         .ctu_sao_delay_en(1'b0),.ctu_bin_drain_en(1'b0),.ctu_fe_done(1'b0),
@@ -39,7 +41,12 @@ module tb_phase6_restart;
         repeat(190) @(negedge clk);
         for(i=0;i<186;i=i+1)
             if(dut.u_ctx.ctx_mem[i]!==saved[i]) $fatal(1,"context %0d lost",i);
-        $display("PASS arithmetic restart preserved 186 states");
+        snapshot=1; @(negedge clk); snapshot=0;
+        for(i=0;i<186;i=i+1) dut.u_ctx.ctx_mem[i]=saved[i]^7'h7f;
+        restore=1; restart=1; @(negedge clk); restore=0; restart=0;
+        for(i=0;i<186;i=i+1)
+            if(dut.u_ctx.ctx_mem[i]!==saved[i]) $fatal(1,"context %0d not restored",i);
+        $display("PASS arithmetic restart and row restore preserved 186 states");
         $finish;
     end
     initial #5000 $fatal(1,"timeout");
