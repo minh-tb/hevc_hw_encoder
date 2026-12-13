@@ -66,3 +66,38 @@ Write 1,000 bytes to 0x3C. Use raster order per matrix, intra Y/Cb/Cr followed b
 HM 18.0 TComTrQuant.h getUseScalingList enables lists for 4×4 TS. TComTrQuant.cpp xDeQuant adjusts the shift by four and rounds only positive right shifts. Both quantizer lanes apply the selected weight, including the levels and fractions entering RDOQ and the TS commit path.
 
 `python scripts/phase5_gate.py --name 5f --args +P5=40 +HASH` passed the legacy digests and HM with 5,625 bytes. Additional runs with default matrices at QP22 (4,214 bytes) and uploaded matrices at QP37 (1,637 bytes) passed all hashes and max_diff zero. tb_phase5_scaling.sv passed 1,040 dequantization cases across sizes and QPs and the DC replication checks.
+
+## 5G integrated verification
+
+The stage-5F RTL revision is `604bec0`. All 19 Foreman runs passed HM 18.0 with max_diff zero over 73,728 samples per run. The four legacy streams and reconstructions match the Phase 4D SHA-256 digests. [The integration measurements](phase5_integration.json) include the QPs, input hash, arguments, byte counts, PSNR, stream and reconstruction hashes. BD-rate uses the same luma calculation and source frames as the pre-5A baseline.
+
+| Foreman 128×128, 3 frames | QP 22 / 27 / 32 / 37 bytes | vs HM | vs Phase 4D | Longest QP22 CTU (cycles) |
+|---|---|---|---|---|
+| Tools off | 4426 / 2359 / 1370 / 748 | +61.0695% | 0% | 502,433 |
+| TMVP and two references, low delay | 4396 / 2390 / 1334 / 825 | +60.8620% | −0.3013% | 3,476,841 |
+| Same tools, hierarchical schedule | 4452 / 2447 / 1406 / 916 | +63.3163% | +0.8772% | 5,079,443 |
+| Stress test with WP, uploaded lists, SEI and stalls | 7281 / 4070 / 2696 / 1802 | +265.3698% | +128.4776% | 5,622,390 |
+
+The stress configuration deliberately includes a 773-byte PPS with synthetic matrices, three checksum SEIs and stalled DDR responses. Its purpose is to expose syntax and reconstruction errors. The three-picture fixture can use only a two-picture group after IDR. It cannot measure the compression effect of retaining a reference across full GOPs. The serial search cost is significant. Keep the feature bits opt-in for throughput-sensitive applications.
+
+The long test drove 257 display-order pictures (64×64 ramp, QP22, fast mode, GOP structure 2, 0x34 = 0x5F, zero L1 MVD). The decoder produced 257 successful checksums and matched all 1,579,008 samples. The independent Annex B reader checked both parameter sets for five temporal layers, level 5.1, an eight-picture DPB and a four-picture reorder limit. It reconstructed all 1,000 matrix bytes, checked every active P and B weight against the input ramp, and found 128 TRAIL_N leaves and 128 LT entries. At POC 256, L0 was [240,224]. The LT syntax carried LSB 224, MSB-present 1 and cycle 1.
+
+| 257-picture artifact | SHA-256 |
+|---|---|
+| 26,714-byte Annex B stream | `70f48907372b5ad24ecce597805150f7cd6e8b3e34ed4c6bfdb72250a401963c` |
+| RTL and HM display-order YUV | `d1fff8d22bc036005116b77f4f0aff0af2a6f84351d1860a241f44a8ecd40293` |
+
+The XSim UVM run passed 1,266/1,266 CABAC bytes, 10/10 RAL reset checks and 10/10 bit-bash checks. Its AXI test completed 384/384 DDR writes and decoded the 235-byte stream successfully. The IP tree matched all 66 RTL/header files. ModelSim reproduced and cleared all 14 legacy flaw cases. The additional AXI-Lite test checked incomplete and invalid uploads, all 1,000 memory locations, configuration lockout while busy, and fast mode with Phase 5 enabled.
+
+### Reproduction
+
+From the repository root, with Vivado 2026.1 bin on PATH, run the UVM suite before the directed XSim test so the work library contains the current AXI top. The integration test and the 257-picture run build isolated executables.
+
+```powershell
+python -B scripts/phase5_integration.py
+python -B scripts/phase5_sequence.py --name wrap5g --frames 257 --args +P5=5f +GOP=2 +ZERO_L1
+python -B scripts/run_all_flaw_tb.py
+python -B uvm/run_uvm_suite.py --simulator xsim --all
+python -B scripts/phase5_units.py --xsim
+./scripts/phase5_ooc.ps1
+```

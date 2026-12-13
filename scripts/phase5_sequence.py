@@ -1,6 +1,7 @@
 """Small-CTU integration gate including DPB recycling and long-term anchors."""
 import argparse
 from phase5_gate import ROOT, BUILD, BIN, run, compile_sim
+from phase5_headers import check as check_headers
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--name',default='sequence')
@@ -25,4 +26,9 @@ run(b,[BIN/'TAppDecoder.exe','-b','str_b_frame.bin','-o','decoded.yuv','-d','10'
 assert (b/'decoder.log').read_text(errors='replace').count('(OK)')==opt.frames
 a=(b/'hw_recon.yuv').read_bytes()
 assert len(a)==opt.frames*12288 and a==(b/'decoded.yuv').read_bytes()
+if {'+P5=5f','+GOP=2','+ZERO_L1'} <= set(opt.args) and (opt.frames-1)%16==0:
+    headers=check_headers(b/'str_b_frame.bin',opt.frames,22,ramp=True)
+    if opt.frames==257:
+        assert headers['wraps']==[dict(poc=256,anchor=224,msb_present=1,cycle=1)]
+    print(headers)
 print(opt.frames,'frames max_diff 0, all HM hashes verified')
