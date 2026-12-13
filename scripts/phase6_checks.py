@@ -31,12 +31,12 @@ def mirror(write):
 
 def units():
     BUILD.mkdir(exist_ok=True, parents=True)
-    for case in ('records', 'dense', 'restart', 'rice', 'pcm', 'padding', 'entries', 'leaf'):
+    for case in ('records', 'dense', 'restart', 'rice', 'pcm', 'padding', 'entries', 'leaf', 'tiles'):
         top = 'tb_phase6_'+case
         exe = BUILD/(case+'.vvp')
         subprocess.run(['iverilog', '-g2012', '-Irtl/common', '-s', top, '-o', exe,
                         *sorted((ROOT/'rtl/entropy').glob('*.v')), 'rtl/input_output/nal_writer.v',
-                        'rtl/top/hevc_encoder_top.v',
+                        'rtl/top/hevc_encoder_top.v', 'rtl/top/decoder_inloop_filters.v',
                         f'tb/tb_cabac/{top}.sv'], cwd=ROOT, check=True)
         out = subprocess.check_output(['vvp', exe], cwd=ROOT, text=True, errors='replace')
         (BUILD/(case+'.log')).write_text(out, encoding='utf8')

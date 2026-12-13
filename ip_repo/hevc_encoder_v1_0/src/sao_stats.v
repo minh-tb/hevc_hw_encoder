@@ -20,6 +20,8 @@ module sao_stats #(
     // CTU Coordinates and Frame Geometry (X/Z-safe)
     input  wire [5:0]   ctu_x,
     input  wire [5:0]   ctu_y,
+    input  wire [5:0]   tile_start_x,tile_start_y,
+    input  wire [6:0]   tile_end_x,tile_end_y,
     input  wire [11:0]  frame_width_px,
     input  wire [11:0]  frame_height_px,
     input  wire [5:0]   ctu_qp,
@@ -103,12 +105,15 @@ module sao_stats #(
 
     wire [5:0] pic_w_ctu = eff_pic_w[11:6] + (|eff_pic_w[5:0] ? 6'd1 : 6'd0);
     wire [5:0] pic_h_ctu = eff_pic_h[11:6] + (|eff_pic_h[5:0] ? 6'd1 : 6'd0);
-    wire       is_last_col = ({1'b0, eff_ctu_x} + 7'd1 >= {1'b0, pic_w_ctu});
-    wire       is_last_row = ({1'b0, eff_ctu_y} + 7'd1 >= {1'b0, pic_h_ctu});
+    wire tile_known=(^tile_end_x !== 1'bx) && tile_end_x!=0;
+    wire [6:0] end_x=tile_known && tile_end_x<pic_w_ctu ? tile_end_x : {1'b0,pic_w_ctu};
+    wire [6:0] end_y=tile_known && tile_end_y<pic_h_ctu ? tile_end_y : {1'b0,pic_h_ctu};
+    wire       is_last_col = ({1'b0, eff_ctu_x} + 7'd1 >= end_x);
+    wire       is_last_row = ({1'b0, eff_ctu_y} + 7'd1 >= end_y);
     wire       allow_eo    = (SINGLE_PASS_CAUSAL_SYNC == 0) && ((FULL_FRAME_EO_EN != 0) || (is_last_col && is_last_row));
 
-    wire       eff_left_cand = (left_sao_valid === 1'b1) && (eff_ctu_x > 6'd0);
-    wire       eff_top_cand  = (top_sao_valid  === 1'b1) && (eff_ctu_y > 6'd0);
+    wire       eff_left_cand = (left_sao_valid === 1'b1) && (eff_ctu_x > (tile_known ? tile_start_x : 6'd0));
+    wire       eff_top_cand  = (top_sao_valid  === 1'b1) && (eff_ctu_y > (tile_known ? tile_start_y : 6'd0));
     wire       left_uses_eo  = (left_sao_type[1:0] == 2'd1) || (left_sao_type[3:2] == 2'd1) || (left_sao_type[5:4] == 2'd1);
     wire       top_uses_eo   = (top_sao_type[1:0]  == 2'd1) || (top_sao_type[3:2]  == 2'd1) || (top_sao_type[5:4]  == 2'd1);
     wire       eff_left_en   = eff_left_cand && (allow_eo || !left_uses_eo);

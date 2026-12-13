@@ -228,7 +228,12 @@ module hevc_encoder_axi_top #(
     reg [2:0] phase6_status;
     wire record_overflow;
     wire tiles_requested = |reg_layout[31:16];
-    wire invalid_config = reg_phase6[1:0]==3 || (reg_phase6[3] && tiles_requested);
+    // Uniform spacing puts fractional CTUs in the last tile. Check the
+    // actual coded picture size, including that partial final CTU.
+    wire [8:0] tile_columns={1'b0,reg_layout[23:16]}+1'b1;
+    wire [8:0] tile_rows={1'b0,reg_layout[31:24]}+1'b1;
+    wire invalid_grid = tile_columns*256>FRAME_WIDTH || tile_rows*64>FRAME_HEIGHT;
+    wire invalid_config = reg_phase6[1:0]==3 || (tiles_requested && (reg_phase6[3] || invalid_grid));
     wire config_idle = !reg_busy && !encode_start_pulse;
     reg [9:0] sl_count;
     reg sl_error;

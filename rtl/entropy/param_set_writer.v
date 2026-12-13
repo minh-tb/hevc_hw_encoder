@@ -71,6 +71,7 @@ module param_set_writer #(
     input  wire        cfg_wp_en,
     input  wire        cfg_wbp_en,
     input  wire        cfg_tq_bypass_en,
+    input  wire [15:0] tile_config,
     input  wire        cfg_tiles_en,
     input  wire        cfg_wpp_en,
     input  wire        cfg_db_ctrl_en,
@@ -262,7 +263,7 @@ module param_set_writer #(
                     6'd1:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd16; next_cmd_val = 32'hFFFF; end // vps_reserved_0xffff_16bits
                     6'd2:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = 32'h02200000; end // PTL[95:64]: Main10
                     6'd3:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = 32'h00900000; end // PTL[63:32]
-                    6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = hierarchy ? LEVEL_IDC : 0; end // PTL[31:0]
+                    6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = (hierarchy || eff_tiles_en || eff_wpp_en) ? LEVEL_IDC : 0; end // PTL[31:0]
                     6'd5:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = hierarchy ? 17 : 1; next_cmd_val = !hierarchy; end // PTL sub-layer flags and ordering flag
                     6'd6:  begin next_cmd_type = CMD_UE;    next_cmd_val   = hierarchy ? 7 : multi ? 32'd2 : 32'd1; end // vps_max_dec_pic_buffering_minus1[0]
                     6'd7:  begin next_cmd_type = CMD_UE;    next_cmd_val   = hierarchy ? 4 : 0; end // vps_max_num_reorder_pics[0]
@@ -279,7 +280,7 @@ module param_set_writer #(
                     6'd0:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = hierarchy ? 8'h09 : 8'h01; end // vps_id(4)=0, max_sub_m1(3)=0, temp_nest(1)=1
                     6'd1:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = 32'h02200000; end // PTL[95:64]
                     6'd2:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = 32'h00900000; end // PTL[63:32]
-                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = hierarchy ? LEVEL_IDC : 0; end // PTL[31:0]
+                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = (hierarchy || eff_tiles_en || eff_wpp_en) ? LEVEL_IDC : 0; end // PTL[31:0]
                     6'd4:  begin next_cmd_type=CMD_BITS; next_cmd_nbits=hierarchy ? 17 : 1; next_cmd_val=1; end // sub-layer PTL flags and ue(0)
                     6'd5:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // chroma_format_idc = 1 (4:2:0)
                     6'd6:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {20'd0, eff_w}; end // pic_width_in_luma_samples
@@ -370,6 +371,18 @@ module param_set_writer #(
                         next_cmd_nbits = 6'd8;
                         next_cmd_val   = {24'd0, eff_slc_cqp_en, eff_wp_en, eff_wbp_en, eff_tqb_en, eff_tiles_en, eff_wpp_en, 1'b1, eff_db_ctrl};
                         next_step      = eff_db_ctrl ? 6'd11 : 6'd14;
+                        if(eff_tiles_en) begin
+                            next_cmd_nbits=6;
+                            next_cmd_val={26'd0,eff_slc_cqp_en,eff_wp_en,eff_wbp_en,eff_tqb_en,2'b10};
+                            next_step=22;
+                        end
+                    end
+                    6'd22: begin next_cmd_type=CMD_UE; next_cmd_val=tile_config[7:0]; end
+                    6'd23: begin next_cmd_type=CMD_UE; next_cmd_val=tile_config[15:8]; end
+                    6'd24: begin
+                        // Uniform grid, filtering disabled across tile boundaries.
+                        next_cmd_type=CMD_BITS; next_cmd_nbits=4; next_cmd_val={3'b101,eff_db_ctrl};
+                        next_step=eff_db_ctrl ? 6'd11 : 6'd14;
                     end
                     6'd11: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'b10; end // deblocking_filter_override_enabled_flag=1, pps_deblocking_filter_disabled_flag=0
                     6'd12: begin next_cmd_type = CMD_SE;   next_cmd_val   = {{28{eff_db_beta[3]}}, eff_db_beta}; end // pps_beta_offset_div2

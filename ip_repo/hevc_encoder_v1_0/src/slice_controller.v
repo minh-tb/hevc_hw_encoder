@@ -36,6 +36,7 @@ module slice_controller #(
     input  wire         cfg_pcm_enable,
     input  wire         dependent_enabled,
     input  wire         wpp_enable,
+    input  wire [15:0]  tile_config,
     input  wire         staged,
     output wire         play,
     input  wire [11:0]  entries,
@@ -119,7 +120,8 @@ module slice_controller #(
         S_SEI_WAIT      = 5'd22,
         S_SEGMENT_WAIT  = 5'd23,
         S_COLLECT       = 5'd24;
-    wire framed = wpp_enable===1'b1;
+    wire tiles = (|tile_config)===1'b1;
+    wire framed = wpp_enable===1'b1 || tiles;
 
     localparam integer PIC_CTUS = ((FRAME_WIDTH+63)/64)*((FRAME_HEIGHT+63)/64);
     localparam integer ADDR_BITS = $clog2(PIC_CTUS);
@@ -263,7 +265,8 @@ module slice_controller #(
         .cfg_wp_en         (wp_p),
         .cfg_wbp_en        (wp_b),
         .cfg_tq_bypass_en  (cfg_tq_bypass_en),
-        .cfg_tiles_en      (1'b0),
+        .cfg_tiles_en      (tiles),
+        .tile_config       (tile_config),
         .cfg_wpp_en        (wpp_enable),
         .cfg_db_ctrl_en    (latched_db_ctrl_en),
         .cfg_db_beta_offset_div2(latched_db_beta),

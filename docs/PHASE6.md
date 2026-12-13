@@ -94,3 +94,19 @@ python -B scripts/phase6_stream.py --fast --name edep_pipe --height 192 --width 
 ```
 
 All eleven Foreman cases matched HM, including the four legacy hashes. The 192×192 dependent-segment test was source-exact across 165,888 samples with 77 EPBs, 864 PCM CUs and 96 bypass CUs. The single-column fallback decoded with zero mismatch. All 14 legacy benches, XSim UVM including both 10/10 RAL checks, the upload bench, Phase 5 units and the 66-file SHA-256 comparison passed.
+
+## 6F — Uniform tiles
+
+CSR 0x44 bits 23:16 and 31:24 are the tile column and row counts minus one. Zero in both fields preserves row-based slice intervals. When either is nonzero, the low two fields count whole tiles in tile-scan order. The PPS specifies uniform spacing and disables filtering across tile edges. Layouts requesting WPP and tiles together, or a grid below the Main10 minimum width of 256 samples or height of 64 samples per tile, reject START and set 0x48 bit 0.
+
+The input stays in raster CTU order. Tiles use the existing original-picture staging region to read CTUs in tile order. Prediction, deblocking, SAO statistics, deferred EO and sample emission use the current tile bounds. Each pipeline consumer advances a separate cursor on its own handshake. DPB coordinates and header addresses remain in raster order. A tile boundary starts a new arithmetic substream and reinitializes contexts. The address of a new slice segment comes from the next tile's raster position.
+
+The scan oracle verified 3,332 CTUs across 28 grids with stalls. HM matched 196,608 samples for each 512×256 single-picture grid (2×1, 1×2, 2×2). The uneven 576×192 grid emitted four segments at raster addresses 0, 4, 9 and 13. The dependent flags were 0, 1, 0 and 1 respectively. The 864 PCM and 138 bypass CUs reproduced all 165,888 input samples. The 128×128 wrapper supports tile configuration and rejects grids smaller than the required size.
+
+```powershell
+python -B scripts/phase6_stream.py --fast --name tile512 --width 512 --height 256 --frames 1 --mode 0 --layout 01010000 --args +STALL_DPB +STALL_OUT
+python -B scripts/phase6_stream.py --fast --name uneven --width 576 --height 192 --frames 1 --mode 2 --pattern split --layout 01010102 --args +STALL_DPB +STALL_OUT
+python -B scripts/phase6_stream.py --fast --name tiles3 --width 512 --height 256 --frames 3 --mode 0 --layout 01010001 --args +STALL_DPB +STALL_OUT +P5=17 +GOP=2
+```
+
+The three-picture 512×256 test matched HM across 589,824 samples and all 12 VCL headers. All 11 Foreman cases passed with the four baseline digests unchanged. The XSim suite, both 10/10 RAL checks, invalid grid and upload bench, 14 legacy benches, unit tests and 66 SHA-256 comparisons passed.

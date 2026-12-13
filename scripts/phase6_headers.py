@@ -15,12 +15,17 @@ def check_segments(data, frames, width, height, layout):
     cols = (width + 63) // 64
     rows = (height + 63) // 64
     bits = (cols * rows - 1).bit_length()
-    independent = (layout & 255) or rows
+    nx,ny = ((layout >> 16)&255)+1, (layout>>24)+1
+    if nx*ny>1:
+        units_rs = [(y*rows//ny)*cols + x*cols//nx for y in range(ny) for x in range(nx)]
+    else:
+        units_rs = [y*cols for y in range(rows)]
+    independent = (layout & 255) or len(units_rs)
     interval = (layout >> 8) & 255
     expected = []
-    for start in range(0, rows, independent):
-        for y in range(start, min(rows, start+independent), interval or independent):
-            expected.append((y*cols, y != start))
+    for start in range(0, len(units_rs), independent):
+        for y in range(start, min(len(units_rs), start+independent), interval or independent):
+            expected.append((units_rs[y], y != start))
 
     units = list(vcl_units(data))
     assert len(units) == len(expected)*frames, (len(units), expected, frames)
@@ -62,7 +67,7 @@ def check_entries(data, rtl_log, decoder_log):
     units = list(vcl_units(data))
     assert len(payloads) == len(units) and not stream and not offsets
     for (_, payload), raw in zip(units, payloads):
-        k = payload.find(raw)
+        k = payload.rfind(raw)
         assert k>0 and re.fullmatch(b'(?:\x00\x00\x03)*', payload[k+len(raw):])
     tokens = re.findall(r'parsed (num_entry_point_offsets|entry_point_offset_minus1|offset_len_minus1) = (\d+)', decoder_log)
     golden = []
@@ -81,7 +86,7 @@ def check_entries(data, rtl_log, decoder_log):
             width = max(1,(max(sizes)-1).bit_length())
             bits += ue(width-1) + ''.join(f'{v-1:0{width}b}' for v in sizes)
         payload = units[i][1]
-        header = payload[:payload.index(payloads[i])].replace(b'\x00\x00\x03',b'\x00\x00')
+        header = payload[:payload.rindex(payloads[i])].replace(b'\x00\x00\x03',b'\x00\x00')
         assert ''.join(f'{v:08b}' for v in header).rstrip('0').endswith(bits+'1')
         # TAppDecoder parses the first slice of each following picture
         # once as lookahead and once again after output of the previous POC.

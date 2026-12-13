@@ -22,7 +22,7 @@ module decoder_inloop_filters #(
     // CTU position
     input  wire [`CTU_COORD_WIDTH-1:0] ctu_x,
     input  wire [`CTU_COORD_WIDTH-1:0] ctu_y,
-    input  wire [63:0] slice_heads,
+    input  wire [63:0] slice_heads,xheads,yheads,
     input  wire [`CTU_ADDR_WIDTH-1:0]  ctu_addr,
     input  wire [`FRAME_DIM_WIDTH-1:0] frame_width_px,
     input  wire [`FRAME_DIM_WIDTH-1:0] frame_height_px,
@@ -259,8 +259,9 @@ module decoder_inloop_filters #(
     wire [12:0] dump_count = d_rd_step;
     reg        dump_wait_drain;
     wire       dump_last_drained;
-    reg [`CTU_COORD_WIDTH-1:0] cur_ctu_x, cur_ctu_y;
-    reg [`CTU_COORD_WIDTH-1:0] fill_ctu_x, fill_ctu_y;
+    wire [5:0] cur_ctu_x,cur_ctu_y,fill_ctu_x,fill_ctu_y;
+    wire [5:0] tile_start_x,tile_start_y;
+    wire [6:0] tile_end_x,tile_end_y;
     reg [`CTU_COORD_WIDTH-1:0] dump_ctu_x_q, dump_ctu_y_q;
 
     wire [11:0] eff_pic_w = (frame_width_px  > 12'd0) ? frame_width_px  : FRAME_WIDTH[11:0];
@@ -295,13 +296,16 @@ module decoder_inloop_filters #(
     assign out_abs_x = out_abs_x_r;
     assign out_abs_y = out_abs_y_r;
 
-    wire row_start = (cur_ctu_y==0) || (slice_heads[cur_ctu_y]===1'b1);
-    wire row_end = (cur_ctu_y+7'd1 >= pic_height_in_ctu) ||
+    wire col_start = cur_ctu_x==tile_start_x;
+    wire row_start = cur_ctu_y==tile_start_y || (slice_heads[cur_ctu_y]===1'b1);
+    wire row_end = (cur_ctu_y+7'd1 >= tile_end_y) ||
                    (slice_heads[cur_ctu_y+6'd1]===1'b1);
     wire [11:0] row_y_px = {cur_ctu_y,6'd0};
-    wire [11:0] filter_y_min = row_start ? row_y_px : 12'd0;
+    wire [11:0] filter_x_min = {tile_start_x,6'd0};
+    wire [11:0] filter_x_end = tile_end_x<pic_width_in_ctu ? {tile_end_x[5:0],6'd0} : eff_pic_w;
+    wire [11:0] filter_y_min = row_start ? row_y_px : {tile_start_y,6'd0};
     wire [11:0] filter_y_end = row_end && (eff_pic_h-row_y_px > 64) ?
-                               row_y_px+12'd64 : eff_pic_h;
+                               row_y_px+12'd64 : tile_end_y<pic_height_in_ctu ? {tile_end_y[5:0],6'd0} : eff_pic_h;
     wire [11:0] fill_rem_w = (eff_pic_w > {fill_ctu_x, 6'd0}) ? (eff_pic_w - {fill_ctu_x, 6'd0}) : 12'd64;
     wire [11:0] fill_rem_h = (eff_pic_h > {fill_ctu_y, 6'd0}) ? (eff_pic_h - {fill_ctu_y, 6'd0}) : 12'd64;
     wire [6:0]  fill_eff_w = (fill_rem_w >= 12'd64) ? 7'd64 : fill_rem_w[6:0];
@@ -675,9 +679,9 @@ module decoder_inloop_filters #(
         .ctu_valid      (filter_state == S_DB && !db_ctu_done),
         .ctu_ready      (),
         .ctu_addr       ({3'd0, bank_ctu_addr[proc_bank]}),
-        .ctu_x          ({4'd0, cur_ctu_x}),
-        .ctu_y          (row_start ? 10'd0 : {4'd0, cur_ctu_y}),
-        .frame_width_px (frame_width_px),
+        .ctu_x          ({4'd0,cur_ctu_x-tile_start_x}),
+        .ctu_y          (row_start ? 10'd0 : {4'd0,cur_ctu_y-tile_start_y}),
+        .frame_width_px (filter_x_end-filter_x_min),
         .frame_height_px(filter_y_end-filter_y_min),
         .cu_map_pred_mode (proc_cu_map_pred_mode),
         .cu_map_cbf_luma  (proc_cu_map_cbf_luma),
@@ -798,6 +802,8 @@ module decoder_inloop_filters #(
         .done             (stats_ctu_done),
         .ctu_x            (cur_ctu_x),
         .ctu_y            (cur_ctu_y),
+        .tile_start_x     (tile_start_x),.tile_start_y(tile_start_y),
+        .tile_end_x       (tile_end_x),.tile_end_y(tile_end_y),
         .frame_width_px   (frame_width_px),
         .frame_height_px  (filter_y_end),
         .ctu_qp           (bank_ctu_qp[proc_bank]),
@@ -815,7 +821,7 @@ module decoder_inloop_filters #(
         .rec_cr_resp_data (cr_rd_q),
         .org_u_resp_data  (orig_u_rd_q),
         .org_v_resp_data  (orig_v_rd_q),
-        .left_sao_valid   (cur_ctu_x > 0),
+        .left_sao_valid   (!col_start),
         .left_sao_type    (left_sao_type),
         .left_eo_class    (left_sao_eo_class),
         .left_eo_offset   (left_sao_eo_offset),
@@ -847,13 +853,13 @@ module decoder_inloop_filters #(
     wire [6:0]  cur_ctu_h_y   = (cur_rem_h_y >= 12'd64) ? 7'd64 : cur_rem_h_y[6:0];
     wire [5:0]  cur_ctu_w_c   = cur_ctu_w_y[6:1];
     wire [5:0]  cur_ctu_h_c   = cur_ctu_h_y[6:1];
-    wire        has_right_ctu = ({1'b0, cur_ctu_x} + 7'd1 < {1'b0, pic_width_in_ctu});
+    wire        has_right_ctu = ({1'b0, cur_ctu_x} + 7'd1 < tile_end_x);
     wire        cur_last_col  = !has_right_ctu;
     wire        cur_last_row  = row_end;
 
-    wire        nbr_tl_en     = sao_enable && (cur_ctu_x > 0) && (!row_start);
+    wire        nbr_tl_en     = sao_enable && (!col_start) && (!row_start);
     wire        nbr_top_en    = sao_enable && (!row_start);
-    wire        nbr_left_en   = sao_enable && (cur_ctu_x > 0);
+    wire        nbr_left_en   = sao_enable && (!col_start);
 
     wire [8:0]  neo_task_mask = {
         nbr_left_en && (left_sao_type[5:4] == 2'd1),
@@ -980,7 +986,7 @@ module decoder_inloop_filters #(
         reg [5:0]  rx, ry;
         reg [9:0]  bval;
 
-        pw_c     = (neo_comp == 2'd0) ? eff_pic_w : (eff_pic_w >> 1);
+        pw_c     = (neo_comp == 2'd0) ? filter_x_end : (filter_x_end >> 1);
         ph_c     = (neo_comp == 2'd0) ? filter_y_end : (filter_y_end >> 1);
         top_base = (neo_comp == 2'd0) ? ({6'd0, cur_ctu_x} << 6) : ({6'd0, cur_ctu_x} << 5);
         cx0      = (neo_comp == 2'd0) ? 6'd58 : 6'd26;
@@ -1011,7 +1017,7 @@ module decoder_inloop_filters #(
             tty  = (ti == 0) ? neo_ty_a : neo_ty_b;
             abx  = $signed({1'b0, (neo_comp == 2'd0) ? ({6'd0, neo_tgt_cx} << 6) : ({6'd0, neo_tgt_cx} << 5)}) + $signed({{5{ttx[7]}}, ttx});
             aby  = $signed({1'b0, (neo_comp == 2'd0) ? ({6'd0, neo_tgt_cy} << 6) : ({6'd0, neo_tgt_cy} << 5)}) + $signed({{5{tty[7]}}, tty});
-            oob  = (abx < 13'sd0) || (aby < $signed({1'b0,(neo_comp==0 ? filter_y_min : filter_y_min>>1)})) || (abx >= $signed({1'b0, pw_c})) || (aby >= $signed({1'b0, ph_c}));
+            oob  = (abx < $signed({1'b0,(neo_comp==0 ? filter_x_min : filter_x_min>>1)})) || (aby < $signed({1'b0,(neo_comp==0 ? filter_y_min : filter_y_min>>1)})) || (abx >= $signed({1'b0, pw_c})) || (aby >= $signed({1'b0, ph_c}));
             fram = 1'b0;
             rx   = 6'd0;
             ry   = 6'd0;
@@ -1342,14 +1348,15 @@ module decoder_inloop_filters #(
                                               : (({7'd0, cur_ctu_x} << 5) + {7'd0, em_x[4:0]});
     wire [11:0] em_abs_y  = (p1_comp == 2'd0) ? (({6'd0, cur_ctu_y} << 6) + {6'd0, em_y})
                                               : (({7'd0, cur_ctu_y} << 5) + {7'd0, em_y[4:0]});
-    wire [11:0] em_max_pic_x = (p1_comp == 2'd0) ? (eff_pic_w - 12'd1) : ((eff_pic_w >> 1) - 12'd1);
+    wire [11:0] em_min_pic_x = (p1_comp == 2'd0) ? filter_x_min : (filter_x_min>>1);
+    wire [11:0] em_max_pic_x = (p1_comp == 2'd0) ? (filter_x_end - 12'd1) : ((filter_x_end >> 1) - 12'd1);
     wire [11:0] em_min_pic_y = (p1_comp == 2'd0) ? filter_y_min : (filter_y_min>>1);
     wire [11:0] em_max_pic_y = (p1_comp == 2'd0) ? (filter_y_end - 12'd1) : ((filter_y_end >> 1) - 12'd1);
     wire        em_eo_pic_bnd =
-        (p1_ec == 2'd0 && (em_abs_x == 12'd0 || em_abs_x == em_max_pic_x)) ||
+        (p1_ec == 2'd0 && (em_abs_x == em_min_pic_x || em_abs_x == em_max_pic_x)) ||
         (p1_ec == 2'd1 && (em_abs_y == em_min_pic_y || em_abs_y == em_max_pic_y)) ||
         ((p1_ec == 2'd2 || p1_ec == 2'd3) &&
-         (em_abs_x == 12'd0 || em_abs_y == em_min_pic_y || em_abs_x == em_max_pic_x || em_abs_y == em_max_pic_y));
+         (em_abs_x == em_min_pic_x || em_abs_y == em_min_pic_y || em_abs_x == em_max_pic_x || em_abs_y == em_max_pic_y));
 
     wire [11:0] nbr_top_idx_y = ({6'd0, cur_ctu_x} << 6) + {6'd0, em_x};
     wire [10:0] nbr_top_idx_c = ({6'd0, cur_ctu_x} << 5) + {6'd0, em_x[4:0]};
@@ -1383,7 +1390,7 @@ module decoder_inloop_filters #(
         em_n1_comb = 10'd0;
         case (p1_ec)
             2'd0: begin // Horizontal: (x-1,y) and (x+1,y)
-                em_n0_comb = (em_x > 6'd0) ? win_m0 : ((cur_ctu_x > 0) ? nbr_left_y_0 : 10'd0);
+                em_n0_comb = (em_x > 6'd0) ? win_m0 : ((!col_start) ? nbr_left_y_0 : 10'd0);
                 em_n1_comb = (em_x < em_max_dim) ? p1_eo_win_m2 : 10'd0;
             end
             2'd1: begin // Vertical: (x,y-1) and (x,y+1)
@@ -1394,9 +1401,9 @@ module decoder_inloop_filters #(
                 if (em_x > 6'd0 && em_y > 6'd0)
                     em_n0_comb = win_t0;
                 else if (em_x == 6'd0 && em_y == 6'd0)
-                    em_n0_comb = (cur_ctu_x > 0 && !row_start) ? nbr_tl_val : 10'd0;
+                    em_n0_comb = (!col_start && !row_start) ? nbr_tl_val : 10'd0;
                 else if (em_x == 6'd0)
-                    em_n0_comb = (cur_ctu_x > 0) ? nbr_left_y_m1 : 10'd0;
+                    em_n0_comb = (!col_start) ? nbr_left_y_m1 : 10'd0;
                 else
                     em_n0_comb = (!row_start) ? nbr_top_x_m1 : 10'd0;
                 em_n1_comb = (em_x < em_max_dim && em_y < em_max_dim) ? p1_eo_win_b2 : 10'd0;
@@ -1412,7 +1419,7 @@ module decoder_inloop_filters #(
                 if (em_x > 6'd0 && em_y < em_max_dim)
                     em_n1_comb = win_b0;
                 else if (em_x == 6'd0 && em_y < em_max_dim)
-                    em_n1_comb = (cur_ctu_x > 0) ? nbr_left_y_p1 : 10'd0;
+                    em_n1_comb = (!col_start) ? nbr_left_y_p1 : 10'd0;
                 else
                     em_n1_comb = 10'd0;
             end
@@ -1668,6 +1675,15 @@ module decoder_inloop_filters #(
     //=========================================================================
     // Main FSM & 2-Slot Output Skid Buffer
     //=========================================================================
+    // Fill and dump advance on different handshakes.
+    tile_cursor #(.COLS(CTU_COLS),.ROWS((FRAME_HEIGHT+63)/64)) u_fill_grid(
+        .clk(clk),.rst_n(rst_n),.clear(1'b0),.advance(ctu_recon_done),
+        .xheads(xheads),.yheads(yheads),.x(fill_ctu_x),.y(fill_ctu_y));
+    tile_cursor #(.COLS(CTU_COLS),.ROWS((FRAME_HEIGHT+63)/64)) u_filter_grid(
+        .clk(clk),.rst_n(rst_n),.clear(1'b0),
+        .advance(filter_state==S_DUMP && dump_wait_drain && dump_last_drained),
+        .xheads(xheads),.yheads(yheads),.x(cur_ctu_x),.y(cur_ctu_y),
+        .tile_start_x(tile_start_x),.tile_start_y(tile_start_y),.tile_end_x(tile_end_x),.tile_end_y(tile_end_y));
     assign dump_last_drained = (!out_valid_r && !skid_valid_r);
     wire pre_out_push      = pre_out_valid && pre_out_ready;
     wire out_pop           = out_valid_r && out_ready;
@@ -1694,10 +1710,6 @@ module decoder_inloop_filters #(
             skid_comp_r            <= 2'd0;
             skid_abs_x_r           <= 12'd0;
             skid_abs_y_r           <= 12'd0;
-            cur_ctu_x              <= 0;
-            cur_ctu_y              <= 0;
-            fill_ctu_x             <= 0;
-            fill_ctu_y             <= 0;
             left_sao_type          <= 6'd0;
             left_sao_eo_class      <= 6'd0;
             left_sao_eo_offset     <= 75'd0;
@@ -1774,15 +1786,6 @@ module decoder_inloop_filters #(
                     bank_ctu_addr[fill_bank] <= ctu_addr;
                     bank_ctu_qp[fill_bank]   <= ctu_qp;
                     fill_bank                <= ~fill_bank;
-                    if (fill_ctu_x == pic_width_in_ctu - 6'd1) begin
-                        fill_ctu_x <= 0;
-                        if (fill_ctu_y == pic_height_in_ctu - 6'd1)
-                            fill_ctu_y <= 0;
-                        else
-                            fill_ctu_y <= fill_ctu_y + 1;
-                    end else begin
-                        fill_ctu_x <= fill_ctu_x + 1;
-                    end
                 end else begin
                     pixel_count <= pixel_count + 13'd1;
                 end
@@ -1893,8 +1896,7 @@ module decoder_inloop_filters #(
                         top_sao_eo_offset[cur_ctu_x] <= dump_eff_eo_off;
                         top_sao_band_pos[cur_ctu_x]  <= dump_eff_band_pos;
                         top_sao_bo_offset[cur_ctu_x] <= dump_eff_bo_off;
-                        if (cur_ctu_x == pic_width_in_ctu - 6'd1) begin
-                            cur_ctu_x              <= 0;
+                        if (cur_last_col) begin
                             left_sao_type          <= 6'd0;
                             left_sao_eo_class      <= 6'd0;
                             left_sao_eo_offset     <= 75'd0;
@@ -1905,12 +1907,7 @@ module decoder_inloop_filters #(
                             top_left_sao_eo_offset <= 75'd0;
                             top_left_sao_band_pos  <= 15'd0;
                             top_left_sao_bo_offset <= 60'd0;
-                            if (cur_ctu_y == pic_height_in_ctu - 6'd1)
-                                cur_ctu_y <= 0;
-                            else
-                                cur_ctu_y <= cur_ctu_y + 1;
                         end else begin
-                            cur_ctu_x              <= cur_ctu_x + 1;
                             left_sao_type          <= dump_eff_sao_type;
                             left_sao_eo_class      <= dump_eff_eo_class;
                             left_sao_eo_offset     <= dump_eff_eo_off;
@@ -1967,7 +1964,7 @@ module decoder_inloop_filters #(
     assign neo_protected = neo_reg==0 ? protect_corner :
         neo_reg==1 ? protect_top[cur_ctu_x][neo_owner[2:0]] : protect_left[neo_owner[5:3]];
 
-    wire [11:0] db_nbr_ctu_x = (db_wr_is_left_ctu && cur_ctu_x > 0) ? ({6'd0, cur_ctu_x} - 12'd1) : {6'd0, cur_ctu_x};
+    wire [11:0] db_nbr_ctu_x = (db_wr_is_left_ctu && !col_start) ? ({6'd0, cur_ctu_x} - 12'd1) : {6'd0, cur_ctu_x};
     wire [11:0] db_nbr_ctu_y = (db_wr_is_top_ctu  && !row_start) ? ({6'd0, cur_ctu_y} - 12'd1) : {6'd0, cur_ctu_y};
     wire [11:0] db_nbr_abs_x = (db_pix_wr_comp == 2'd0) ?
                                ((db_nbr_ctu_x << 6) + {6'd0, db_pix_wr_x[5:0]}) :
@@ -2157,4 +2154,67 @@ module deblock_motion_store (
             $fatal(1,"Motion bank released while still being filled");
     end
     // synthesis translate_on
+endmodule
+
+// Uniform spacing starts tile i at floor(i * extent / count). Evaluate
+// the boundary test incrementally during sequence startup. No divider.
+module tile_axis #(parameter EXTENT=2)(
+    input wire clk,rst_n,start,input wire [7:0] minus1,
+    output reg [63:0] heads
+);
+    reg [6:0] at;
+    reg [7:0] count,remainder;
+    wire [8:0] sum={1'b0,remainder}+count;
+    always @(posedge clk) begin
+        if(!rst_n || start) begin
+            heads<=64'd1; at<=1;
+            count<=minus1+1'b1; remainder<=minus1;
+        end else if(at<EXTENT) begin
+            heads[at[5:0]]<=sum>=EXTENT;
+            remainder<=sum>=EXTENT ? sum-EXTENT : sum;
+            at<=at+1'b1;
+        end
+    end
+endmodule
+
+// Independent cursors consume the same uniform grid at source replay,
+// reconstruction, filtering and delayed arithmetic coding rates.
+module tile_cursor #(parameter COLS=2,ROWS=2)(
+    input wire clk,rst_n,clear,advance,
+    input wire [63:0] xheads,yheads,
+    output reg [5:0] x,y,
+    output reg [5:0] tile_start_x,tile_start_y,
+    output wire [6:0] tile_end_x,tile_end_y,
+    output wire tile_last,
+    output wire [11:0] next_rs
+);
+    wire end_col=(x==COLS-1) || (xheads[x+6'd1]===1'b1);
+    wire end_row=(y==ROWS-1) || (yheads[y+6'd1]===1'b1);
+    assign tile_last=end_col && end_row;
+    wire [5:0] nx=!end_col ? x+1'b1 : !end_row ? tile_start_x :
+                         x==COLS-1 ? 0 : x+1'b1;
+    wire [5:0] ny=!end_col ? y : !end_row ? y+1'b1 : x!=COLS-1 ?
+                         tile_start_y : y==ROWS-1 ? 0 : y+1'b1;
+    assign next_rs=ny*COLS+nx;
+    function automatic [6:0] end_of_tile;
+        input [5:0] pos;
+        input [63:0] heads;
+        input integer extent;
+        integer k;
+        begin
+            end_of_tile=extent;
+            for(k=63;k>0;k=k-1)
+                if(k<extent && k>pos && heads[k]===1'b1) end_of_tile=k;
+        end
+    endfunction
+    assign tile_end_x=end_of_tile(x,xheads,COLS);
+    assign tile_end_y=end_of_tile(y,yheads,ROWS);
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin x<=0;y<=0;tile_start_x<=0;tile_start_y<=0; end
+        else if(clear) begin x<=0;y<=0;tile_start_x<=0;tile_start_y<=0; end
+        else if(advance) begin
+            x<=nx; y<=ny;
+            if(tile_last) begin tile_start_x<=nx;tile_start_y<=ny; end
+        end
+    end
 endmodule

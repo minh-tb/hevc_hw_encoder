@@ -89,6 +89,10 @@ module tb_phase5_upload;
         check('h40,8); check('h44,'h01010102);
         wr(0,1,1); // tiles + WPP is forbidden
         check('h48,1);
+        wr('h40,0,1);
+        wr('h44,'h00010000,15); // two columns cannot fit in this small wrapper
+        wr(0,1,1);
+        check('h48,1);
         wr('h40,3,1);
         wr('h44,0,15);
         wr(0,1,1);
