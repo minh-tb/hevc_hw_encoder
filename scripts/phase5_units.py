@@ -7,6 +7,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/'build_verilator/phase5/units'
 TESTS = {
+    'deblock/tb_phase5_motion_store': ['top/decoder_inloop_filters'],
     'deblock/tb_bs_bipred_offsets': ['inloop_filters/boundary_strength', 'inloop_filters/db_filter_luma',
                                      'inloop_filters/db_filter_chroma'],
     'mvp_predictor/tb_phase5_temporal': ['inter/mvp_predictor'],

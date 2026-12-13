@@ -104,36 +104,44 @@ python -B scripts/phase5_units.py --xsim
 
 ### Vivado 2026.1 OOC results
 
-**All 560,006 setup endpoints meet 150 MHz after synthesis. The design is 13,487 CLB LUTs over the xczu7ev capacity.** Physical implementation and routed timing remain unverified.
+**The final post-synthesis design meets 150 MHz with 0 failing setup endpoints and 29,388 CLB LUTs free on xczu7ev.** Physical implementation, routed timing and hold timing remain unverified.
 
-Both runs use `hevc_encoder_axi_top`, 128x128, `xczu7ev-ffvc1156-2-e`, and the unchanged `synth/hevc_encoder_top.xdc` with a 6.667 ns period and 0.200 ns setup uncertainty. No exception was added. The OOC report estimates routing and does not model clock insertion delay or skew. Larger picture sizes require new builds because memory depths depend on the dimensions.
+All three runs used `hevc_encoder_axi_top`, 128×128, `xczu7ev-ffvc1156-2-e`, and the unchanged `synth/hevc_encoder_top.xdc` with a 6.667 ns period and 0.200 ns setup uncertainty. No timing exception was added. The OOC report estimates routing and does not model clock insertion delay or skew. Larger picture sizes require separate builds because the memory depths depend on the dimensions.
 
-| Metric | Original 5G | After pipelining |
-|---|---:|---:|
-| WNS | -12.937 ns | +0.259 ns |
-| TNS | -5,738.476 ns | 0.000 ns |
-| Failing setup endpoints | 812 / 556,310 | 0 / 560,006 |
-| Unconstrained internal endpoints | 0 | 0 |
-| CLB LUTs (230,400 available) | 249,027 | 243,887 (105.85%) |
-| Registers (460,800 available) | 180,888 | 182,357 |
-| Latches | 0 | 0 |
-| BRAM tiles (312 available) | 85 | 85 |
-| DSPs (1,728 available) | 249 | 211 |
+| Metric | Original 5G | Timing fix (`b8eb149`) | Final |
+|---|---:|---:|---:|
+| WNS | -12.937 ns | +0.259 ns | **+0.423 ns** |
+| TNS | -5,738.476 ns | 0.000 ns | **0.000 ns** |
+| Failing setup endpoints | 812 / 556,310 | 0 / 560,006 | **0 / 473,497** |
+| Unconstrained internal endpoints | 0 | 0 | 0 |
+| CLB LUTs (230,400 available) | 249,027 | 243,887 | **201,012 (87.24%)** |
+| Registers (460,800 available) | 180,888 | 182,357 | 127,659 |
+| Latches | 0 | 0 | 0 |
+| BRAM tiles (312 available) | 85 | 85 | 85 |
+| DSPs (1,728 available) | 249 | 211 | 211 |
+
+#### What changed
 
 The original checkpoint had 528 failing motion predictor endpoints, 192 forward quantizer endpoints and 92 inverse quantizer endpoints. The longest path ran from the bottom-up state register through neighbor selection, distance scaling and candidate packing in 79 logic levels.
 
-- The top now issues one prediction request per search, captures its neighbor and collocated records and waits for `merge_valid_out` in normal, sub-PU and bottom-up searches. `PIPELINED=1` processes four temporal and four spatial vectors through one signed X/Y scaler. Standalone users retain the original direct mode.
-- Both quantizers prepare the per-TU multiplier one clock early. The inverse list lookup runs alongside RDOQ emission or transform-skip replay. The two-cycle coefficient interface is unchanged. Extending it changed overlapping intra decisions at QP 22, so the regression compares the encoded streams as well as the HM reconstructions.
-- The tightest paths now end at the prediction SRAM data inputs and the fractional-search SAD registers. All 35 endpoints below 0.300 ns have +0.259 ns slack.
+- The top issues one prediction request per search, captures neighbor and collocated records and waits for `merge_valid_out` in normal, sub-PU and bottom-up searches. `PIPELINED=1` processes four temporal and four spatial vectors through one signed X/Y scaler. Standalone users retain direct mode.
+- Both quantizers prepare the per-TU multiplier one clock early. The inverse list lookup runs alongside RDOQ emission or transform-skip replay. The two-cycle coefficient interface is unchanged. Extending it changed overlapping intra decisions at QP 22, so the regression compares encoded streams as well as HM reconstructions.
+- The deblocker stores one 73-bit motion tuple per PU in a 512-entry distributed RAM spanning two CTUs. Each 4×4 cell stores its owner's index. CBF and QP updates leave motion intact. Validity clears on bank retirement. The right column and bottom row remain available in parallel for neighbor snapshots. The integrated deblocker takes one additional clock per edge lookup.
+- The in-loop engine writes six pre-SAO border memories as each output step advances. A bank change exposes the new column after the last output drains. The final rows replace the line samples after the top-row taps have consumed them. The previous corner is captured before each overwrite. The in-loop block fell from 83,511 to 41,756 LUTs relative to `b8eb149`.
+- Fractional motion estimation captures the two list weights and enable at search issue. This keeps physical reference selection out of the blend and SAD path. The worst final setup path starts at `u_gop_controller/ref_l0_count_reg[0]` and ends at the enable of `u_inter_pred/best_amvp_cost_reg[0]`.
 
-The new run finished synthesis with zero errors, zero critical warnings and 369 synthesis warnings. The methodology report still lists 893 asynchronous-driver warnings (DPIR-2), 71 RAM timing advisories (SYNTH-6) and one control-set warning (ULMTCS-1).
+#### Verification
 
-The 19-case HM report matched `docs/phase5_integration.json` exactly. The 257-picture test reproduced the signed-off stream and every decoded sample. Directed tests compared 4,096 predictor requests and 4,096 quantizer input pairs, including 1,366 stalled cycles. All 14 legacy tests, XSim UVM, 10/10 RAL reset and bit-bash checks, and SHA-256 comparison of all 66 packaged files passed.
+The 19-case HM 18.0 results matched `docs/phase5_integration.json` exactly. The 257-picture test reproduced the signed-off stream and all decoded samples. Over the four integrated QPs the added edge lookup increased total cycles by 0.007% to 0.019% relative to `b8eb149`, with zero in-loop stalls. These measurements cover the three-frame Foreman fixture only.
 
-The largest block is `u_inloop_filters` at 83,511 LUTs, including 39,335 in deblocking. The fallback run for `xczu19eg-ffvb1517-2-e` stopped at `create_project` with Device 21-9575 and Coretcl 2-106. The selected BASIC license excludes this device. There is no second-device capacity or timing result.
+Directed tests compared 4,096 predictor requests, 4,096 quantizer input pairs and 2,816 paired motion-map reads. ModelSim checked all 6,144 golden deblock samples in both flat and indexed modes. The four-CTU in-loop test matched 24,576 samples including top, left and corner processing. All 14 legacy cases, XSim UVM, 10/10 RAL reset and bit-bash checks, and SHA-256 comparison of all 66 packaged files passed.
 
-`scripts/phase5_ooc.ps1` checks the timing summaries with `scripts/check_phase5_timing.py` and retains the larger-device fallback on LUT overflow. A fresh run writes to `build_verilator/phase5/ooc-<part>/`. The verification run used a separate directory to preserve the original checkpoint. Its local reports are under `build_verilator/timing/timing02/`, with log `build_verilator/timing/timing02.log` and checkpoint SHA-256 `e25e75e145443c95bd1d5a907dede26e5f3e5f49bc80e502288fd86028c38c8b`.
+The synthesis summary reported zero errors, zero critical warnings and 280 synthesis warnings. The methodology report lists 893 asynchronous driver warnings (DPIR-2), 134 distributed RAM mapping warnings (SYNTH-5), 71 RAM timing advisories (SYNTH-6) and one control-set warning (ULMTCS-1).
+
+The larger-device fallback is conditional on LUT overflow. The earlier over-capacity design triggered it, and Vivado BASIC rejected `xczu19eg-ffvb1517-2-e` at `create_project` (Device 21-9575 and Coretcl 2-106). The final design fits the xczu7ev synthesis budget, so the fallback no longer runs.
+
+`scripts/phase5_ooc.ps1` checks the timing summary with `scripts/check_phase5_timing.py`. The local reports and checkpoint are in `build_verilator/phase5/ooc-xczu7ev-ffvc1156-2-e/`. The final run was generated under `build_verilator/timing/area02/` and the original 5G reports were preserved in `build_verilator/timing/original-5g/`. The final checkpoint SHA-256 is `7bf3248bb4f6d9e48be9840d8498aae3f4592d0d9a4786a148308493ffa48b44`.
 
 ```powershell
-python -B scripts/check_phase5_timing.py build_verilator/timing/timing02/timing_summary_synth.rpt
+./scripts/phase5_ooc.ps1 -UseExistingSmall
 ```

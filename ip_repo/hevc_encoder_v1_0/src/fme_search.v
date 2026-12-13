@@ -332,6 +332,15 @@ module fme_search #(
     wire [255:0] h14,v14,hv14;
     wire [255:0] raw14=cur_sel==2 ? hv14 : cur_sel==1 ? v14 : h14;
     reg [255:0] l0_raw[0:3];
+    // The list and physical reference slots are fixed for one search.
+    // Resolve the two weights at issue, before the blend DSP and SAD.
+    reg [15:0] wp_tap_a, wp_tap_b;
+    reg wp_enable;
+    always @(posedge clk) if (state==S_IDLE && fme_start) begin
+        wp_tap_a <= eval_mode_in==2'd2 ? tap0 : tap_current;
+        wp_tap_b <= tap_current;
+        wp_enable <= weighted === 1'b1;
+    end
     wire [159:0] weighted_sad;
     wire bi_mode=mode_r==2;
     wire [PIXEL_WIDTH*16-1:0] h_out, v_out, hv_out;
@@ -370,7 +379,7 @@ module fme_search #(
     generate
         for (gp = 0; gp < 16; gp = gp + 1) begin : gen_bi_blend
             wp_blend unit_wp(.pred0(bi_mode ? l0_raw[tile_idx][16*gp +: 16] : raw14[16*gp +: 16]),
-                .pred1(raw14[16*gp +: 16]),.tap0(bi_mode ? tap0 : tap_current),.tap1(tap_current),
+                .pred1(raw14[16*gp +: 16]),.tap0(wp_tap_a),.tap1(wp_tap_b),
                 .bi(bi_mode),.pixel(weighted_sad[10*gp +: 10]));
             wire [PIXEL_WIDTH:0] sum_p = {1'b0, pred_l0_tile_cur[gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
                                          {1'b0, filter_selected [gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
@@ -378,7 +387,7 @@ module fme_search #(
             assign bi_avg_selected[gp*PIXEL_WIDTH +: PIXEL_WIDTH] = sum_p[PIXEL_WIDTH:1];
         end
     endgenerate
-    wire [PIXEL_WIDTH*16-1:0] sad_ref_in = weighted===1'b1 ? weighted_sad : (mode_r == 2'd2) ? bi_avg_selected : filter_selected;
+    wire [PIXEL_WIDTH*16-1:0] sad_ref_in = wp_enable ? weighted_sad : (mode_r == 2'd2) ? bi_avg_selected : filter_selected;
 
     wire        sad_valid_out;
     wire [11:0] tile_sad_val;

@@ -96,8 +96,8 @@ module tb_inloop_filters;
         logic [255:0]  cu_map_pred_mode;
         logic [255:0]  cu_map_cbf_luma;
         logic [255:0]  cu_map_cbf_chroma;
-        logic [767:0]  cu_map_ref_l0;
-        logic [767:0]  cu_map_ref_l1;
+        logic [1023:0] cu_map_ref_l0;
+        logic [1023:0] cu_map_ref_l1;
         logic [255:0]  cu_map_bi_pred;
         logic [4095:0] cu_map_mvx_l0;
         logic [4095:0] cu_map_mvy_l0;
@@ -114,8 +114,8 @@ module tb_inloop_filters;
         logic [15:0]   nbr_col_pred_mode  = 16'd0;
         logic [15:0]   nbr_col_cbf_luma   = 16'd0;
         logic [15:0]   nbr_col_cbf_chroma = 16'd0;
-        logic [47:0]   nbr_col_ref_l0     = 48'd0;
-        logic [47:0]   nbr_col_ref_l1     = 48'd0;
+        logic [63:0]   nbr_col_ref_l0     = 64'd0;
+        logic [63:0]   nbr_col_ref_l1     = 64'd0;
         logic [15:0]   nbr_col_bi_pred    = 16'd0;
         logic [255:0]  nbr_col_mvx_l0     = 256'd0;
         logic [255:0]  nbr_col_mvy_l0     = 256'd0;
@@ -126,8 +126,8 @@ module tb_inloop_filters;
         logic [15:0]   nbr_row_pred_mode  = 16'd0;
         logic [15:0]   nbr_row_cbf_luma   = 16'd0;
         logic [15:0]   nbr_row_cbf_chroma = 16'd0;
-        logic [47:0]   nbr_row_ref_l0     = 48'd0;
-        logic [47:0]   nbr_row_ref_l1     = 48'd0;
+        logic [63:0]   nbr_row_ref_l0     = 64'd0;
+        logic [63:0]   nbr_row_ref_l1     = 64'd0;
         logic [15:0]   nbr_row_bi_pred    = 16'd0;
         logic [255:0]  nbr_row_mvx_l0     = 256'd0;
         logic [255:0]  nbr_row_mvy_l0     = 256'd0;
@@ -142,8 +142,8 @@ module tb_inloop_filters;
                 cu_map_pred_mode[i]  = cu_map[i].mode;
                 cu_map_cbf_luma[i]   = cu_map[i].cbfl;
                 cu_map_cbf_chroma[i] = cu_map[i].cbfc;
-                cu_map_ref_l0[i*3 +: 3]     = cu_map[i].refl0;
-                cu_map_ref_l1[i*3 +: 3]     = cu_map[i].refl1;
+                cu_map_ref_l0[i*4 +: 4]     = {1'b0,cu_map[i].refl0};
+                cu_map_ref_l1[i*4 +: 4]     = {1'b0,cu_map[i].refl1};
                 cu_map_bi_pred[i]    = cu_map[i].bip;
                 cu_map_mvx_l0[i*16 +: 16]   = cu_map[i].mvl0x;
                 cu_map_mvy_l0[i*16 +: 16]   = cu_map[i].mvl0y;
@@ -187,6 +187,10 @@ module tb_inloop_filters;
         end
 
         deblock_top u_deblock (
+            .motion_p_idx(), .motion_q_idx(), .motion_p(73'd0), .motion_q(73'd0),
+            .cu_map_tu_edge_hor(cu_map_edge_hor), .cu_map_tu_edge_ver(cu_map_edge_ver),
+            .nbr_col_tu_edge_hor(nbr_col_edge_hor),
+            .pps_cb_qp_offset(5'sd0), .pps_cr_qp_offset(5'sd0),
             .clk(clk), .rst_n(rst_n),
             .ctu_valid(db_in_valid), .ctu_ready(),
             .ctu_addr(16'd41), .ctu_x(10'd576), .ctu_y(10'd128),
@@ -333,7 +337,7 @@ module tb_inloop_filters;
         logic        dut_map_update_cbf, dut_map_update_pred_mode;
         logic [5:0]  dut_map_update_qp;
         logic [15:0] dut_map_update_mvx, dut_map_update_mvy;
-        logic [2:0]  dut_map_update_ref_l0, dut_map_update_ref_l1;
+        logic [3:0]  dut_map_update_ref_l0, dut_map_update_ref_l1;
         logic        dut_map_update_bi_pred;
         wire         dut_out_valid;
         logic        dut_out_ready;
@@ -376,6 +380,12 @@ module tb_inloop_filters;
             .map_update_qp(dut_map_update_qp),
             .map_update_mvx(dut_map_update_mvx),
             .map_update_mvy(dut_map_update_mvy),
+            .map_update_mvx_l1(16'd0), .map_update_mvy_l1(16'd0),
+            .beta_offset_div2(4'sd0), .tc_offset_div2(4'sd0),
+            .pps_cb_qp_offset(5'sd0), .pps_cr_qp_offset(5'sd0),
+            .map_update_rect_en(1'b0), .map_update_w_4x4(5'd0), .map_update_h_4x4(5'd0),
+            .map_update_no_tu_ver(1'b0), .map_update_no_tu_hor(1'b0),
+            .out_sao_merge_left(), .out_sao_merge_up(),
             .map_update_ref_l0(dut_map_update_ref_l0),
             .map_update_ref_l1(dut_map_update_ref_l1),
             .map_update_bi_pred(dut_map_update_bi_pred),
@@ -618,15 +628,15 @@ module tb_inloop_filters;
                         endcase
                     end else if (p2_chk_buf_is_vert || p2_chk_buf_corner) begin
                         case (p2_chk_buf_comp)
-                            2'd0: observed_buf = u_dut_inloop.col_buf_luma[p2_chk_buf_y[5:0]][p2_chk_buf_x - 6'd58];
-                            2'd1: observed_buf = u_dut_inloop.col_buf_cb[p2_chk_buf_y[4:0]][p2_chk_buf_x[4:0] - 5'd26];
-                            default: observed_buf = u_dut_inloop.col_buf_cr[p2_chk_buf_y[4:0]][p2_chk_buf_x[4:0] - 5'd26];
+                            2'd0: observed_buf = u_dut_inloop.col_buf_luma[u_dut_inloop.col_y_addr(u_dut_inloop.proc_bank,p2_chk_buf_y[5:0],p2_chk_buf_x - 6'd58)];
+                            2'd1: observed_buf = u_dut_inloop.col_buf_cb[u_dut_inloop.col_c_addr(u_dut_inloop.proc_bank,p2_chk_buf_y[4:0],p2_chk_buf_x[4:0] - 5'd26)];
+                            default: observed_buf = u_dut_inloop.col_buf_cr[u_dut_inloop.col_c_addr(u_dut_inloop.proc_bank,p2_chk_buf_y[4:0],p2_chk_buf_x[4:0] - 5'd26)];
                         endcase
                     end else begin
                         case (p2_chk_buf_comp)
-                            2'd0: observed_buf = u_dut_inloop.line_buf_luma[p2_chk_buf_y - 6'd59][({7'd0, p2_chk_buf_nbr_cx} << 6) + {1'b0, p2_chk_buf_x[5:0]}];
-                            2'd1: observed_buf = u_dut_inloop.line_buf_cb[p2_chk_buf_y[4:0] - 5'd29][({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]}];
-                            default: observed_buf = u_dut_inloop.line_buf_cr[p2_chk_buf_y[4:0] - 5'd29][({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]}];
+                            2'd0: observed_buf = u_dut_inloop.line_buf_luma[u_dut_inloop.line_y_addr(p2_chk_buf_y - 6'd59,({7'd0, p2_chk_buf_nbr_cx} << 6) + {1'b0, p2_chk_buf_x[5:0]})];
+                            2'd1: observed_buf = u_dut_inloop.line_buf_cb[u_dut_inloop.line_c_addr(p2_chk_buf_y[4:0] - 5'd29,({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]})];
+                            default: observed_buf = u_dut_inloop.line_buf_cr[u_dut_inloop.line_c_addr(p2_chk_buf_y[4:0] - 5'd29,({6'd0, p2_chk_buf_nbr_cx} << 5) + {1'b0, p2_chk_buf_x[4:0]})];
                         endcase
                     end
                     if (observed_buf !== p2_chk_buf_val) begin
@@ -655,14 +665,14 @@ module tb_inloop_filters;
                                 u_dut_inloop.cr_ram_0[{r_i[4:0], c_i[4:0]}];
                         end
                     for (r_i = 0; r_i < 64; r_i++) begin
-                        p2_nbr_left_y[r_i] = u_dut_inloop.col_buf_luma[r_i][5];
-                        p2_nbr_top_y[r_i]  = u_dut_inloop.line_buf_luma[4][(p2_cur_cx << 6) + r_i];
+                        p2_nbr_left_y[r_i] = u_dut_inloop.col_buf_luma[u_dut_inloop.col_y_addr(u_dut_inloop.proc_bank,r_i,5)];
+                        p2_nbr_top_y[r_i]  = u_dut_inloop.line_buf_luma[u_dut_inloop.line_y_addr(4,(p2_cur_cx << 6) + r_i)];
                     end
                     for (r_i = 0; r_i < 32; r_i++) begin
-                        p2_nbr_left_cb[r_i] = u_dut_inloop.col_buf_cb[r_i][5];
-                        p2_nbr_left_cr[r_i] = u_dut_inloop.col_buf_cr[r_i][5];
-                        p2_nbr_top_cb[r_i]  = u_dut_inloop.line_buf_cb[2][(p2_cur_cx << 5) + r_i];
-                        p2_nbr_top_cr[r_i]  = u_dut_inloop.line_buf_cr[2][(p2_cur_cx << 5) + r_i];
+                        p2_nbr_left_cb[r_i] = u_dut_inloop.col_buf_cb[u_dut_inloop.col_c_addr(u_dut_inloop.proc_bank,r_i,5)];
+                        p2_nbr_left_cr[r_i] = u_dut_inloop.col_buf_cr[u_dut_inloop.col_c_addr(u_dut_inloop.proc_bank,r_i,5)];
+                        p2_nbr_top_cb[r_i]  = u_dut_inloop.line_buf_cb[u_dut_inloop.line_c_addr(2,(p2_cur_cx << 5) + r_i)];
+                        p2_nbr_top_cr[r_i]  = u_dut_inloop.line_buf_cr[u_dut_inloop.line_c_addr(2,(p2_cur_cx << 5) + r_i)];
                     end
                     p2_nbr_tl_y  = u_dut_inloop.corner_buf_luma[4][5];
                     p2_nbr_tl_cb = u_dut_inloop.corner_buf_cb[2][5];
@@ -842,8 +852,8 @@ module tb_inloop_filters;
                 dut_map_update_qp = 6'd29;
                 dut_map_update_mvx = 16'd0;
                 dut_map_update_mvy = 16'd0;
-                dut_map_update_ref_l0 = 3'd0;
-                dut_map_update_ref_l1 = 3'd0;
+                dut_map_update_ref_l0 = 4'd0;
+                dut_map_update_ref_l1 = 4'd0;
                 dut_map_update_bi_pred = 1'b0;
                 dut_out_ready  = 1'b1;
                 dut_sao_enable = 1'b1;

@@ -11,7 +11,7 @@
 `define PIXEL_WIDTH 10
 `endif
 
-module tb_deblock;
+module tb_deblock #(parameter INDEXED_MOTION = 0);
 
     // DUT Ports
     logic         clk;
@@ -30,8 +30,8 @@ module tb_deblock;
     logic [15:0][15:0]       cu_map_pred_mode;
     logic [15:0][15:0]       cu_map_cbf_luma;
     logic [15:0][15:0]       cu_map_cbf_chroma;
-    logic [15:0][15:0][2:0]  cu_map_ref_l0;
-    logic [15:0][15:0][2:0]  cu_map_ref_l1;
+    logic [15:0][15:0][3:0]  cu_map_ref_l0;
+    logic [15:0][15:0][3:0]  cu_map_ref_l1;
     logic [15:0][15:0]       cu_map_bi_pred;
     logic [15:0][15:0][15:0] cu_map_mvx_l0;
     logic [15:0][15:0][15:0] cu_map_mvy_l0;
@@ -67,8 +67,8 @@ module tb_deblock;
     logic [15:0]  nbr_col_pred_mode;
     logic [15:0]  nbr_col_cbf_luma;
     logic [15:0]  nbr_col_cbf_chroma;
-    logic [47:0]  nbr_col_ref_l0;
-    logic [47:0]  nbr_col_ref_l1;
+    logic [63:0]  nbr_col_ref_l0;
+    logic [63:0]  nbr_col_ref_l1;
     logic [15:0]  nbr_col_bi_pred;
     logic [255:0] nbr_col_mvx_l0;
     logic [255:0] nbr_col_mvy_l0;
@@ -80,8 +80,8 @@ module tb_deblock;
     logic [15:0]  nbr_row_pred_mode;
     logic [15:0]  nbr_row_cbf_luma;
     logic [15:0]  nbr_row_cbf_chroma;
-    logic [47:0]  nbr_row_ref_l0;
-    logic [47:0]  nbr_row_ref_l1;
+    logic [63:0]  nbr_row_ref_l0;
+    logic [63:0]  nbr_row_ref_l1;
     logic [15:0]  nbr_row_bi_pred;
     logic [255:0] nbr_row_mvx_l0;
     logic [255:0] nbr_row_mvy_l0;
@@ -98,8 +98,29 @@ module tb_deblock;
     logic         pix_wr_is_vert;
     logic         pix_wr_corner;
 
-    // Instantiation
-    deblock_top dut (.*);
+    // Drive the same reference map through the synchronous motion port
+    // for the indexed test. The flat test uses the original parallel port.
+    wire [7:0] motion_p_idx, motion_q_idx;
+    reg [72:0] motion_p, motion_q;
+    function automatic [72:0] motion_at(input [7:0] idx);
+        reg [3:0] y,x;
+        begin
+            {y,x}=idx;
+            motion_at={cu_map_ref_l0[y][x],cu_map_ref_l1[y][x],cu_map_bi_pred[y][x],
+                       cu_map_mvx_l0[y][x],cu_map_mvy_l0[y][x],
+                       cu_map_mvx_l1[y][x],cu_map_mvy_l1[y][x]};
+        end
+    endfunction
+    always @(posedge clk) begin
+        motion_p <= motion_at(motion_p_idx);
+        motion_q <= motion_at(motion_q_idx);
+    end
+
+    deblock_top #(.INDEXED_MOTION(INDEXED_MOTION)) dut (
+        .cu_map_tu_edge_hor(cu_map_edge_hor), .cu_map_tu_edge_ver(cu_map_edge_ver),
+        .nbr_col_tu_edge_hor(nbr_col_edge_hor),
+        .pps_cb_qp_offset(5'sd0), .pps_cr_qp_offset(5'sd0), .*
+    );
 
     // Clock Generation
     initial begin
@@ -269,7 +290,7 @@ module tb_deblock;
         
         $fclose(fd);
         if (mismatch_cnt == 0) $display("[PASS] Memory perfectly matches Golden HM Reference. (%0d matches)", match_cnt);
-        else                   $display("[FAIL] Found %0d mismatches and %0d matches in output.", mismatch_cnt, match_cnt);
+        else                   $fatal(1,"[FAIL] Found %0d mismatches and %0d matches in output.", mismatch_cnt, match_cnt);
     endtask
 
     // Fallback Randomizer

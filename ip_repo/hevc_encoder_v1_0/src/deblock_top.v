@@ -14,7 +14,9 @@
 `include "parameter_pkg.vh"
 `include "hevc_interfaces.vh"
 
-module deblock_top (
+module deblock_top #(
+    parameter INDEXED_MOTION = 0
+) (
     input  wire         clk,
     input  wire         rst_n,
 
@@ -123,7 +125,11 @@ module deblock_top (
     //=========================================================================
     // Done signal
     //=========================================================================
-    output reg            ctu_done          // pulse when CTU deblocking complete
+    output reg            ctu_done,         // pulse when CTU deblocking complete
+    // In indexed mode, P/Q address a synchronous per-PU motion store.
+    // Standalone users retain the original flat CU maps.
+    output wire [7:0]     motion_p_idx, motion_q_idx,
+    input  wire [72:0]    motion_p, motion_q
 );
 
     //-------------------------------------------------------------------------
@@ -150,7 +156,9 @@ module deblock_top (
         S_NEXT_EDGE   = 4'd6,   // advance to next edge
         S_NEXT_PASS   = 4'd7,   // advance to next pass
         S_DONE        = 4'd8,
-        S_BS_EVAL     = 4'd10;  // registered BS evaluation after 256:1 cu_map_* mux
+        S_BS_EVAL     = 4'd10,
+        S_BS_LOOKUP   = 4'd11;
+    localparam [3:0] S_BS_FIRST = INDEXED_MOTION ? S_BS_LOOKUP : S_BS_REQ;
 
     reg [3:0]    state;
     reg [2:0]    pass;            // current processing pass (0..5)
@@ -267,6 +275,20 @@ module deblock_top (
     assign q_col = edge_col_cu;
     assign q_row = edge_row_cu;
 
+    assign motion_p_idx = {p_row,p_col};
+    assign motion_q_idx = {q_row,q_col};
+    // Tuple order is shared with decoder_inloop_filters.map_motion.
+    wire [72:0] local_p = INDEXED_MOTION ? motion_p : {
+        cu_map_ref_l0[motion_p_idx*4 +: 4], cu_map_ref_l1[motion_p_idx*4 +: 4],
+        cu_map_bi_pred[motion_p_idx],
+        cu_map_mvx_l0[motion_p_idx*16 +: 16], cu_map_mvy_l0[motion_p_idx*16 +: 16],
+        cu_map_mvx_l1[motion_p_idx*16 +: 16], cu_map_mvy_l1[motion_p_idx*16 +: 16]};
+    wire [72:0] local_q = INDEXED_MOTION ? motion_q : {
+        cu_map_ref_l0[motion_q_idx*4 +: 4], cu_map_ref_l1[motion_q_idx*4 +: 4],
+        cu_map_bi_pred[motion_q_idx],
+        cu_map_mvx_l0[motion_q_idx*16 +: 16], cu_map_mvy_l0[motion_q_idx*16 +: 16],
+        cu_map_mvx_l1[motion_q_idx*16 +: 16], cu_map_mvy_l1[motion_q_idx*16 +: 16]};
+
     // Multiplex P-side and Q-side metadata:
     // When is_corner_stage: P-side comes from nbr_row (edge_stage 0) or nbr_col (edge_stage 1), Q-side from nbr_col
     // When is_ctu_boundary: P-side comes from left neighbor column cache (is_vert) or top neighbor row cache (!is_vert)
@@ -298,55 +320,55 @@ module deblock_top (
                                  ((edge_stage == 1'b0) ? nbr_row_ref_l0[15*4 +: 4] : nbr_col_ref_l0[p_row*4 +: 4]) :
                                  (is_ctu_boundary ?
                                   (is_vert ? nbr_col_ref_l0[p_row*4 +: 4] : nbr_row_ref_l0[p_col*4 +: 4]) :
-                                  cu_map_ref_l0[((p_row*16)+p_col)*4 +: 4]);
+                                  local_p[72:69]);
 
     wire [3:0]  p_ref_l1_sel   = is_corner_stage ?
                                  ((edge_stage == 1'b0) ? nbr_row_ref_l1[15*4 +: 4] : nbr_col_ref_l1[p_row*4 +: 4]) :
                                  (is_ctu_boundary ?
                                   (is_vert ? nbr_col_ref_l1[p_row*4 +: 4] : nbr_row_ref_l1[p_col*4 +: 4]) :
-                                  cu_map_ref_l1[((p_row*16)+p_col)*4 +: 4]);
+                                  local_p[68:65]);
 
     wire        p_bi_pred_sel  = is_corner_stage ?
                                  ((edge_stage == 1'b0) ? nbr_row_bi_pred[15] : nbr_col_bi_pred[p_row]) :
                                  (is_ctu_boundary ?
                                   (is_vert ? nbr_col_bi_pred[p_row] : nbr_row_bi_pred[p_col]) :
-                                  cu_map_bi_pred[(p_row*16)+p_col]);
+                                  local_p[64]);
 
     wire signed [15:0] p_mvx_l0_sel = is_corner_stage ?
                                       ((edge_stage == 1'b0) ? nbr_row_mvx_l0[15*16 +: 16] : nbr_col_mvx_l0[p_row*16 +: 16]) :
                                       (is_ctu_boundary ?
                                        (is_vert ? nbr_col_mvx_l0[p_row*16 +: 16] : nbr_row_mvx_l0[p_col*16 +: 16]) :
-                                       cu_map_mvx_l0[((p_row*16)+p_col)*16 +: 16]);
+                                       local_p[63:48]);
 
     wire signed [15:0] p_mvy_l0_sel = is_corner_stage ?
                                       ((edge_stage == 1'b0) ? nbr_row_mvy_l0[15*16 +: 16] : nbr_col_mvy_l0[p_row*16 +: 16]) :
                                       (is_ctu_boundary ?
                                        (is_vert ? nbr_col_mvy_l0[p_row*16 +: 16] : nbr_row_mvy_l0[p_col*16 +: 16]) :
-                                       cu_map_mvy_l0[((p_row*16)+p_col)*16 +: 16]);
+                                       local_p[47:32]);
 
     wire signed [15:0] p_mvx_l1_sel = is_corner_stage ?
                                       ((edge_stage == 1'b0) ? nbr_row_mvx_l1[15*16 +: 16] : nbr_col_mvx_l1[p_row*16 +: 16]) :
                                       (is_ctu_boundary ?
                                        (is_vert ? nbr_col_mvx_l1[p_row*16 +: 16] : nbr_row_mvx_l1[p_col*16 +: 16]) :
-                                       cu_map_mvx_l1[((p_row*16)+p_col)*16 +: 16]);
+                                       local_p[31:16]);
 
     wire signed [15:0] p_mvy_l1_sel = is_corner_stage ?
                                       ((edge_stage == 1'b0) ? nbr_row_mvy_l1[15*16 +: 16] : nbr_col_mvy_l1[p_row*16 +: 16]) :
                                       (is_ctu_boundary ?
                                        (is_vert ? nbr_col_mvy_l1[p_row*16 +: 16] : nbr_row_mvy_l1[p_col*16 +: 16]) :
-                                       cu_map_mvy_l1[((p_row*16)+p_col)*16 +: 16]);
+                                       local_p[15:0]);
 
     wire        q_is_intra_sel = is_corner_stage ? nbr_col_pred_mode[q_row] : cu_map_pred_mode[(q_row*16)+q_col];
     wire [5:0]  q_qp_sel       = is_corner_stage ? nbr_col_qp[q_row*6 +: 6] : cu_map_qp[((q_row*16)+q_col)*6 +: 6];
     wire        q_cbf_l_sel    = is_corner_stage ? nbr_col_cbf_luma[q_row] : cu_map_cbf_luma[(q_row*16)+q_col];
     wire        q_cbf_c_sel    = is_corner_stage ? nbr_col_cbf_chroma[q_row] : cu_map_cbf_chroma[(q_row*16)+q_col];
-    wire [3:0]  q_ref_l0_sel   = is_corner_stage ? nbr_col_ref_l0[q_row*4 +: 4] : cu_map_ref_l0[((q_row*16)+q_col)*4 +: 4];
-    wire [3:0]  q_ref_l1_sel   = is_corner_stage ? nbr_col_ref_l1[q_row*4 +: 4] : cu_map_ref_l1[((q_row*16)+q_col)*4 +: 4];
-    wire        q_bi_pred_sel  = is_corner_stage ? nbr_col_bi_pred[q_row] : cu_map_bi_pred[(q_row*16)+q_col];
-    wire signed [15:0] q_mvx_l0_sel = is_corner_stage ? nbr_col_mvx_l0[q_row*16 +: 16] : cu_map_mvx_l0[((q_row*16)+q_col)*16 +: 16];
-    wire signed [15:0] q_mvy_l0_sel = is_corner_stage ? nbr_col_mvy_l0[q_row*16 +: 16] : cu_map_mvy_l0[((q_row*16)+q_col)*16 +: 16];
-    wire signed [15:0] q_mvx_l1_sel = is_corner_stage ? nbr_col_mvx_l1[q_row*16 +: 16] : cu_map_mvx_l1[((q_row*16)+q_col)*16 +: 16];
-    wire signed [15:0] q_mvy_l1_sel = is_corner_stage ? nbr_col_mvy_l1[q_row*16 +: 16] : cu_map_mvy_l1[((q_row*16)+q_col)*16 +: 16];
+    wire [3:0]  q_ref_l0_sel   = is_corner_stage ? nbr_col_ref_l0[q_row*4 +: 4] : local_q[72:69];
+    wire [3:0]  q_ref_l1_sel   = is_corner_stage ? nbr_col_ref_l1[q_row*4 +: 4] : local_q[68:65];
+    wire        q_bi_pred_sel  = is_corner_stage ? nbr_col_bi_pred[q_row] : local_q[64];
+    wire signed [15:0] q_mvx_l0_sel = is_corner_stage ? nbr_col_mvx_l0[q_row*16 +: 16] : local_q[63:48];
+    wire signed [15:0] q_mvy_l0_sel = is_corner_stage ? nbr_col_mvy_l0[q_row*16 +: 16] : local_q[47:32];
+    wire signed [15:0] q_mvx_l1_sel = is_corner_stage ? nbr_col_mvx_l1[q_row*16 +: 16] : local_q[31:16];
+    wire signed [15:0] q_mvy_l1_sel = is_corner_stage ? nbr_col_mvy_l1[q_row*16 +: 16] : local_q[15:0];
 
     //-------------------------------------------------------------------------
     // boundary_strength instance (1-cycle pipelined inputs for 180 MHz timing)
@@ -515,9 +537,10 @@ module deblock_top (
                         sample_grp   <= 3'd0;
                         req_cnt      <= 3'd0;
                         resp_cnt     <= 3'd0;
-                        state        <= S_BS_REQ;
+                        state        <= S_BS_FIRST;
                     end
                 end
+                S_BS_LOOKUP: state <= S_BS_REQ;
                 S_BS_REQ: begin
                     bs_in_valid        <= 1'b0;
                     bs_out_ready       <= 1'b1;
@@ -557,16 +580,16 @@ module deblock_top (
                         if (!is_vert && is_corner_stage) begin
                             is_corner_stage <= 1'b0;
                             edge_pos        <= 4'd0;
-                            state           <= S_BS_REQ;
+                            state           <= S_BS_FIRST;
                         end else if (edge_pos < (is_vert ? max_pos : max_col_pos)) begin
                             edge_pos <= edge_pos + 4'd1;
-                            state    <= S_BS_REQ;
+                            state    <= S_BS_FIRST;
                         end else begin
                             edge_pos <= 4'd0;
                             if (edge_stage < max_edge_stage) begin
                                 edge_stage      <= edge_stage + 3'd1;
                                 is_corner_stage <= (!is_vert && has_left_neighbor);
-                                state           <= S_BS_REQ;
+                                state           <= S_BS_FIRST;
                             end else begin
                                 state <= S_NEXT_PASS;
                             end
@@ -725,22 +748,22 @@ module deblock_top (
                 S_NEXT_EDGE: begin
                     if (is_chroma && (sample_grp < 3'd3)) begin
                         sample_grp <= sample_grp + 3'd1;
-                        state      <= S_BS_REQ;
+                        state      <= S_BS_FIRST;
                     end else begin
                         sample_grp <= 3'd0;
                         if (!is_vert && is_corner_stage) begin
                             is_corner_stage <= 1'b0;
                             edge_pos        <= 4'd0;
-                            state           <= S_BS_REQ;
+                            state           <= S_BS_FIRST;
                         end else if (edge_pos < (is_vert ? max_pos : max_col_pos)) begin
                             edge_pos <= edge_pos + 4'd1;
-                            state    <= S_BS_REQ;
+                            state    <= S_BS_FIRST;
                         end else begin
                             edge_pos <= 4'd0;
                             if (edge_stage < max_edge_stage) begin
                                 edge_stage      <= edge_stage + 3'd1;
                                 is_corner_stage <= (!is_vert && has_left_neighbor);
-                                state           <= S_BS_REQ;
+                                state           <= S_BS_FIRST;
                             end else begin
                                 state <= S_NEXT_PASS;
                             end
@@ -758,7 +781,7 @@ module deblock_top (
                         is_corner_stage <= (!next_is_vert && has_left_neighbor);
                         edge_pos        <= 4'd0;
                         sample_grp      <= 3'd0;
-                        state           <= S_BS_REQ;
+                        state           <= S_BS_FIRST;
                     end
                 end
                 S_DONE: begin
