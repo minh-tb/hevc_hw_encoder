@@ -1,0 +1,969 @@
+{
+  "streams": {
+    "legacy22": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 4426,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "d419446a8845f2881f3042e7f6d3c9844acd594135565db8f411decbf70ff393",
+      "reconstruction_sha256": "de6a01732be1c8cc51f1fca9f04d604a70b552effb0362ae20040efd4c207ad6",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "legacy27": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 2359,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "b1d2cdd0f59bf38746a9a11dd28911fb0c11fabaae0533d2dcdefc1cb0b9869b",
+      "reconstruction_sha256": "4d4a146194a161de2fab16a9544358264507fb8632573dd691c5096bee2c4882",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "legacy32": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 1370,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "ced12f0e555fa10e16cb18de3a9c6c643a908bdcc538052f856ec0613b365eb9",
+      "reconstruction_sha256": "5d9cf29cd5f794bb778ed238ab1683ba99d2be4ffbec61e4d3056d79f298119d",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "legacy37": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 748,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "3f06de5ea60fa30e75d1dabd91270dff0a18a59b3e4e6e4c81cfe01eb80d695c",
+      "reconstruction_sha256": "1b9dd82f9827976c1c8844a793ebfcd035c827caaeaab656ced9c9f05f9964dd",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "exact": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 54278,
+      "max_diff": 0,
+      "source_exact": true,
+      "stream_sha256": "5a5f354eb93e646721ffdf2c5f6d5cb96b7acea04e31b3dfd0253d799f62caae",
+      "reconstruction_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "adaptive": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 2350,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "5dd7343ee71d0e01741234d83830042a8de1a8b5ff569691c45ee472d1b1bafe",
+      "reconstruction_sha256": "a704e8f62584614574460654748dfa9130b3ddda39ad28309fd32c98f3d47ccd",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "independent": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 2639,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "679088727e40d27e07c8ecb9420e13ae2afdf6569844d89bbb9aed949ef5f93b",
+      "reconstruction_sha256": "66c2491ae56a26378699371ced371014233f34399bbc773c27d480d989923e09",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "dependent": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 2722,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "09f8d9f602f09189c1e787ad319bd760615a77c4088be6e1ea30057ee18b3b41",
+      "reconstruction_sha256": "92c72bd7fc0fdc8521cd1715602caa329262301a1c83b948012e19a263c55be2",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "exact_dep": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 54304,
+      "max_diff": 0,
+      "source_exact": true,
+      "stream_sha256": "bf309d4d1d19206d5a087e970f94f452aef01b31bd14e92f72ed8fe3e811962e",
+      "reconstruction_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "wpp": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 4503,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "d42b919961982a8f330d7a3f012fd36fcee39519c9eb1c3c8a4df2826ac6203b",
+      "reconstruction_sha256": "de6a01732be1c8cc51f1fca9f04d604a70b552effb0362ae20040efd4c207ad6",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "wpp_dep": {
+      "dimensions": [
+        128,
+        128
+      ],
+      "frames": 3,
+      "bytes": 4096,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "2c563a3e5eb99fbf9510371c2967eba0781fd5c6a3d56fba46f51b6b7d84eea7",
+      "reconstruction_sha256": "7aca03355da05d96385291e74ddcfabe0330aa0305b8ccbabdc8443474105716",
+      "source_sha256": "b809b414253d8e625aa7fe85c4bfa97975f65ee45dc5b582db4960e09ab4791e"
+    },
+    "tiles": {
+      "dimensions": [
+        512,
+        256
+      ],
+      "frames": 3,
+      "bytes": 8461,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "a139aa4a4765431b4c5adc7a0aa7b8b346569401a0e3b23e608b3f15e28e7e82",
+      "reconstruction_sha256": "60f15417931bd6881308b4f6a643ebd4eda0f974699ba4c3146e8684e4ef7cbf",
+      "source_sha256": "a11c90e146ad56099552ed88f7caba6aa2e78e7aa290b595681367ed361cc0a9"
+    },
+    "grid": {
+      "dimensions": [
+        512,
+        256
+      ],
+      "frames": 1,
+      "bytes": 5497,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "f191cd8fdfb09784a94c7f48c3b1a593a8ca8b57af8c2691a8d603516d16593e",
+      "reconstruction_sha256": "c29522ee46ca95a3f6960b4afb478de7b032afad830134772c4f41e15dbfdbe9",
+      "source_sha256": "2b4827f3731da12aa6a6f6b1fee1c36df19e6c84beea1eecd5ca5438cf6ded0b"
+    },
+    "uneven": {
+      "dimensions": [
+        576,
+        192
+      ],
+      "frames": 1,
+      "bytes": 179483,
+      "max_diff": 0,
+      "source_exact": true,
+      "stream_sha256": "9a16401c8d777195b8c268e1eec60c276407e5b47a608c58e385e6cf97afb697",
+      "reconstruction_sha256": "24cb5f06b74d73b5bed1fab52d19b5929df0f97a3868c302937c948000b2a074",
+      "source_sha256": "24cb5f06b74d73b5bed1fab52d19b5929df0f97a3868c302937c948000b2a074"
+    },
+    "wavefront": {
+      "dimensions": [
+        192,
+        192
+      ],
+      "frames": 3,
+      "bytes": 142737,
+      "max_diff": 0,
+      "source_exact": true,
+      "stream_sha256": "5b742b0cf77faf4af1eb088fe9db1389c2cdc1fbabce5190848ed0e6383ed494",
+      "reconstruction_sha256": "272dd261085ab05f225fe4699eae70e30ec791430a8c9a3315abfe8aa3dff73c",
+      "source_sha256": "272dd261085ab05f225fe4699eae70e30ec791430a8c9a3315abfe8aa3dff73c"
+    },
+    "combined": {
+      "dimensions": [
+        192,
+        192
+      ],
+      "frames": 3,
+      "bytes": 155309,
+      "max_diff": 0,
+      "source_exact": true,
+      "stream_sha256": "907a29ee2f5d10a975143f3c2379b219676618fad3f8fd13bc31ba7db5a40cc9",
+      "reconstruction_sha256": "272dd261085ab05f225fe4699eae70e30ec791430a8c9a3315abfe8aa3dff73c",
+      "source_sha256": "272dd261085ab05f225fe4699eae70e30ec791430a8c9a3315abfe8aa3dff73c"
+    },
+    "one_column": {
+      "dimensions": [
+        64,
+        192
+      ],
+      "frames": 1,
+      "bytes": 264,
+      "max_diff": 0,
+      "source_exact": false,
+      "stream_sha256": "918a51640572fb5049979fe8ddd86cd7f5776fa16590edb2f92bd4c33e002281",
+      "reconstruction_sha256": "664d630d6bffa5b4b5bdeff0be33d742ceaf7cef20ffeef59e7487843830089e",
+      "source_sha256": "3939dadaee7cda3b812ca8ee1d53d6dc3a03be0a094a4cc108107498b625b76d"
+    }
+  },
+  "synthesis": {
+    "6g-128x128-xczu7ev-ffvc1156-2-e": {
+      "lut_capacity": 230400,
+      "lut_headroom": 41129,
+      "clock_ns": 6.667,
+      "WNS_ns": 0.202,
+      "TNS_ns": 0.0,
+      "failing": 0,
+      "total": 399545,
+      "methodology_warnings": {
+        "DPIR-2": 893,
+        "SYNTH-5": 134,
+        "SYNTH-6": 157,
+        "ULMTCS-1": 1
+      },
+      "hierarchy": {
+        "hevc_encoder_axi_top": {
+          "module": "(top)",
+          "LUT": 189271,
+          "FF": 122543,
+          "BRAM": 136.5,
+          "DSP": 211
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top": {
+          "module": "hevc_encoder_top",
+          "LUT": 189139,
+          "FF": 122264,
+          "BRAM": 136.5,
+          "DSP": 211
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/(u_hevc_encoder_top)": {
+          "module": "hevc_encoder_top",
+          "LUT": 18387,
+          "FF": 25645,
+          "BRAM": 23.5,
+          "DSP": 8
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top": {
+          "module": "cabac_enc_top",
+          "LUT": 5966,
+          "FF": 3808,
+          "BRAM": 72.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/(u_cabac_enc_top)": {
+          "module": "cabac_enc_top",
+          "LUT": 1007,
+          "FF": 62,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/u_ctx": {
+          "module": "ctx_model_store",
+          "LUT": 1710,
+          "FF": 2638,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/u_records": {
+          "module": "cabac_record_buffer",
+          "LUT": 147,
+          "FF": 106,
+          "BRAM": 72.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/u_sc": {
+          "module": "syntax_coeff",
+          "LUT": 1191,
+          "FF": 624,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_ctu_partitioner": {
+          "module": "ctu_partitioner",
+          "LUT": 7955,
+          "FF": 362,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top": {
+          "module": "dct_top",
+          "LUT": 18037,
+          "FF": 21701,
+          "BRAM": 6.0,
+          "DSP": 36
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top/(u_dct_top)": {
+          "module": "dct_top",
+          "LUT": 1464,
+          "FF": 2310,
+          "BRAM": 6.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top/u_1d_core": {
+          "module": "transform_1d_core",
+          "LUT": 11421,
+          "FF": 2495,
+          "BRAM": 0.0,
+          "DSP": 36
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top/u_transpose_ram": {
+          "module": "transpose_ram_32x32",
+          "LUT": 5152,
+          "FF": 16896,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_gop_controller": {
+          "module": "gop_controller",
+          "LUT": 2052,
+          "FF": 244,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters": {
+          "module": "decoder_inloop_filters",
+          "LUT": 45173,
+          "FF": 31791,
+          "BRAM": 10.0,
+          "DSP": 9
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/(u_inloop_filters)": {
+          "module": "decoder_inloop_filters",
+          "LUT": 12790,
+          "FF": 13163,
+          "BRAM": 10.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_deblock": {
+          "module": "deblock_top",
+          "LUT": 7240,
+          "FF": 1356,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_deblock/(u_deblock)": {
+          "module": "deblock_top",
+          "LUT": 5253,
+          "FF": 322,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_deblock/u_luma": {
+          "module": "db_filter_luma",
+          "LUT": 1648,
+          "FF": 965,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_filter_grid": {
+          "module": "tile_cursor_49",
+          "LUT": 4302,
+          "FF": 42,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_motion_store": {
+          "module": "deblock_motion_store",
+          "LUT": 8141,
+          "FF": 4738,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_sao_stats": {
+          "module": "sao_stats",
+          "LUT": 12582,
+          "FF": 12468,
+          "BRAM": 0.0,
+          "DSP": 9
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred": {
+          "module": "inter_pred_top",
+          "LUT": 24672,
+          "FF": 15624,
+          "BRAM": 4.5,
+          "DSP": 71
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/(u_inter_pred)": {
+          "module": "inter_pred_top",
+          "LUT": 1020,
+          "FF": 3391,
+          "BRAM": 0.0,
+          "DSP": 3
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_fme_search": {
+          "module": "fme_search",
+          "LUT": 17057,
+          "FF": 6229,
+          "BRAM": 0.0,
+          "DSP": 50
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_fme_search/(u_fme_search)": {
+          "module": "fme_search",
+          "LUT": 3186,
+          "FF": 2801,
+          "BRAM": 0.0,
+          "DSP": 2
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_fme_search/u_filter": {
+          "module": "hpel_filter_luma",
+          "LUT": 12553,
+          "FF": 3205,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_ref_frame_buffer": {
+          "module": "ref_frame_buffer",
+          "LUT": 2288,
+          "FF": 3361,
+          "BRAM": 0.0,
+          "DSP": 1
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_ref_search_cache": {
+          "module": "ref_search_cache",
+          "LUT": 2602,
+          "FF": 1692,
+          "BRAM": 4.5,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_tz_search": {
+          "module": "tz_search",
+          "LUT": 1549,
+          "FF": 860,
+          "BRAM": 0.0,
+          "DSP": 17
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_pred": {
+          "module": "intra_pred_top",
+          "LUT": 11019,
+          "FF": 4564,
+          "BRAM": 0.0,
+          "DSP": 23
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_pred/u_ref_filter": {
+          "module": "ref_sample_filter",
+          "LUT": 2887,
+          "FF": 1390,
+          "BRAM": 0.0,
+          "DSP": 2
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_pred/u_angular": {
+          "module": "intra_angular",
+          "LUT": 7616,
+          "FF": 2370,
+          "BRAM": 0.0,
+          "DSP": 17
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd": {
+          "module": "intra_rmd",
+          "LUT": 22287,
+          "FF": 7983,
+          "BRAM": 0.0,
+          "DSP": 24
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/(u_intra_rmd)": {
+          "module": "intra_rmd",
+          "LUT": 16628,
+          "FF": 7085,
+          "BRAM": 0.0,
+          "DSP": 24
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_d": {
+          "module": "hadamard_satd_4x4",
+          "LUT": 1413,
+          "FF": 224,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_h": {
+          "module": "hadamard_satd_4x4_11",
+          "LUT": 1413,
+          "FF": 224,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_p": {
+          "module": "hadamard_satd_4x4_12",
+          "LUT": 1420,
+          "FF": 226,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_v": {
+          "module": "hadamard_satd_4x4_13",
+          "LUT": 1413,
+          "FF": 224,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_leaf_policy": {
+          "module": "phase6_leaf",
+          "LUT": 645,
+          "FF": 277,
+          "BRAM": 4.5,
+          "DSP": 4
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_mc_window_fetch": {
+          "module": "mc_window_fetch",
+          "LUT": 6718,
+          "FF": 2008,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_mode_decision": {
+          "module": "mode_decision",
+          "LUT": 5232,
+          "FF": 347,
+          "BRAM": 0.0,
+          "DSP": 4
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_mvp_predictor": {
+          "module": "mvp_predictor",
+          "LUT": 3298,
+          "FF": 1552,
+          "BRAM": 0.0,
+          "DSP": 3
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_rate_controller": {
+          "module": "rate_controller",
+          "LUT": 1517,
+          "FF": 332,
+          "BRAM": 0.0,
+          "DSP": 9
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_rdoq_sdh_cg": {
+          "module": "rdoq_sdh_cg",
+          "LUT": 5345,
+          "FF": 2285,
+          "BRAM": 0.0,
+          "DSP": 6
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_recon_unit": {
+          "module": "recon_unit",
+          "LUT": 221,
+          "FF": 58,
+          "BRAM": 1.5,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_scan_grid": {
+          "module": "tile_cursor_6",
+          "LUT": 2244,
+          "FF": 24,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_segments": {
+          "module": "segment_store",
+          "LUT": 1041,
+          "FF": 676,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_slice_controller": {
+          "module": "slice_controller",
+          "LUT": 1821,
+          "FF": 379,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_source": {
+          "module": "source_reorder",
+          "LUT": 1337,
+          "FF": 626,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_source/(u_source)": {
+          "module": "source_reorder",
+          "LUT": 1292,
+          "FF": 602,
+          "BRAM": 0.0,
+          "DSP": 0
+        }
+      }
+    },
+    "6g-512x256-xczu7ev-ffvc1156-2-e": {
+      "lut_capacity": 230400,
+      "lut_headroom": 15610,
+      "clock_ns": 6.667,
+      "WNS_ns": 0.034,
+      "TNS_ns": 0.0,
+      "failing": 0,
+      "total": 490847,
+      "methodology_warnings": {
+        "DPIR-2": 893,
+        "SYNTH-5": 896,
+        "SYNTH-6": 161,
+        "ULMTCS-1": 1
+      },
+      "hierarchy": {
+        "hevc_encoder_axi_top": {
+          "module": "(top)",
+          "LUT": 214790,
+          "FF": 136927,
+          "BRAM": 152.5,
+          "DSP": 211
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top": {
+          "module": "hevc_encoder_top",
+          "LUT": 214654,
+          "FF": 136650,
+          "BRAM": 152.5,
+          "DSP": 211
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/(u_hevc_encoder_top)": {
+          "module": "hevc_encoder_top",
+          "LUT": 23561,
+          "FF": 31365,
+          "BRAM": 39.5,
+          "DSP": 8
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top": {
+          "module": "cabac_enc_top",
+          "LUT": 6019,
+          "FF": 3806,
+          "BRAM": 72.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/u_ctx": {
+          "module": "ctx_model_store",
+          "LUT": 1985,
+          "FF": 2637,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/u_records": {
+          "module": "cabac_record_buffer",
+          "LUT": 202,
+          "FF": 105,
+          "BRAM": 72.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/u_sc": {
+          "module": "syntax_coeff",
+          "LUT": 1427,
+          "FF": 624,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_cabac_enc_top/u_sp": {
+          "module": "syntax_pred",
+          "LUT": 1019,
+          "FF": 161,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_ctu_partitioner": {
+          "module": "ctu_partitioner",
+          "LUT": 3862,
+          "FF": 366,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top": {
+          "module": "dct_top",
+          "LUT": 17989,
+          "FF": 21692,
+          "BRAM": 6.0,
+          "DSP": 36
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top/(u_dct_top)": {
+          "module": "dct_top",
+          "LUT": 1451,
+          "FF": 2310,
+          "BRAM": 6.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top/u_1d_core": {
+          "module": "transform_1d_core",
+          "LUT": 11386,
+          "FF": 2486,
+          "BRAM": 0.0,
+          "DSP": 36
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_dct_top/u_transpose_ram": {
+          "module": "transpose_ram_32x32",
+          "LUT": 5152,
+          "FF": 16896,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_gop_controller": {
+          "module": "gop_controller",
+          "LUT": 2114,
+          "FF": 244,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters": {
+          "module": "decoder_inloop_filters",
+          "LUT": 52915,
+          "FF": 40486,
+          "BRAM": 10.0,
+          "DSP": 9
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/(u_inloop_filters)": {
+          "module": "decoder_inloop_filters",
+          "LUT": 17760,
+          "FF": 21838,
+          "BRAM": 10.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_deblock": {
+          "module": "deblock_top",
+          "LUT": 7376,
+          "FF": 1351,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_deblock/(u_deblock)": {
+          "module": "deblock_top",
+          "LUT": 5326,
+          "FF": 317,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_deblock/u_luma": {
+          "module": "db_filter_luma",
+          "LUT": 1688,
+          "FF": 965,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_filter_grid": {
+          "module": "tile_cursor_53",
+          "LUT": 7081,
+          "FF": 93,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_motion_store": {
+          "module": "deblock_motion_store",
+          "LUT": 8122,
+          "FF": 4736,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inloop_filters/u_sao_stats": {
+          "module": "sao_stats",
+          "LUT": 12475,
+          "FF": 12444,
+          "BRAM": 0.0,
+          "DSP": 9
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred": {
+          "module": "inter_pred_top",
+          "LUT": 23949,
+          "FF": 15593,
+          "BRAM": 4.5,
+          "DSP": 71
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/(u_inter_pred)": {
+          "module": "inter_pred_top",
+          "LUT": 1027,
+          "FF": 3390,
+          "BRAM": 0.0,
+          "DSP": 3
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_fme_search": {
+          "module": "fme_search",
+          "LUT": 17026,
+          "FF": 6228,
+          "BRAM": 0.0,
+          "DSP": 50
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_fme_search/(u_fme_search)": {
+          "module": "fme_search",
+          "LUT": 3185,
+          "FF": 2801,
+          "BRAM": 0.0,
+          "DSP": 2
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_fme_search/u_filter": {
+          "module": "hpel_filter_luma",
+          "LUT": 12523,
+          "FF": 3204,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_ref_frame_buffer": {
+          "module": "ref_frame_buffer",
+          "LUT": 1583,
+          "FF": 3331,
+          "BRAM": 0.0,
+          "DSP": 1
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_ref_search_cache": {
+          "module": "ref_search_cache",
+          "LUT": 2614,
+          "FF": 1693,
+          "BRAM": 4.5,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_inter_pred/u_tz_search": {
+          "module": "tz_search",
+          "LUT": 1549,
+          "FF": 860,
+          "BRAM": 0.0,
+          "DSP": 17
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_pred": {
+          "module": "intra_pred_top",
+          "LUT": 11024,
+          "FF": 4564,
+          "BRAM": 0.0,
+          "DSP": 23
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_pred/u_ref_filter": {
+          "module": "ref_sample_filter",
+          "LUT": 2902,
+          "FF": 1390,
+          "BRAM": 0.0,
+          "DSP": 2
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_pred/u_angular": {
+          "module": "intra_angular",
+          "LUT": 7615,
+          "FF": 2370,
+          "BRAM": 0.0,
+          "DSP": 17
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd": {
+          "module": "intra_rmd",
+          "LUT": 22530,
+          "FF": 7981,
+          "BRAM": 0.0,
+          "DSP": 24
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/(u_intra_rmd)": {
+          "module": "intra_rmd",
+          "LUT": 16659,
+          "FF": 7083,
+          "BRAM": 0.0,
+          "DSP": 24
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_d": {
+          "module": "hadamard_satd_4x4",
+          "LUT": 1466,
+          "FF": 224,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_h": {
+          "module": "hadamard_satd_4x4_15",
+          "LUT": 1466,
+          "FF": 224,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_p": {
+          "module": "hadamard_satd_4x4_16",
+          "LUT": 1473,
+          "FF": 226,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_intra_rmd/u_had_v": {
+          "module": "hadamard_satd_4x4_17",
+          "LUT": 1466,
+          "FF": 224,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_leaf_policy": {
+          "module": "phase6_leaf",
+          "LUT": 880,
+          "FF": 269,
+          "BRAM": 4.5,
+          "DSP": 4
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_mc_window_fetch": {
+          "module": "mc_window_fetch",
+          "LUT": 6728,
+          "FF": 2008,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_mode_decision": {
+          "module": "mode_decision",
+          "LUT": 14875,
+          "FF": 347,
+          "BRAM": 0.0,
+          "DSP": 4
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_mvp_predictor": {
+          "module": "mvp_predictor",
+          "LUT": 3288,
+          "FF": 1552,
+          "BRAM": 0.0,
+          "DSP": 3
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_rate_controller": {
+          "module": "rate_controller",
+          "LUT": 1504,
+          "FF": 332,
+          "BRAM": 0.0,
+          "DSP": 9
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_rdoq_sdh_cg": {
+          "module": "rdoq_sdh_cg",
+          "LUT": 5239,
+          "FF": 2285,
+          "BRAM": 0.0,
+          "DSP": 6
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_recon_unit": {
+          "module": "recon_unit",
+          "LUT": 195,
+          "FF": 58,
+          "BRAM": 1.5,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_scan_grid": {
+          "module": "tile_cursor_11",
+          "LUT": 9280,
+          "FF": 24,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_slice_controller": {
+          "module": "slice_controller",
+          "LUT": 1900,
+          "FF": 379,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_source": {
+          "module": "source_reorder",
+          "LUT": 1606,
+          "FF": 635,
+          "BRAM": 0.0,
+          "DSP": 0
+        },
+        "hevc_encoder_axi_top/u_hevc_encoder_top/u_source/(u_source)": {
+          "module": "source_reorder",
+          "LUT": 1565,
+          "FF": 611,
+          "BRAM": 0.0,
+          "DSP": 0
+        }
+      }
+    }
+  },
+  "failures": []
+}

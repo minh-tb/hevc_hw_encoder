@@ -226,7 +226,7 @@ module hevc_encoder_axi_top #(
     reg [3:0] reg_phase6;
     reg [31:0] reg_layout;
     reg [2:0] phase6_status;
-    wire record_overflow;
+    wire record_overflow,ctu_limit_error;
     wire tiles_requested = |reg_layout[31:16];
     // Uniform spacing puts fractional CTUs in the last tile. Check the
     // actual coded picture size, including that partial final CTU.
@@ -351,7 +351,10 @@ module hevc_encoder_axi_top #(
             encode_start_pulse <= 1'b0;
 
             if (reg_soft_rst) phase6_status<=0;
-            else if (reg_busy && record_overflow) phase6_status[1]<=1;
+            else if (reg_busy) begin
+                if (record_overflow) phase6_status[1]<=1;
+                if (ctu_limit_error) phase6_status[2]<=1;
+            end
             if (slv_wren) begin
                 case (s_axi_lite_awaddr[C_S_AXI_LITE_ADDR_WIDTH-1:2])
                     10'h10: if (config_idle && s_axi_lite_wstrb[0])
@@ -737,7 +740,7 @@ module hevc_encoder_axi_top #(
         .cfg_sub_pu_en           (reg_sub_pu_en),
         .cfg_amp_en              (reg_amp_en),
         .cfg_bup_rdo_en          (reg_bup_rdo_en),
-        .cfg_phase6(reg_phase6),.cfg_layout(reg_layout),.record_overflow(record_overflow),
+        .cfg_phase6(reg_phase6),.cfg_layout(reg_layout),.record_overflow(record_overflow),.ctu_limit_error(ctu_limit_error),
         .cfg_phase5              ({reg_phase5[31:7],sl_mode,reg_phase5[4:0]}),
         .sl_we(sl_write),.sl_addr(sl_count),.sl_data(s_axi_lite_wdata[7:0]),
         .cfg_cu64_skip_en        (reg_cu64_skip_en),

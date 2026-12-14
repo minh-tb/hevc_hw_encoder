@@ -110,3 +110,70 @@ python -B scripts/phase6_stream.py --fast --name tiles3 --width 512 --height 256
 ```
 
 The three-picture 512×256 test matched HM across 589,824 samples and all 12 VCL headers. All 11 Foreman cases passed with the four baseline digests unchanged. The XSim suite, both 10/10 RAL checks, invalid grid and upload bench, 14 legacy benches, unit tests and 66 SHA-256 comparisons passed.
+
+## 6G — Integrated verification
+
+The regression scripts check both the RTL reference reconstruction and the HM 18.0 decoder output. The lossless cases also compare every sample with the source. All 19 Phase 5 cases reproduced the reference JSON and the input, bitstream, RTL and decoder SHA-256 values. The final 11 Foreman cases and six directed streams passed. XSim reproduced 1,266 CABAC bytes with no mismatch, passed both 10/10 RAL tests, completed the full AXI run, and passed the upload and configuration bench. All 14 legacy benches passed.
+
+CSR 0x48 reports invalid START in bit 0, tagged buffer overflow in bit 1 and the Main10 CTU read limit in bit 2. The monitor counts decoder renormalization and bypass reads during coding_tree_unit(), excluding PCM sample bits and the segment termination flag. For 64×64 Main10 4:2:0 the limit is 102,400. A directed boundary test accepts 102,400 and reports 102,401. A signal in bit 2 diagnoses an out-of-profile CTU. It does not re-encode that CTU. The full encoder testbench fails on this signal.
+
+The intermediate full AXI wrapper checkpoints used xczu7ev-ffvc1156-2-e and a 6.667 ns setup constraint. Vivado 2026.1 ran out of context. These numbers describe synthesis only.
+
+| Stage | LUTs | FFs | BRAM tiles | DSPs | WNS (ns) | TNS (ns) | Failing / total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6A | 203,874 | 127,828 | 121 | 211 | +0.076 | 0 | 0 / 475,087 |
+| 6C | 208,671 | 128,348 | 127 | 211 | −1.691 | −84.972 | 64 / 482,831 |
+| 6E | 211,283 | 130,559 | 127 | 211 | +0.035 | 0 | 0 / 488,062 |
+
+The 6E run used the 3b19e03 RTL snapshot and clock constraint. The 6C status driver warning had cleared and the leaf cost pipeline met setup. The snapshot option allows a checkpoint to run from a saved RTL and XDC directory while later revisions are on disk.
+
+### Final 150 MHz OOC results
+
+Both final builds of `hevc_encoder_axi_top` met the 6.667 ns constraint and fit xczu7ev-ffvc1156-2-e. The timing reports cover all internal endpoints. These are post-synthesis estimates. Placement, routing and board timing remain unverified.
+
+| Size | LUTs / 230,400 | Free LUTs | FFs | BRAM tiles | DSPs | WNS (ns) | TNS (ns) | Failing / total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128×128 | 189,271 (82.15%) | 41,129 | 122,543 | 136.5 | 211 | +0.202 | 0 | 0 / 399,545 |
+| 512×256 | 214,790 (93.22%) | 15,610 | 136,927 | 152.5 | 211 | +0.034 | 0 | 0 / 490,847 |
+
+The tightest 512×256 setup path runs from `mc_pu_sel_reg` to `u_recon_unit/pred_sram_reg_bram_0`. The remaining 34 ps margin warrants checking after routing. The 128×128 build includes the tile controls and rejects undersized tiles. The 512×256 build supports a legal 2×2 grid.
+
+Both synthesis logs report zero errors and zero critical warnings. Vivado's separate methodology reports flag 1,185 warnings at 128×128 and 1,951 at 512×256. These cover asynchronous drivers, RAM mapping and timing, and control set usage. The JSON breaks them down by rule for implementation review.
+
+Selected hierarchy rows from the final reports are below. Each child includes its descendants. The local row excludes children. The [machine-readable results](phase6_integration.json) record the stream hashes, setup counts and hierarchy for instances using at least 1,000 LUTs or any block RAM. Parenthesized names mark local utilization.
+
+| Instance | 128×128 LUTs | 512×256 LUTs | 512×256 FFs | 512×256 BRAM tiles | 512×256 DSPs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| u_inloop_filters | 45,173 | 52,915 | 40,486 | 10 | 9 |
+| u_inter_pred | 24,672 | 23,949 | 15,593 | 4.5 | 71 |
+| u_hevc_encoder_top (local) | 18,387 | 23,561 | 31,365 | 39.5 | 8 |
+| u_intra_rmd | 22,287 | 22,530 | 7,981 | 0 | 24 |
+| u_dct_top | 18,037 | 17,989 | 21,692 | 6 | 36 |
+| u_mode_decision | 5,232 | 14,875 | 347 | 0 | 4 |
+| u_intra_pred | 11,019 | 11,024 | 4,564 | 0 | 23 |
+| u_cabac_enc_top | 5,966 | 6,019 | 3,806 | 72 | 0 |
+
+### Memory mapping and device selection
+
+The first 512×256 synthesis met setup by 0.032 ns but used 259,856 of 230,400 LUTs. Vivado rejected the xczu19eg-ffvb1517-2-e fallback because the available Enterprise synthesis license had expired. There is no timing or utilization result for that device.
+
+The initial hierarchy assigned 65,843 LUTs to the encoder core's local logic and memories, 53,142 to the in-loop filters, 23,962 to inter prediction, 22,489 to intra RMD and 17,975 to the transform. The motion field and reconstructed sample memories alone inferred 3,072 RAM64M8 instances. The revised RTL uses synchronous block RAM reads for those memories. The motion-field availability check and intra sample selection now follow the memory read. The RMD, intra and reconstruction flush paths keep their existing latency.
+
+The first CTU loads in 4,096 accepted transfers. Its write counter also initializes the intra prediction row and column memories before the partitioner can read them. The counter stalls with the input. This replaces a parallel reset of every sample and supports widths through 4,096 pixels.
+
+The reconstruction store broadcasts writes to three 4,096×10 luma memories and two 1,024×10 memories per chroma component. Each reader has a dedicated registered output. The RAM test verified 12,288 cycles with simultaneous reads, address collisions and write stalls. All 17 stream tests reproduced the pre-change input, bitstream, hardware reconstruction and HM output byte for byte. The final 512×256 build saves 45,066 LUTs at the cost of 25.5 additional BRAM tiles. It retains all Phase 6 features and no longer needs the larger device.
+
+The OOC script uses the device capacity in Vivado's utilization report. If LUT usage exceeds it, the script launches xczu19eg and retains the primary reports. To retry a failed fallback with a licensed Vivado installation, add `-ResumeFallback` to the same OOC command. It reuses the primary RTL and XDC snapshot. The summary rejects stale RTL, incomplete reports, a missing required fallback or failed setup.
+
+### Reproduction
+
+Run the following commands with the Vivado binaries on PATH. Set PHASE6_BUILD to an absolute directory with space for the Verilator and Vivado builds. The summary checks the actual bound dimensions in the Vivado logs and compares the RTL and XDC snapshot with the live tree.
+
+```powershell
+./scripts/phase6_integration.ps1 -Group units
+./scripts/phase6_integration.ps1 -Group legacy
+./scripts/phase6_integration.ps1 -Group streams
+./scripts/phase6_ooc.ps1 -Stage 6g -Size 128x128
+./scripts/phase6_ooc.ps1 -Stage 6g -Size 512x256
+./scripts/phase6_integration.ps1 -Group summary
+```

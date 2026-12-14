@@ -362,6 +362,8 @@ module tb_b_frame_encoder;
 `endif
     always @(posedge clk) if (uut.trigger_leaf_cu && tb_phase6!=0)
         $display("P6_CU pcm=%b bypass=%b size=%0d",uut.leaf_pcm,uut.leaf_bypass,uut.cu_size);
+    always @(posedge clk) if (uut.ctu_limit_error)
+        $fatal(1,"Main10 coding_tree_unit read budget exceeded");
     // Independent byte oracle observes raw arithmetic output before staging.
     always @(posedge clk) if (uut.framed) begin
         if (uut.cabac_out_valid && uut.stage_ready) $display("P6_BYTE %02h",uut.cabac_out_byte);

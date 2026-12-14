@@ -2,7 +2,9 @@
 param(
     [string]$Vivado = 'D:\Xilinx\2026.1\Vivado\bin\vivado.bat',
     [ValidateSet('6a','6c','6e','6g')][string]$Stage='6a',
-    [ValidateSet('128x128','512x256')][string]$Size='128x128'
+    [ValidateSet('128x128','512x256')][string]$Size='128x128',
+    [string]$Snapshot='.',
+    [switch]$ResumeFallback
 )
 $ErrorActionPreference = 'Stop'
 
@@ -13,9 +15,9 @@ function Invoke-Phase6Synthesis([string]$Device) {
     # Snapshot each checkpoint before launching Vivado. Keep its working
     # directory, XDC and journal on one drive for write_xdc on Windows.
     $dir = (Resolve-Path -LiteralPath $dir).Path.Replace('\','/')
-    Copy-Item -LiteralPath 'rtl' -Destination $dir -Recurse -Force
+    Copy-Item -LiteralPath "$Snapshot/rtl" -Destination $dir -Recurse -Force
     New-Item -ItemType Directory -Force -Path "$dir/synth" | Out-Null
-    Copy-Item -LiteralPath 'synth/hevc_encoder_top.xdc' -Destination "$dir/synth" -Force
+    Copy-Item -LiteralPath "$Snapshot/synth/hevc_encoder_top.xdc" -Destination "$dir/synth" -Force
     $flow = Get-Content -Raw -LiteralPath 'synth/synth_vivado.tcl'
     $flow = $flow.Replace('set output_dir "synth/vivado_output"', ('set output_dir "'+$dir+'"'))
     if ($Size -eq '512x256') {
@@ -24,10 +26,19 @@ function Invoke-Phase6Synthesis([string]$Device) {
     if (!$flow.Contains('set output_dir "'+$dir+'"')) { throw 'Output directory override failed' }
     Set-Content -LiteralPath "$dir/synth.tcl" -Value $flow -Encoding ascii
     Write-Output "Running OOC for $Device at the clock in synth/hevc_encoder_top.xdc"
+    $oldTemp=$env:TEMP
+    $oldTmp=$env:TMP
+    $oldWorkingDir=[Environment]::CurrentDirectory
     Push-Location -LiteralPath $dir
     try {
+        [Environment]::CurrentDirectory=(Get-Location).Path
+        $env:TEMP=(New-Item -ItemType Directory -Force -Path "$dir/tmp").FullName
+        $env:TMP=$env:TEMP
         & $Vivado -mode batch -source synth.tcl -log run.log -journal run.jou *> console.log
     } finally {
+        $env:TEMP=$oldTemp
+        $env:TMP=$oldTmp
+        [Environment]::CurrentDirectory=$oldWorkingDir
         Pop-Location
     }
     if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir/console.log" -Pattern '^ERROR:' -Quiet)) {
@@ -47,7 +58,15 @@ Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $env:TOP_MODULE = 'hevc_encoder_axi_top'
     $small = 'xczu7ev-ffvc1156-2-e'
-    Invoke-Phase6Synthesis $small
+    if (!$ResumeFallback) {
+        Invoke-Phase6Synthesis $small
+    } else {
+        # Preserve the over-capacity report and use the same inputs on retry.
+        $Snapshot="$buildRoot/$Stage-$Size-$small"
+        if (!(Test-Path -LiteralPath "$Snapshot/timing_summary_synth.rpt")) {
+            throw 'Missing primary synthesis checkpoint'
+        }
+    }
     $util = Get-Content -Raw -LiteralPath "$buildRoot/$Stage-$Size-$small/utilization_synth.rpt"
     if ($util -notmatch '(?m)^\|\s*CLB LUTs\*?\s*\|\s*(\d+)\s*\|[^|]*\|[^|]*\|\s*(\d+)\s*\|') {
         throw 'Missing CLB LUT counts'

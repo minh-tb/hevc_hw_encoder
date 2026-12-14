@@ -58,6 +58,7 @@ module cabac_enc_top #(
     input  wire        context_restart,
     input  wire        snapshot,restore,subset_trm,
     output wire        record_overflow,
+    output wire        ctu_limit_error,
     input  wire        slice_init,     // pulse: reset contexts + range coder
     input  wire [1:0]  slice_type,     // 0=I, 1=P, 2=B
     input  wire [6:0]  qp_in,         // QP (tie to 7'd32 for fixed-QP)
@@ -207,6 +208,7 @@ module cabac_enc_top #(
     // =========================================================================
     // range_coder
     // =========================================================================
+    wire [2:0] read_step;
     wire pcm_trm,pcm_finish,pcm_restart,pcm_active,pcm_byte_valid,rc_byte_valid,rc_finished;
     wire [7:0] pcm_byte,rc_byte;
     reg [1:0] pcm_state,pcm_depth;
@@ -237,7 +239,7 @@ module cabac_enc_top #(
         .bin_ctx_id (rc_ctx_id),
         .bin_ready  (rc_bin_ready),
         .ep_valid   (rc_ep_valid),
-        .trm_valid  (eff_trm_valid),
+        .read_step(read_step),.trm_valid  (eff_trm_valid),
         .flush_valid(flush_req || pcm_finish),
         .flush_done (rc_finished),
         .byte_valid (rc_byte_valid),
@@ -688,6 +690,10 @@ module cabac_enc_top #(
         end
     end
 
+    ctu_read_budget u_budget(
+        .clk(clk),.rst_n(rst_n),.init(slice_init),
+        .end_ctu(eff_trm_valid && !pcm_trm),.read_step(read_step),.error(ctu_limit_error));
+
     // Mux bin value and context into range_coder
     assign rc_muxed_bin_value = eff_trm_valid ? eff_trm_val : rc_bin_value;
 
@@ -843,6 +849,29 @@ module pcm_output(
             bits<=bits-8;
             reservoir<=reservoir<<8;
             restart<=remaining==0 && bits==8;
+        end
+    end
+endmodule
+
+// H.265 A.3.3, 64x64 Main10 4:2:0. Count read_bits(1) for renormalization
+// and bypass only. Neither raw PCM samples nor the end-of-CTU flag count.
+module ctu_read_budget(
+    input wire clk,rst_n,init,end_ctu,
+    input wire [2:0] read_step,
+    output reg error
+);
+    localparam MAX_READS=5*6144*10/3;
+    reg [16:0] reads;
+    reg ended;
+    always @(posedge clk) begin
+        if(!rst_n || init) begin
+            reads<=0; ended<=0; error<=0;
+        end else begin
+            // read_step is registered inside range_coder.
+            ended<=end_ctu;
+            if (ended) reads<=0;
+            else reads<=reads+read_step;
+            if(reads>MAX_READS) error<=1;
         end
     end
 endmodule
