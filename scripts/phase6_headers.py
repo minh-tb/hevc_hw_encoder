@@ -1,6 +1,9 @@
 """Check row layout independently of RTL and HM reconstruction."""
 import re
 
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O.")
+
 
 def vcl_units(data):
     for nal in re.split(b'\x00\x00\x00?\x01', data):

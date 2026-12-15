@@ -102,6 +102,29 @@ Evaluated on **Foreman 128x128 10-bit** (`v4.0` default 3-frame sign-off run: PO
 
 ## Verification & Toolflow Execution
 
+### Main10 verification quick start
+
+Run [scripts/verify.py](scripts/verify.py) from the repository root. The unit tests need Icarus Verilog. Fresh runtime tests use MSYS2 Verilator and the local HM 18.0 decoder.
+
+```bash
+python scripts/verify.py --list
+python scripts/verify.py --units
+python scripts/verify.py --case exact --case combined
+python scripts/verify.py --streams --jobs 3 --threads 1 --build-jobs 8
+python scripts/verify.py --full-video
+python scripts/verify.py --axi-res
+python scripts/verify.py --all --check-existing
+```
+
+- `--units` runs the Phase 5 and 6 directed benches and checks the packaged IP against the RTL by SHA-256. Run `python -B -m unittest discover -s scripts/tests` to test the verification scripts without HDL tools.
+- `--all` or no arguments runs the three runtime groups. The conformance streams and full videos share one 1920x1080 encoder build. A separate AXI bench changes resolution four times without resetting. The old `scripts/phase7_verify.py` command accepts the same arguments.
+- `--jobs` controls simultaneous conformance streams, `--threads` sets simulation threads per process and `--build-jobs` sets compiler parallelism. Use `--skip-compile` to reuse a matching build. Changes to the RTL, headers, bench or compile command invalidate it.
+- `--build-dir PATH` selects the output root, which defaults to `build_verilator/`. Fresh runs write `phase7_1080p/phase7_report.json` or `selected_report.json` for named cases. Use `--check-existing` to validate saved files without simulating, decoding or updating the reports.
+- [rtl/rtl_filelist.f](rtl/rtl_filelist.f) lists design units and header dependencies. Update it with RTL additions or removals. [scripts/stream_cases.py](scripts/stream_cases.py) defines the common fixed-size and runtime conformance cases. The expected hashes stay in [docs/phase6_integration.json](docs/phase6_integration.json).
+- For the extended ModelSim and XSim UVM checks, use `scripts/phase6_integration.ps1 -Group units` with Vivado on PATH. The [Phase 6 guide](docs/PHASE6.md) describes the fixed-size runs.
+
+### Individual tool commands
+
 1. **3-Frame Full-Encoder Simulation (Gate 1 & Gate 2 `+define+SYNTHESIS`) & Verification:**
    ```bash
    # Fast AMD Vivado xsim (~25.8 s sim / ~42.6 s total vs. ~3.5 min ModelSim ASE)
