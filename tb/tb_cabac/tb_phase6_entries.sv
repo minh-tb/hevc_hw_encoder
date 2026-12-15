@@ -1,4 +1,4 @@
-module tb_phase6_entries;
+module tb_phase6_entries #(parameter EXTENDED=0);
     reg clk=0, rst_n=0, clear=0, enable=1, valid=0, boundary=0, finish=0;
     reg play=0, out_ready=0;
     reg [11:0] index=0;
@@ -16,9 +16,11 @@ module tb_phase6_entries;
     reg got_aw=0,got_w=0;
     integer n=0,wr=0,rd=0,i;
     localparam BASE=24*128*128+16*4*16384;
-    reg [32:0] active_stage_base = 33'd0;
+    reg [32:0] active_stage_base = EXTENDED ? BASE : 0;
     reg [7:0] raw[0:72];
-    segment_store dut(.*);
+    wire [32:0] active_memory_end = EXTENDED ? BASE+96 : 0;
+    wire segment_overflow;
+    segment_store #(.EXTENDED_PROFILE_EN(EXTENDED)) dut(.*);
     always #1 clk=~clk;
     always @(negedge clk) begin
         awready=$urandom%3==0;
@@ -69,6 +71,15 @@ module tb_phase6_entries;
         play=1;
         while(!done) @(negedge clk);
         if(n!=73 || rd!=3) $fatal(1,"length");
+        if (EXTENDED) begin
+            play=0; clear=1;
+            @(negedge clk); clear=0; valid=1; data=8'h51; wr=0;
+            wait(segment_overflow);
+            repeat(6) @(negedge clk);
+            if(ready || awvalid || wvalid || !segment_overflow || wr!=3)
+                $fatal(1,"segment escaped reservation");
+            $display("PASS bounded segment writes");
+        end
         $display("PASS 18 EPBs, aligned and partial writes, independent AXI stalls");
         $finish;
     end

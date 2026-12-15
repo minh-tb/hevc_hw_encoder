@@ -1,7 +1,7 @@
 #=============================================================================
 # synth_vivado.tcl
 # Vivado ML / Enterprise Synthesis Script for HEVC Hardware Encoder
-# Target Part: Zynq UltraScale+ (xczu19eg-ffvb1517-2-e)
+# Target Part: Zynq UltraScale+ (xczu7ev-ffvc1156-2-e)
 # Mode: Out-of-Context (OOC) Synthesis & Timing Analysis
 #=============================================================================
 
@@ -14,11 +14,11 @@ if { [info exists env(TOP_MODULE)] } {
 
 set output_dir "synth/vivado_output"
 
-# Default target FPGA part: Zynq UltraScale+ xczu19eg (522k LUTs capacity)
+# Default target FPGA part: Zynq UltraScale+ xczu7ev (230400 LUTs)
 if { [info exists env(VIVADO_PART)] } {
     set target_part $env(VIVADO_PART)
 } else {
-    set target_part "xczu19eg-ffvb1517-2-e"
+    set target_part "xczu7ev-ffvc1156-2-e"
 }
 
 file mkdir $output_dir

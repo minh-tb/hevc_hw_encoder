@@ -287,6 +287,23 @@ package hevc_ral_pkg;
     //=========================================================================
     // Top-Level HEVC Encoder Register Block
     //=========================================================================
+    `ifdef EXTENDED_PROFILE
+    class hevc_video_reg extends uvm_reg;
+        `uvm_object_utils(hevc_video_reg)
+        uvm_reg_field value;
+
+        function new(string name = "hevc_video_reg");
+            super.new(name, 32, UVM_NO_COVERAGE);
+        endfunction
+
+        function void build(int size, string access_mode, uvm_reg_data_t initial_value);
+            value = uvm_reg_field::type_id::create("value");
+            value.configure(this, size, 0, access_mode, 0, initial_value, 1,
+                            access_mode == "RW", 0);
+        endfunction
+    endclass
+    `endif
+
     class hevc_reg_block extends uvm_reg_block;
         `uvm_object_utils(hevc_reg_block)
 
@@ -300,6 +317,9 @@ package hevc_ral_pkg;
         rand hevc_magic_id_reg       MAGIC_ID;
         rand hevc_resolution_reg     RESOLUTION;
         rand hevc_vbv_fullness_reg   VBV_FULLNESS;
+    `ifdef EXTENDED_PROFILE
+        hevc_video_reg ACTIVE_RES, VIDEO_FORMAT, CAPABILITIES, EXT_STATUS;
+    `endif
 
         bit [15:0] cfg_frame_width         = 16'd64;
         bit [15:0] cfg_frame_height        = 16'd64;
@@ -368,6 +388,24 @@ package hevc_ral_pkg;
             default_map.add_reg(RESOLUTION,     'h20, "RO");
             default_map.add_reg(VBV_FULLNESS,   'h24, "RO");
 
+    `ifdef EXTENDED_PROFILE
+            ACTIVE_RES   = hevc_video_reg::type_id::create("ACTIVE_RES");
+            VIDEO_FORMAT = hevc_video_reg::type_id::create("VIDEO_FORMAT");
+            CAPABILITIES = hevc_video_reg::type_id::create("CAPABILITIES");
+            EXT_STATUS   = hevc_video_reg::type_id::create("EXT_STATUS");
+            ACTIVE_RES.configure(this);
+            VIDEO_FORMAT.configure(this);
+            CAPABILITIES.configure(this);
+            EXT_STATUS.configure(this);
+            ACTIVE_RES.build(32, "RW", {cfg_frame_width, cfg_frame_height});
+            VIDEO_FORMAT.build(8, "RW", 'h05);
+            CAPABILITIES.build(16, "RO", 'h10);
+            EXT_STATUS.build(8, "W1C", 0);
+            default_map.add_reg(ACTIVE_RES, 'h4C, "RW");
+            default_map.add_reg(VIDEO_FORMAT, 'h50, "RW");
+            default_map.add_reg(CAPABILITIES, 'h54, "RO");
+            default_map.add_reg(EXT_STATUS, 'h58, "RW");
+    `endif
             lock_model();
         endfunction
     endclass

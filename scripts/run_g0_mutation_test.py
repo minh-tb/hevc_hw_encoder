@@ -76,7 +76,7 @@ def run_mutation_simulation():
     if not (build / "work/_info").is_file():
         subprocess.run([tools / "vlib.exe", "work"], cwd=build, check=True)
     sources = [mutant if REPO_ROOT / name == FILTERS_V else REPO_ROOT / name for name in modelsim_sources()]
-    subprocess.run([tools / "vlog.exe", "-sv", "+define+CFG_TOTAL_FRAMES=3",
+    subprocess.run([tools / "vlog.exe", "-sv", "+define+DEFAULT_FRAME_WIDTH=128+DEFAULT_FRAME_HEIGHT=128", "+define+CFG_TOTAL_FRAMES=3",
                     f"+incdir+{REPO_ROOT / 'rtl/common'}", f"+incdir+{REPO_ROOT / 'rtl/top'}",
                     *sources, REPO_ROOT / "tb/tb_full_encoder/tb_b_frame_encoder.v"], cwd=build, check=True)
 

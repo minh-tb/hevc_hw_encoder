@@ -9,24 +9,28 @@ from rtl_sources import ROOT, rtl_inventory
 from unit_runner import run_units
 
 BUILD = Path(os.environ.get("PHASE6_BUILD", ROOT / "build_verilator/phase6"))
-IP = ROOT/'ip_repo/hevc_encoder_v1_0/src'
 
 
 def mirror(write):
     files = rtl_inventory()
+    for version in (1, 2):
+        check_sources(files, ROOT / f"ip_repo/hevc_encoder_v{version}_0/src", write)
+
+
+def check_sources(files, directory, write):
     names = {p.name for p in files}
-    extra = {p.name for p in IP.glob('*') if p.suffix in ('.v', '.vh')} - names
+    extra = {p.name for p in directory.glob('*') if p.suffix in ('.v', '.vh')} - names
     if extra:
         raise ValueError(f"Stale IP: {extra}")
     for p in files:
-        dst = IP/p.name
+        dst = directory / p.name
         data = p.read_bytes()
         if write and (not dst.exists() or dst.read_bytes() != data):
             dst.write_bytes(data)
             print("Synced", p.name)
         if sha256(data).digest() != sha256(dst.read_bytes()).digest():
             raise ValueError(f"SHA-256 mismatch: {p}")
-    print(f"PASS {len(files)} RTL/header SHA-256 pairs")
+    print(f"PASS {len(files)} RTL/header SHA-256 pairs in {directory.parent.name}")
 
 
 def units():

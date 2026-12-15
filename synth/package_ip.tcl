@@ -11,11 +11,11 @@ catch {set_param general.maxThreads 2}
 if { [info exists env(VIVADO_PART)] } {
     set target_part $env(VIVADO_PART)
 } else {
-    set target_part "xczu19eg-ffvb1517-2-e"
+    set target_part "xczu7ev-ffvc1156-2-e"
 }
 
-set top_module    "hevc_encoder_axi_top"
-set ip_destination "ip_repo/hevc_encoder_v1_0"
+source synth/ip_variant.tcl
+set ip_destination $ip_repo_path
 set ip_root_dir    "synth/ip_pack_tmp/package"
 set temp_proj_dir "synth/ip_pack_tmp"
 
@@ -93,7 +93,7 @@ foreach fg [ipx::get_file_groups -of_objects $core] {
 set_property name "hevc_encoder" $core
 set_property display_name "HEVC/H.265 Hardware Video Encoder" $core
 set_property description "High-Performance HEVC/H.265 Hardware Video Encoder Core with AXI4-Lite CSR, AXI4-Stream Video/Bitstream, and AXI4 Master DRAM Interfaces" $core
-set_property version "1.0" $core
+set_property version $ip_version $core
 set_property vendor_display_name "UIT" $core
 set_property company_url "https://uit.edu.vn" $core
 
@@ -170,6 +170,15 @@ catch {
     set_property description "1: Enable Rate Control, 0: Fixed QP" [ipx::get_user_parameters RC_ENABLE -of_objects $core]
     set_property display_name "Target Bitrate (kbps)" [ipx::get_user_parameters TARGET_BITRATE_KBPS -of_objects $core]
     set_property description "Target Bitrate in kbps" [ipx::get_user_parameters TARGET_BITRATE_KBPS -of_objects $core]
+}
+
+# A catalog instance must not switch top-level interface variants.
+foreach p {EXTENDED_PROFILE_EN C_S_AXIS_VIDEO_DATA_WIDTH} {
+    set param [ipx::get_user_parameters -quiet $p -of_objects $core]
+    if {$param ne ""} {
+        set_property value_resolve_type immediate $param
+        set_property enablement_value false $param
+    }
 }
 
 # 12. Generate XGUI Customization Script

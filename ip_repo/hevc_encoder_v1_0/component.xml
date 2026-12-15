@@ -672,7 +672,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>fe8fa47a</spirit:value>
+            <spirit:value>6f3f0d29</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -688,7 +688,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>fe8fa47a</spirit:value>
+            <spirit:value>6f3f0d29</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -702,7 +702,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>9569bf31</spirit:value>
+            <spirit:value>3553df27</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -1811,12 +1811,12 @@
       <spirit:modelParameter xsi:type="spirit:nameValueTypeType" spirit:dataType="integer">
         <spirit:name>FRAME_WIDTH</spirit:name>
         <spirit:displayName>Frame Width</spirit:displayName>
-        <spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.FRAME_WIDTH">128</spirit:value>
+        <spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.FRAME_WIDTH">1920</spirit:value>
       </spirit:modelParameter>
       <spirit:modelParameter spirit:dataType="integer">
         <spirit:name>FRAME_HEIGHT</spirit:name>
         <spirit:displayName>Frame Height</spirit:displayName>
-        <spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.FRAME_HEIGHT">128</spirit:value>
+        <spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.FRAME_HEIGHT">1080</spirit:value>
       </spirit:modelParameter>
       <spirit:modelParameter spirit:dataType="integer">
         <spirit:name>GOP_STRUCTURE</spirit:name>
@@ -1872,6 +1872,11 @@
         <spirit:name>C_M_AXI_MEM_DATA_WIDTH</spirit:name>
         <spirit:displayName>C M Axi Mem Data Width</spirit:displayName>
         <spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.C_M_AXI_MEM_DATA_WIDTH">256</spirit:value>
+      </spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="integer">
+        <spirit:name>EXTENDED_PROFILE_EN</spirit:name>
+        <spirit:displayName>Extended Profile En</spirit:displayName>
+        <spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.EXTENDED_PROFILE_EN">0</spirit:value>
       </spirit:modelParameter>
     </spirit:modelParameters>
   </spirit:model>
@@ -2126,6 +2131,11 @@
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
+        <spirit:name>src/picture_memory_layout.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
         <spirit:name>src/pu_cu_splitter.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
@@ -2261,6 +2271,16 @@
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
+        <spirit:name>src/video_format_control.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
+        <spirit:name>src/video_ingress.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
         <spirit:name>src/wp_blend.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
@@ -2268,7 +2288,7 @@
       <spirit:file>
         <spirit:name>src/hevc_encoder_axi_top.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
-        <spirit:userFileType>CHECKSUM_c1986d8f</spirit:userFileType>
+        <spirit:userFileType>CHECKSUM_2dd55f2b</spirit:userFileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
@@ -2282,7 +2302,11 @@
       <spirit:file>
         <spirit:name>src/sao_top.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
-        <spirit:userFileType>CHECKSUM_c8ed8e33</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
+        <spirit:name>src/hevc_encoder_v2_axi_top.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>CHECKSUM_b59243f4</spirit:userFileType>
       </spirit:file>
     </spirit:fileSet>
     <spirit:fileSet>
@@ -2521,6 +2545,11 @@
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
+        <spirit:name>src/picture_memory_layout.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
         <spirit:name>src/pu_cu_splitter.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
@@ -2656,6 +2685,16 @@
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
       </spirit:file>
       <spirit:file>
+        <spirit:name>src/video_format_control.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
+        <spirit:name>src/video_ingress.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
+      </spirit:file>
+      <spirit:file>
         <spirit:name>src/wp_blend.v</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
         <spirit:userFileType>IMPORTED_FILE</spirit:userFileType>
@@ -2680,13 +2719,18 @@
         <spirit:fileType>systemVerilogSource</spirit:fileType>
         <spirit:userFileType>USED_IN_ipstatic</spirit:userFileType>
       </spirit:file>
+      <spirit:file>
+        <spirit:name>src/hevc_encoder_v2_axi_top.v</spirit:name>
+        <spirit:fileType>systemVerilogSource</spirit:fileType>
+        <spirit:userFileType>USED_IN_ipstatic</spirit:userFileType>
+      </spirit:file>
     </spirit:fileSet>
     <spirit:fileSet>
       <spirit:name>xilinx_xpgui_view_fileset</spirit:name>
       <spirit:file>
         <spirit:name>xgui/hevc_encoder_v1_0.tcl</spirit:name>
         <spirit:fileType>tclSource</spirit:fileType>
-        <spirit:userFileType>CHECKSUM_9569bf31</spirit:userFileType>
+        <spirit:userFileType>CHECKSUM_77b1fbde</spirit:userFileType>
         <spirit:userFileType>XGUI_VERSION_2</spirit:userFileType>
       </spirit:file>
     </spirit:fileSet>
@@ -2697,13 +2741,13 @@
       <spirit:name>FRAME_WIDTH</spirit:name>
       <spirit:displayName>Frame Width</spirit:displayName>
       <spirit:description>Luma Frame Width in Pixels (e.g., 64, 128, 256, 1920, 3840)</spirit:description>
-      <spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.FRAME_WIDTH">128</spirit:value>
+      <spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.FRAME_WIDTH">1920</spirit:value>
     </spirit:parameter>
     <spirit:parameter>
       <spirit:name>FRAME_HEIGHT</spirit:name>
       <spirit:displayName>Frame Height</spirit:displayName>
       <spirit:description>Luma Frame Height in Pixels (e.g., 64, 128, 256, 1080, 2160)</spirit:description>
-      <spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.FRAME_HEIGHT">128</spirit:value>
+      <spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.FRAME_HEIGHT">1080</spirit:value>
     </spirit:parameter>
     <spirit:parameter>
       <spirit:name>GOP_STRUCTURE</spirit:name>
@@ -2742,7 +2786,14 @@
     <spirit:parameter>
       <spirit:name>C_S_AXIS_VIDEO_DATA_WIDTH</spirit:name>
       <spirit:displayName>C S Axis Video Data Width</spirit:displayName>
-      <spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.C_S_AXIS_VIDEO_DATA_WIDTH">32</spirit:value>
+      <spirit:value spirit:format="long" spirit:id="PARAM_VALUE.C_S_AXIS_VIDEO_DATA_WIDTH">32</spirit:value>
+      <spirit:vendorExtensions>
+        <xilinx:parameterInfo>
+          <xilinx:enablement>
+            <xilinx:isEnabled xilinx:id="PARAM_ENABLEMENT.C_S_AXIS_VIDEO_DATA_WIDTH">false</xilinx:isEnabled>
+          </xilinx:enablement>
+        </xilinx:parameterInfo>
+      </spirit:vendorExtensions>
     </spirit:parameter>
     <spirit:parameter>
       <spirit:name>C_M_AXIS_BITSTREAM_DATA_WIDTH</spirit:name>
@@ -2765,6 +2816,18 @@
       <spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.C_M_AXI_MEM_DATA_WIDTH">256</spirit:value>
     </spirit:parameter>
     <spirit:parameter>
+      <spirit:name>EXTENDED_PROFILE_EN</spirit:name>
+      <spirit:displayName>Extended Profile En</spirit:displayName>
+      <spirit:value spirit:format="long" spirit:id="PARAM_VALUE.EXTENDED_PROFILE_EN">0</spirit:value>
+      <spirit:vendorExtensions>
+        <xilinx:parameterInfo>
+          <xilinx:enablement>
+            <xilinx:isEnabled xilinx:id="PARAM_ENABLEMENT.EXTENDED_PROFILE_EN">false</xilinx:isEnabled>
+          </xilinx:enablement>
+        </xilinx:parameterInfo>
+      </spirit:vendorExtensions>
+    </spirit:parameter>
+    <spirit:parameter>
       <spirit:name>Component_Name</spirit:name>
       <spirit:value spirit:resolve="user" spirit:id="PARAM_VALUE.Component_Name" spirit:order="1">hevc_encoder_axi_top_v1_0</spirit:value>
     </spirit:parameter>
@@ -2785,17 +2848,17 @@
       <xilinx:vendorDisplayName>UIT</xilinx:vendorDisplayName>
       <xilinx:vendorURL>https://uit.edu.vn</xilinx:vendorURL>
       <xilinx:coreRevision>1</xilinx:coreRevision>
-      <xilinx:coreCreationDateTime>2026-12-14T20:35:25Z</xilinx:coreCreationDateTime>
+      <xilinx:coreCreationDateTime>2026-12-15T08:07:58Z</xilinx:coreCreationDateTime>
     </xilinx:coreExtensions>
     <xilinx:packagingInfo>
       <xilinx:xilinxVersion>2026.1</xilinx:xilinxVersion>
       <xilinx:checksum xilinx:scope="busInterfaces" xilinx:value="45de688c"/>
       <xilinx:checksum xilinx:scope="addressSpaces" xilinx:value="69bc2842"/>
       <xilinx:checksum xilinx:scope="memoryMaps" xilinx:value="238fe90c"/>
-      <xilinx:checksum xilinx:scope="fileGroups" xilinx:value="13879598"/>
+      <xilinx:checksum xilinx:scope="fileGroups" xilinx:value="40db727d"/>
       <xilinx:checksum xilinx:scope="ports" xilinx:value="5084528c"/>
-      <xilinx:checksum xilinx:scope="hdlParameters" xilinx:value="29b0a8c8"/>
-      <xilinx:checksum xilinx:scope="parameters" xilinx:value="e6e20369"/>
+      <xilinx:checksum xilinx:scope="hdlParameters" xilinx:value="a5e03c8e"/>
+      <xilinx:checksum xilinx:scope="parameters" xilinx:value="752ad113"/>
     </xilinx:packagingInfo>
   </spirit:vendorExtensions>
 </spirit:component>

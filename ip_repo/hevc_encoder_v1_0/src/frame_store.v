@@ -502,10 +502,12 @@ module frame_store #(
     reg        rd_buf_valid;
     reg [32:0] cached_beat_addr;
 
-    wire [2:0]  rd_word_idx  = rd_pixel_addr[4:2]; // which 32-bit word in the 256-bit beat
-    wire [31:0] rd_word      = rd_data_buf >> ({rd_word_idx, 5'd0}); // Shift to align word to LSB
-    wire [`PIXEL_WIDTH-1:0] rd_pixel_out =
-        rd_eff_x[0] ? rd_word[25:16] : rd_word[9:0]; // Extracted from 16-bit padded lanes
+    // Register the lane of the pending pixel alongside its beat. A cache hit
+    // advances this selector with the coordinates, even at a clamped edge.
+    // Keep the row-stride multiply out of the sample-to-checksum path.
+    reg [3:0] rd_lane;
+    wire [31:0] rd_word = rd_data_buf >> {rd_lane[3:1], 5'd0};
+    wire [9:0] rd_pixel_out = rd_lane[0] ? rd_word[25:16] : rd_word[9:0];
 
     assign rd_req_ready  = (rd_state == RD_IDLE);
     assign rd_resp_valid = (rd_state == RD_OUT) && rd_buf_valid;
@@ -517,6 +519,7 @@ module frame_store #(
     always @(posedge clk) begin
         if (!rst_n) begin
             rd_state     <= RD_IDLE;
+            rd_lane      <= 4'd0;
             rd_buf_valid <= 1'b0;
             rd_px        <= 7'd0;
             rd_py        <= 7'd0;
@@ -541,6 +544,7 @@ module frame_store #(
                 end
 
                 RD_ADDR: begin
+                    rd_lane <= rd_pixel_addr[4:1];
                     axi_arvalid <= 1'b1;
                     axi_araddr  <= rd_pixel_addr & ~33'h1F; // 32-byte aligned
                     axi_arlen   <= 8'd0;     
@@ -566,6 +570,7 @@ module frame_store #(
                         // Advance to next pixel
                         rd_px <= next_px;
                         rd_py <= next_py;
+                        rd_lane <= next_pixel_addr[4:1];
 
                         if (rd_resp_last) begin
                             rd_state     <= RD_IDLE;

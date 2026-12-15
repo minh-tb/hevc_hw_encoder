@@ -9,14 +9,17 @@ from phase5_headers import check as check_headers
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--build-jobs', type=int, default=10)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--name', default='5g')
+    parser.add_argument('--extended', action='store_true', help='Use the v2 memory layout at reset format')
     opts = parser.parse_args()
     folder = BUILD / opts.name
     folder.mkdir(exist_ok=True, parents=True)
     golden = json.loads((ROOT/'docs/phase5_baseline.json').read_text())
     assert stage(folder) == golden['input_sha256'], 'Foreman input changed'
-    exe, env = compile_sim(ROOT, folder)
+    exe, env = compile_sim(ROOT, folder, build_jobs=opts.build_jobs,
+                           defines=('EXTENDED_PROFILE',) if opts.extended else ())
     cases = [
         ('all', '+P5=5f +GOP=2 +HASH +ZERO_L1 +STALL_DPB', QPS),
         ('legacy', '', QPS),

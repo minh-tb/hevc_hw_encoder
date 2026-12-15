@@ -58,7 +58,8 @@ module hevc_encoder_axi_top #(
     parameter C_M_AXIS_BITSTREAM_DATA_WIDTH = 8,
     parameter C_M_AXI_MEM_ID_WIDTH        = 1,
     parameter C_M_AXI_MEM_ADDR_WIDTH      = 33,
-    parameter C_M_AXI_MEM_DATA_WIDTH      = 256
+    parameter C_M_AXI_MEM_DATA_WIDTH      = 256,
+    parameter EXTENDED_PROFILE_EN         = 0
 )(
     // Global Clock & Reset
     input  wire                                         clk,
@@ -246,7 +247,11 @@ module hevc_encoder_axi_top #(
                         (eff_active_h < 16'd16) || (eff_active_h > FRAME_HEIGHT[15:0]) || (eff_active_h[2:0] != 3'd0);
     wire invalid_crop = ({4'd0, reg_crop_right_px} >= eff_active_w) || ({4'd0, reg_crop_bottom_px} >= eff_active_h);
     wire invalid_grid = ({tile_columns, 8'd0} > {1'b0, eff_active_w}) || ({2'd0, tile_rows, 6'd0} > {1'b0, eff_active_h});
-    wire invalid_config = invalid_res || invalid_crop || (reg_cu_mode_wpp[1:0] == 2'd3) || (tiles_requested && (reg_cu_mode_wpp[3] || invalid_grid));
+    wire [7:0] reg_format, reg_ext_status;
+    wire [15:0] format_capabilities;
+    wire invalid_format, segment_overflow;
+    wire [32:0] active_memory_end;
+    wire invalid_config = invalid_format || invalid_res || invalid_crop || (reg_cu_mode_wpp[1:0] == 2'd3) || (tiles_requested && (reg_cu_mode_wpp[3] || invalid_grid));
     wire config_idle = !reg_busy && !encode_start_pulse;
     reg [9:0] sl_count;
     reg sl_error;
@@ -548,6 +553,9 @@ module hevc_encoder_axi_top #(
                     10'h10: axi_rdata <= {28'd0, reg_cu_mode_wpp};
                     10'h11: axi_rdata <= reg_slice_tile_layout;
                     10'h12: axi_rdata <= {29'd0, reg_error_status};
+                    10'h14: axi_rdata <= EXTENDED_PROFILE_EN ? {24'd0, reg_format} : 0;
+                    10'h15: axi_rdata <= {16'd0, format_capabilities};
+                    10'h16: axi_rdata <= {24'd0, reg_ext_status};
                     10'h13: axi_rdata <= {reg_active_width, reg_active_height};
                     4'h0: axi_rdata <= {29'd0, reg_irq_en, reg_soft_rst, 1'b0};
                     4'h1: axi_rdata <= {29'd0, ~reg_busy, reg_busy, reg_done};
@@ -587,9 +595,55 @@ module hevc_encoder_axi_top #(
     wire [`PIXEL_WIDTH-1:0] core_in_pixel_u;
     wire [`PIXEL_WIDTH-1:0] core_in_pixel_v;
 
-    assign core_in_pixel_y = s_axis_video_tdata[`PIXEL_WIDTH-1:0];
-    assign core_in_pixel_u = s_axis_video_tdata[`PIXEL_WIDTH*2-1:`PIXEL_WIDTH];
-    assign core_in_pixel_v = s_axis_video_tdata[`PIXEL_WIDTH*3-1:`PIXEL_WIDTH*2];
+    wire core_in_ready;
+    wire video_enabled = !EXTENDED_PROFILE_EN || reg_busy;
+    assign s_axis_video_tready = video_enabled && core_in_ready;
+    generate
+        if (EXTENDED_PROFILE_EN) begin : g_format
+            wire [11:0] y, cb, cr;
+            wire framing_error;
+            wire [C_S_AXI_LITE_ADDR_WIDTH-3:0] word_addr =
+                s_axi_lite_awaddr[C_S_AXI_LITE_ADDR_WIDTH-1:2];
+            wire byte_write = slv_wren && s_axi_lite_wstrb[0];
+            wire read_fault = m_axi_mem_rvalid && m_axi_mem_rready && m_axi_mem_rresp[1];
+            wire write_fault = m_axi_mem_bvalid && m_axi_mem_bready && m_axi_mem_bresp[1];
+            wire [33:0] read_end = {1'b0, core_axi_araddr} + ({26'd0,m_axi_mem_arlen} + 1'b1)*32;
+            wire [33:0] write_end = {1'b0, core_axi_awaddr} + ({26'd0,m_axi_mem_awlen} + 1'b1)*32;
+            wire address_error =
+                (m_axi_mem_arvalid && m_axi_mem_arready && read_end > {1'b0, active_memory_end}) ||
+                (m_axi_mem_awvalid && m_axi_mem_awready && write_end > {1'b0, active_memory_end});
+            wire [4:0] errors = {segment_overflow || cabac_record_overflow,
+                                 write_fault, read_fault, address_error, framing_error};
+            video_format_control u_format (
+                .clk(clk), .rst_n(rst_n), .soft_reset(reg_soft_rst), .idle(config_idle),
+                .write_format(byte_write && word_addr == 10'h14),
+                .clear_status(byte_write && word_addr == 10'h16),
+                .start_request(byte_write && word_addr == 0 && config_idle && s_axi_lite_wdata[0]),
+                .write_byte(s_axi_lite_wdata[7:0]), .errors(reg_busy ? errors : 5'd0),
+                .reg_format(reg_format), .capabilities(format_capabilities),
+                .reg_status(reg_ext_status), .invalid(invalid_format)
+            );
+            video_ingress u_ingress (
+                .clk(clk), .rst_n(core_rst_n), .start(encode_start_pulse),
+                .accept(s_axis_video_tvalid && s_axis_video_tready),
+                .width(eff_active_w[11:0]), .height(eff_active_h[11:0]),
+                .cfg_format(reg_format[3:0]), .data(s_axis_video_tdata),
+                .first(s_axis_video_tuser), .last(s_axis_video_tlast),
+                .y(y), .cb(cb), .cr(cr), .framing_error(framing_error)
+            );
+            assign core_in_pixel_y = y[9:0];
+            assign core_in_pixel_u = cb[9:0];
+            assign core_in_pixel_v = cr[9:0];
+        end else begin : g_main10
+            assign reg_format = 8'h05;
+            assign format_capabilities = 0;
+            assign reg_ext_status = 0;
+            assign invalid_format = 0;
+            assign core_in_pixel_y = s_axis_video_tdata[9:0];
+            assign core_in_pixel_u = s_axis_video_tdata[19:10];
+            assign core_in_pixel_v = s_axis_video_tdata[29:20];
+        end
+    endgenerate
 
     //=========================================================================
     // AXI4-Stream Bitstream Output Staging & TLAST Generation
@@ -686,6 +740,7 @@ module hevc_encoder_axi_top #(
     };
 
     hevc_encoder_top #(
+        .EXTENDED_PROFILE_EN (EXTENDED_PROFILE_EN),
         .FRAME_WIDTH         (FRAME_WIDTH),
         .FRAME_HEIGHT        (FRAME_HEIGHT),
         .GOP_STRUCTURE       (GOP_STRUCTURE),
@@ -703,8 +758,11 @@ module hevc_encoder_axi_top #(
         .frame_done   (core_frame_done),
 
         // Video Stream In
-        .in_valid     (s_axis_video_tvalid),
-        .in_ready     (s_axis_video_tready),
+        .cfg_format   (reg_format),
+        .active_memory_end(active_memory_end),
+        .segment_overflow(segment_overflow),
+        .in_valid     (s_axis_video_tvalid && video_enabled),
+        .in_ready     (core_in_ready),
         .in_pixel_y   (core_in_pixel_y),
         .in_pixel_u   (core_in_pixel_u),
         .in_pixel_v   (core_in_pixel_v),

@@ -60,13 +60,16 @@ class ProfileConfig:
     snap_name: str
 
 
+LEGACY_RESOLUTION = ("DEFAULT_FRAME_WIDTH=128", "DEFAULT_FRAME_HEIGHT=128")
+
+
 def _build_profiles() -> Dict[str, ProfileConfig]:
     profiles: Dict[str, ProfileConfig] = {
         "3f": ProfileConfig(
             name="3f",
             tb_rel="tb/tb_full_encoder/tb_b_frame_encoder.v",
             top_module="tb_b_frame_encoder",
-            defines=("ENABLE_RC", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
+            defines=(*LEGACY_RESOLUTION, "ENABLE_RC", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
             transcript_rel="transcript_3frames.log",
             outputs=("str_b_frame.bin", "hw_recon.yuv", "hw_recon_pre.yuv"),
             num_frames=3,
@@ -76,7 +79,7 @@ def _build_profiles() -> Dict[str, ProfileConfig]:
             name="synthdef",
             tb_rel="tb/tb_full_encoder/tb_b_frame_encoder.v",
             top_module="tb_b_frame_encoder",
-            defines=("SYNTHESIS", "ENABLE_RC", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
+            defines=(*LEGACY_RESOLUTION, "SYNTHESIS", "ENABLE_RC", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
             transcript_rel="transcript_synthdef.log",
             outputs=("str_b_frame.bin", "hw_recon.yuv", "hw_recon_pre.yuv"),
             num_frames=3,
@@ -86,7 +89,7 @@ def _build_profiles() -> Dict[str, ProfileConfig]:
             name="15f",
             tb_rel="tb/tb_full_encoder/tb_b_frame_encoder.v",
             top_module="tb_b_frame_encoder",
-            defines=("CFG_15_FRAMES", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=15"),
+            defines=(*LEGACY_RESOLUTION, "CFG_15_FRAMES", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=15"),
             transcript_rel="transcript_15frames.log",
             outputs=("str_b_frame_15f.bin", "hw_recon_15f.yuv", "hw_recon_pre_15f.yuv"),
             num_frames=15,
@@ -144,7 +147,7 @@ def _build_profiles() -> Dict[str, ProfileConfig]:
             name=key,
             tb_rel="tb/tb_full_encoder/tb_b_frame_encoder.v",
             top_module="tb_b_frame_encoder",
-            defines=(f"SWEEP_QP_{qp}", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
+            defines=(*LEGACY_RESOLUTION, f"SWEEP_QP_{qp}", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
             transcript_rel=f"build_xsim/{key}/transcript_{key}.log",
             outputs=(f"str_b_frame_qp{qp}.bin", f"hw_recon_qp{qp}.yuv", f"hw_recon_pre_qp{qp}.yuv"),
             num_frames=3,
@@ -156,7 +159,7 @@ def _build_profiles() -> Dict[str, ProfileConfig]:
             name=pat,
             tb_rel="tb/tb_full_encoder/tb_b_frame_encoder.v",
             top_module="tb_b_frame_encoder",
-            defines=(f"PATTERN_{pat.upper()}", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
+            defines=(*LEGACY_RESOLUTION, f"PATTERN_{pat.upper()}", "CFG_SAO_ENABLE", "CFG_TOTAL_FRAMES=3"),
             transcript_rel=f"build_xsim/{pat}/transcript_{pat}.log",
             outputs=(f"str_b_frame_{pat}.bin", f"hw_recon_{pat}.yuv", f"hw_recon_pre_{pat}.yuv"),
             num_frames=3,

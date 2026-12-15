@@ -45,7 +45,11 @@ module tb_uvm_axi_top;
     );
 
     // DUT Instantiation
+    `ifdef EXTENDED_PROFILE
+    hevc_encoder_v2_axi_top #(
+    `else
     hevc_encoder_axi_top #(
+    `endif
         .FRAME_WIDTH         (64),
         .FRAME_HEIGHT        (64),
         .GOP_STRUCTURE       (0),
@@ -80,7 +84,12 @@ module tb_uvm_axi_top;
         .s_axi_lite_rvalid       (vif.s_axi_lite_rvalid),
         .s_axi_lite_rready       (vif.s_axi_lite_rready),
 
+        `ifdef EXTENDED_PROFILE
+        .s_axis_video_tdata      ({22'd0, vif.s_axis_video_tdata[29:20], 6'd0,
+                                  vif.s_axis_video_tdata[19:10], 6'd0, vif.s_axis_video_tdata[9:0]}),
+        `else
         .s_axis_video_tdata      (vif.s_axis_video_tdata),
+        `endif
         .s_axis_video_tvalid     (vif.s_axis_video_tvalid),
         .s_axis_video_tready     (vif.s_axis_video_tready),
         .s_axis_video_tlast      (vif.s_axis_video_tlast),

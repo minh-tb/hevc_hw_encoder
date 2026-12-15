@@ -19,8 +19,15 @@ module tb_runtime_resolution_axi;
     localparam CLK_PERIOD  = 10;
     localparam MAX_W       = 1920;
     localparam MAX_H       = 1080;
-    localparam DRAM_ADDR_B = 28; // 256 MB
-    localparam DRAM_WORDS  = (1 << (DRAM_ADDR_B - 5));
+    `ifdef EXTENDED_PROFILE
+    localparam EXTENDED = 1;
+    `else
+    localparam EXTENDED = 0;
+    `endif
+    localparam MAX_CTUS = ((MAX_W + 63) / 64) * ((MAX_H + 63) / 64);
+    localparam DRAM_WORDS = (24 * MAX_W * MAX_H + MAX_CTUS * (EXTENDED ? 589824 : 294912)) / 32;
+    wire [32:0] memory_end;
+
     localparam MAX_PIX_Y   = 512 * 256;
     localparam MAX_PIX_C   = (512 / 2) * (256 / 2);
 
@@ -51,7 +58,7 @@ module tb_runtime_resolution_axi;
     reg         s_axi_lite_rready  = 0;
 
     // AXI4-Stream Video In / Bitstream Out
-    reg  [31:0] s_axis_video_tdata  = 0;
+    reg  [(EXTENDED ? 64 : 32)-1:0] s_axis_video_tdata  = 0;
     reg         s_axis_video_tvalid = 0;
     wire        s_axis_video_tready;
     reg         s_axis_video_tlast  = 0;
@@ -101,9 +108,14 @@ module tb_runtime_resolution_axi;
     wire         m_axi_mem_rready;
     wire         irq;
 
+    `ifdef EXTENDED_PROFILE
+    assign memory_end = dut.u_encoder.active_memory_end;
+    hevc_encoder_v2_axi_top #(
+    `else
+    assign memory_end = dut.active_memory_end;
     hevc_encoder_axi_top #(
-        .FRAME_WIDTH         (MAX_W),
-        .FRAME_HEIGHT        (MAX_H),
+    `endif
+        // Exercise the shipping defaults. The 64x64 AXI bench covers overrides.
         .GOP_STRUCTURE       (1),
         .BASE_QP             (27),
         .RC_ENABLE           (0),
@@ -181,9 +193,43 @@ module tb_runtime_resolution_axi;
     );
 
     // 256MB Mock DRAM (full multi-beat AXI4 burst support)
+    // Key by the full AXI word address. Sparse storage avoids reserving
+    // the full resolution ceiling for each small parallel simulation.
+    `ifdef VERILATOR
+    reg [255:0] dram_mem [bit [27:0]];
+    `else
     reg [255:0] dram_mem [0:DRAM_WORDS-1];
+    integer i_mem;
+    initial begin
+        for (i_mem = 0; i_mem < DRAM_WORDS; i_mem = i_mem + 1) dram_mem[i_mem] = 256'd0;
+    end
+    `endif
+
+    function automatic [255:0] read_beat(input [32:0] addr);
+        begin
+            if (addr[4:0] != 0 || addr >= memory_end || addr[32:5] >= DRAM_WORDS)
+                $fatal(1, "Invalid AXI beat %h, memory ends at %h", addr, memory_end);
+            `ifdef VERILATOR
+            if (!dram_mem.exists(addr[32:5])) read_beat = 0;
+            else
+            `endif
+                read_beat = dram_mem[addr[32:5]];
+        end
+    endfunction
+
     reg [32:0]  waddr_reg = 0;
     reg         w_active  = 0;
+    // Commit after posedge reads, preserving read-before-write semantics
+    // for the associative array without a nonblocking array assignment.
+    reg [27:0] pending_address;
+    reg [255:0] pending_data;
+    reg pending_write;
+    always @(posedge clk)
+        pending_write <= rst_n && w_active && m_axi_mem_wvalid && m_axi_mem_wready;
+    always @(negedge clk)
+        if (pending_write) dram_mem[pending_address] = pending_data;
+
+
     reg [7:0]   rlen_cnt  = 0;
     reg         r_active  = 0;
     reg [32:0]  raddr_reg = 0;
@@ -209,11 +255,12 @@ module tb_runtime_resolution_axi;
             if (w_active && m_axi_mem_wvalid && m_axi_mem_wready) begin : dram_wr
                 reg [255:0] cur_word;
                 integer bi;
-                cur_word = dram_mem[waddr_reg[DRAM_ADDR_B-1:5]];
+                cur_word = read_beat(waddr_reg);
                 for (bi = 0; bi < 32; bi = bi + 1)
                     if (m_axi_mem_wstrb[bi])
                         cur_word[bi*8 +: 8] = m_axi_mem_wdata[bi*8 +: 8];
-                dram_mem[waddr_reg[DRAM_ADDR_B-1:5]] <= cur_word;
+                pending_address <= waddr_reg[32:5];
+                pending_data <= cur_word;
                 waddr_reg <= waddr_reg + 33'd32;
                 if (m_axi_mem_wlast) begin
                     w_active          <= 1'b0;
@@ -232,7 +279,7 @@ module tb_runtime_resolution_axi;
                 raddr_reg         <= m_axi_mem_araddr;
                 m_axi_mem_rvalid  <= 1'b1;
                 m_axi_mem_rlast   <= (m_axi_mem_arlen == 8'd0);
-                m_axi_mem_rdata   <= dram_mem[m_axi_mem_araddr[DRAM_ADDR_B-1:5]];
+                m_axi_mem_rdata   <= read_beat(m_axi_mem_araddr);
             end else if (r_active && m_axi_mem_rvalid && m_axi_mem_rready) begin
                 if (rlen_cnt == 8'd0) begin
                     r_active          <= 1'b0;
@@ -242,7 +289,7 @@ module tb_runtime_resolution_axi;
                 end else begin
                     rlen_cnt         <= rlen_cnt - 8'd1;
                     raddr_reg        <= raddr_reg + 33'd32;
-                    m_axi_mem_rdata  <= dram_mem[((raddr_reg + 33'd32) >> 5) & (DRAM_WORDS - 1)];
+                    m_axi_mem_rdata  <= read_beat(raddr_reg + 33'd32);
                     m_axi_mem_rlast  <= (rlen_cnt == 8'd1);
                 end
             end
@@ -261,13 +308,13 @@ module tb_runtime_resolution_axi;
     end
 
     // AXI-Lite Master Tasks
-    task axi_write(input [11:0] addr, input [31:0] data);
+    task axi_write_strobed(input [11:0] addr, input [31:0] data, input [3:0] strobe);
         begin
             @(posedge clk);
             s_axi_lite_awaddr  <= addr;
             s_axi_lite_awvalid <= 1'b1;
             s_axi_lite_wdata   <= data;
-            s_axi_lite_wstrb   <= 4'hF;
+            s_axi_lite_wstrb   <= strobe;
             s_axi_lite_wvalid  <= 1'b1;
             s_axi_lite_bready  <= 1'b1;
             @(posedge clk);
@@ -278,6 +325,10 @@ module tb_runtime_resolution_axi;
             @(posedge clk);
             s_axi_lite_bready  <= 1'b0;
         end
+    endtask
+
+    task axi_write(input [11:0] addr, input [31:0] data);
+        axi_write_strobed(addr, data, 4'hf);
     endtask
 
     task axi_read(input [11:0] addr, output [31:0] data);
@@ -293,6 +344,52 @@ module tb_runtime_resolution_axi;
             data = s_axi_lite_rdata;
             @(posedge clk);
             s_axi_lite_rready  <= 1'b0;
+        end
+    endtask
+
+    task expect_csr(input [11:0] addr, input [31:0] expected);
+        reg [31:0] actual;
+        begin
+            axi_read(addr, actual);
+            if (actual !== expected)
+                $fatal(1, "CSR %h expected %h, read %h", addr, expected, actual);
+        end
+    endtask
+
+    task check_format_regs;
+        reg [31:0] previous_qp;
+        begin
+            axi_read(12'h010, previous_qp);
+            expect_csr(12'h050, EXTENDED ? 5 : 0);
+            expect_csr(12'h054, EXTENDED ? 16 : 0);
+            expect_csr(12'h058, 0);
+            axi_write(12'h054, 32'hffff_ffff);
+            expect_csr(12'h054, EXTENDED ? 16 : 0);
+            axi_write_strobed(12'h050, 32'hffff_ffff, 4'he);
+            expect_csr(12'h050, EXTENDED ? 5 : 0);
+            axi_write(12'h050, 32'h0d);
+            expect_csr(12'h050, EXTENDED ? 13 : 0);
+            expect_csr(12'h010, previous_qp);
+            expect_csr(12'h04c, 32'h0780_0438);
+            if (EXTENDED) begin
+                axi_write(12'h000, 1);
+                expect_csr(12'h004, 4);
+                expect_csr(12'h048, 1);
+                expect_csr(12'h058, 1);
+                axi_write(12'h050, 32'h25);
+                axi_write(12'h000, 1);
+                expect_csr(12'h004, 4);
+                expect_csr(12'h058, 3);
+                axi_write(12'h058, 1);
+                expect_csr(12'h058, 2);
+                axi_write_strobed(12'h058, 2, 4'h2);
+                expect_csr(12'h058, 2);
+                axi_write(12'h058, 2);
+                axi_write(12'h050, 5);
+                expect_csr(12'h050, 5);
+                expect_csr(12'h058, 0);
+            end
+            $display("PASS extended CSR reset, strobes, capability and isolation, extended=%d", EXTENDED);
         end
     endtask
 
@@ -376,6 +473,12 @@ module tb_runtime_resolution_axi;
             if ((st & 32'h1) !== 32'd0)
                 $fatal(1, "Seq %0d rejected unexpectedly: error_status=0x%08h", seq_id, st);
 
+            if (EXTENDED) begin
+                axi_write(12'h050, 0);
+                expect_csr(12'h050, 5);
+                expect_csr(12'h058, 128);
+                axi_write(12'h058, 128);
+            end
             for (f_i = 0; f_i < frames; f_i = f_i + 1) begin
                 for (ctu_i = 0; ctu_i < total_ctus; ctu_i = ctu_i + 1) begin
                     for (p_i = 0; p_i < 4096; p_i = p_i + 1) begin
@@ -391,7 +494,8 @@ module tb_runtime_resolution_axi;
                         pu = vid_u[f_i*pix_c + ((fcy < ch) ? fcy : (ch - 1))*cw + ((fcx < cw) ? fcx : (cw - 1))];
                         pv = vid_v[f_i*pix_c + ((fcy < ch) ? fcy : (ch - 1))*cw + ((fcx < cw) ? fcx : (cw - 1))];
                         s_axis_video_tvalid <= 1'b1;
-                        s_axis_video_tdata  <= {2'b00, pv, pu, py};
+                        s_axis_video_tdata  <= EXTENDED ?
+                            {16'd0, 6'd0, pv, 6'd0, pu, 6'd0, py} : {34'd0, pv, pu, py};
                         s_axis_video_tuser  <= (ctu_i == 0 && p_i == 0);
                         s_axis_video_tlast  <= (p_i == 4095);
                         @(posedge clk);
@@ -424,6 +528,7 @@ module tb_runtime_resolution_axi;
 
             if ((st & 32'h1) !== 32'h1 || (st & 32'h2) !== 32'd0)
                 $fatal(1, "Seq %0d completion status invalid: 0x%08h", seq_id, st);
+            expect_csr(12'h058, 0);
             axi_write(12'h008, 32'h0000_0001); // W1C IRQ
             repeat (4) @(posedge clk);
             if (irq !== 1'b0)
@@ -453,6 +558,7 @@ module tb_runtime_resolution_axi;
 
         axi_read(12'h04C, rdata);
         if (rdata !== 32'h0780_0438) $fatal(1, "CSR 0x4C default expected 0x07800438, got 0x%08h", rdata);
+        check_format_regs();
         axi_write(12'h04C, 32'h0200_0100);
         axi_read(12'h04C, rdata);
         if (rdata !== 32'h0200_0100) $fatal(1, "CSR 0x4C RW mismatch: got 0x%08h", rdata);

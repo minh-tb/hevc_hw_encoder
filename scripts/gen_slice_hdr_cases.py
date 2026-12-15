@@ -1,3 +1,7 @@
+"""Generate historical static slice cases for offline comparison only."""
+from pathlib import Path
+
+
 def se(v):
     codeNum = -2*v if v <= 0 else 2*v - 1
     val = codeNum + 1
@@ -64,11 +68,11 @@ def gen():
     lines.append("        endcase")
     
     content = "\n".join(lines)
-    for target_path in ["rtl/common/slice_cases.vh", "ip_repo/hevc_encoder_v1_0/src/slice_cases.vh"]:
-        with open(target_path, "w") as f:
-            f.write(content)
-        print(f"Generated {len(lines)} lines in {target_path}")
+    target = Path(__file__).resolve().parents[1] / "build_verilator/slice_cases.vh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="ascii")
+    print(f"Generated {len(lines)} lines in {target}")
+
 
 if __name__ == "__main__":
     gen()
-

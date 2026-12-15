@@ -1,0 +1,73 @@
+# Runtime resolution and extended video interface
+
+The two catalog cores use one RTL tree. Version 1.0 uses `hevc_encoder_axi_top` and the original 32-bit video bus. Version 2.0 uses `hevc_encoder_v2_axi_top` with a 64-bit bus. Both default to a 1920×1080 ceiling. The legacy preset overrides both dimensions to 128, and the small AXI and RAL fixtures override both to 64.
+
+## Programming sequence
+
+1. Read the ceiling at `0x20`. Set the active resolution at `0x4C` while idle. Both use width in bits 31–16 and height in bits 15–0. Zero in either half selects that half's configured maximum. Dimensions must be multiples of eight and at least 16.
+2. On v2, check `0x54` before programming `0x50`. The initial release of the interface enables only 10-bit 4:2:0. Write the low byte while idle. The upper bytes are reserved.
+3. Issue START. A rejected request sets `0x48[0]`. On v2, inspect `0x58` for sticky diagnostics. Write ones to clear individual bits. A simultaneous fault takes precedence over clearing.
+4. Supply the input only on accepted AXI-Stream transfers. Check the status again at completion. An out-of-space segment stops accepting bytes before issuing a write past its reservation. Abort and reset the core if this occurs.
+
+| v2 address | Reset | Meaning |
+| --- | --- | --- |
+| `0x50` | `0x05` | Bits 1–0 select monochrome, 4:2:0, 4:2:2 or 4:4:4. Bits 3–2 select 8, 10, 12 or invalid. Tool bits 7–4 are disabled at this stage. |
+| `0x54` | `0x0010` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
+| `0x58` | `0` | Bits 0–7 indicate unsupported format, unsupported tools, framing or padding, DDR address bounds, read response, write response, capacity overflow, and a format write while busy. |
+
+Version 1.0 reads zero at the three extension addresses and ignores their writes. The existing registers through `0x4C` retain their original layout.
+
+## Input transfers
+
+Each transfer carries one luma sample. In v1 the three 10-bit samples start at bits 0, 10 and 20. In v2 the right-aligned Y, Cb and Cr lanes start at bits 0, 16 and 32. Zero all unused bits, including bits 63–48 and both chroma lanes for monochrome. Keep data and sidebands stable while stalled.
+
+Send CTUs in raster order and all 4096 samples within each CTU in raster order. Assert TUSER on the first accepted beat of each frame and TLAST on beat 4095 of each CTU, counting from zero. Replicate the final valid column and row outside the active rectangle. For a padded coordinate, clamp to the active picture before deriving chroma coordinates. In 4:2:0 repeat each chroma value across 2×2 luma positions. In 4:2:2 repeat horizontally across 2×1 positions. In 4:4:4 each sample is distinct. Only use a format when its capability bit is set.
+
+| Active size | CTU grid | Transfers per frame |
+| --- | --- | ---: |
+| 64×64 | 1×1 | 4,096 |
+| 136×136 | 3×3 | 36,864 |
+| 1920×1080 | 30×17 | 2,088,960 |
+
+## DDR reservation
+
+Use coded dimensions before display cropping. Let `P = width × height` and `N = ceil(width / 64) × ceil(height / 64)`. Each DPB picture has 16-bit planar samples, so its byte stride S is 2P, 3P, 4P or 6P for monochrome through 4:4:4. The first eight slots hold reconstructions. Sixteen original-picture slots begin at byte 8S. A single segment scratch area follows the original-picture slots.
+
+| Interface | Source bytes per CTU per slot | Segment bytes per CTU | Exclusive end | 1920×1080 reset format |
+| --- | ---: | ---: | --- | ---: |
+| v1 | 16,384 | 32,768 | 8S + 294912N | 200,171,520 |
+| v2 | 32,768 | 65,536 | 8S + 589824N | 350,576,640 |
+
+The Verilator models index the full AXI word address and allocate only touched words. The extended wrapper records address faults on accepted address transactions. That diagnostic does not provide bus isolation.
+
+## Reproducing the checks
+
+In Windows PowerShell 5.1, run the commands from the repository root with Icarus, Verilator, Vivado, ModelSim and the local HM 18.0 binaries available. Check each native command's exit code before continuing. Use a new build directory per revision.
+
+```powershell
+$build = Join-Path $PWD 'build_verilator/extended_gate'
+$env:VIVADO_PART = 'xczu7ev-ffvc1156-2-e'
+foreach ($version in '1','2') {
+    $env:HEVC_IP_VERSION = $version
+    foreach ($flow in 'package_ip','verify_ip_catalog') {
+        vivado.bat -mode batch -nojournal -nolog -source "synth/$flow.tcl"
+        if ($LASTEXITCODE) { throw "$flow failed for v$version" }
+    }
+}
+python -B uvm/run_extended_ral.py
+if ($LASTEXITCODE) { throw 'Extended register audit failed' }
+python -B scripts/extended_checks.py --build-dir $build
+if ($LASTEXITCODE) { throw 'Directed checks failed' }
+foreach ($version in 'v1','v2') {
+    $flags = @()
+    if ($version -eq 'v2') { $flags += '--extended' }
+    python -B scripts/phase5_integration.py --jobs 3 --name "$build/legacy/$version" @flags
+    if ($LASTEXITCODE) { throw "Legacy suite failed for $version" }
+    python -B scripts/verify.py --streams --axi-res --jobs 3 --threads 1 --build-dir "$build/$version" @flags
+    if ($LASTEXITCODE) { throw "Stream suite failed for $version" }
+}
+python -B scripts/extended_checks.py --compare --build-dir $build
+if ($LASTEXITCODE) { throw 'Main10 parity failed' }
+```
+
+The legacy and stream suites instantiate the shared encoder core. The four AXI sequences exercise the catalog top levels without resetting between sequences. The AXI testbench exports the bitstream only, so its reconstruction digest is calculated from the HM output. The core comparisons check every reconstructed sample against the decoder. They allow the two layouts to take different cycle counts.

@@ -67,7 +67,7 @@ RTL_HDRS = \
 	$(RTL_DIR)/common/parameter_pkg.vh \
 	$(RTL_DIR)/common/hevc_interfaces.vh
 
-# rtl/rtl_filelist.f contains 75 design units and 3 headers (78 files).
+# Use the complete design and header inventory from rtl/rtl_filelist.f.
 # init_tables.vh is included inside ctx_model_store and cannot compile standalone.
 PYTHON ?= python
 RTL_SRCS := $(addprefix $(HEVC_ROOT_DIR)/,$(shell $(PYTHON) -B "$(HEVC_ROOT_DIR)/scripts/rtl_sources.py"))

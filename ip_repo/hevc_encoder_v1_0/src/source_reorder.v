@@ -5,14 +5,15 @@
 //
 // Captures incoming CTU-raster YUV 4:2:0 pictures into external DRAM slots
 // (sixteen original picture slots following the eight compact reconstruction
-// slots, 32 bits per sample) and computes per-component 10-bit frame means
+// slots, 32 or 64 bits per input beat) and computes per-component 10-bit frame means
 // for weighted prediction. Replays pictures in tile-raster / WPP-compatible
 // order using runtime geometry inputs.
 //=============================================================================
 
 module source_reorder #(
     parameter WIDTH  = 128,
-    parameter HEIGHT = 128
+    parameter HEIGHT = 128,
+    parameter EXTENDED_PROFILE_EN = 0
 )(
     output wire [29:0]  mean,
     input  wire         clk,
@@ -73,7 +74,11 @@ module source_reorder #(
     wire [32:0] eff_orig_base  = (ab_k && (active_orig_base != 33'd0))  ? active_orig_base  : BASE;
 `endif
 
-    wire [20:0] eff_beats = {eff_total_ctus, 9'd0};
+    localparam LANE_BITS = EXTENDED_PROFILE_EN ? 64 : 32;
+    localparam LAST_LANE = EXTENDED_PROFILE_EN ? 3'd3 : 3'd7;
+    localparam BEAT_BITS = EXTENDED_PROFILE_EN ? 10 : 9;
+    localparam CTU_SHIFT = BEAT_BITS + 5;
+    wire [21:0] eff_beats = {10'd0, eff_total_ctus} << BEAT_BITS;
 
     localparam [2:0]
         IDLE       = 3'd0,
@@ -131,17 +136,28 @@ module source_reorder #(
     assign capturing = (state == FILL) || (state == WRITE) || (state == RESP) || (state == DIV_MEAN);
     assign in_ready  = enable ? (state == FILL)       : out_ready;
     assign out_valid = enable ? (state == OUTPUT_PIX) : in_valid;
-    assign sample    = enable ? pixels[29:0]          : pixel;
+    wire [LANE_BITS-1:0] stored_pixel;
+    wire [29:0] replay_pixel;
+    generate
+        if (EXTENDED_PROFILE_EN) begin : g_wide
+            assign stored_pixel = {22'd0, pixel[29:20], 6'd0, pixel[19:10], 6'd0, pixel[9:0]};
+            assign replay_pixel = {pixels[41:32], pixels[25:16], pixels[9:0]};
+        end else begin : g_compact
+            assign stored_pixel = {2'b0, pixel};
+            assign replay_pixel = pixels[29:0];
+        end
+    endgenerate
+    assign sample = enable ? replay_pixel : pixel;
 
     wire [15:0] cap_ctu_off = {12'd0, captured[3:0]} * {4'd0, eff_total_ctus};
-    assign awaddr = eff_orig_base + {3'd0, cap_ctu_off, 14'd0} + {7'd0, beat[20:0], 5'd0};
+    assign awaddr = eff_orig_base + ({17'd0, cap_ctu_off} << CTU_SHIFT) + {6'd0, beat, 5'd0};
 
     wire [5:0] rx, ry;
     tile_cursor #(.COLS(COLS), .ROWS(ROWS)) u_replay_grid (
         .clk         (clk),
         .rst_n       (rst_n),
         .clear       (play),
-        .advance     (state == OUTPUT_PIX && out_ready && lane == 3'd7 && &beat[8:0]),
+        .advance     (state == OUTPUT_PIX && out_ready && lane == LAST_LANE && &beat[BEAT_BITS-1:0]),
         .xheads      (xheads),
         .yheads      (yheads),
         .x           (rx),
@@ -152,7 +168,8 @@ module source_reorder #(
 
     wire [15:0] poc_ctu_off = {12'd0, poc[3:0]} * {4'd0, eff_total_ctus};
     wire [11:0] rs          = {6'd0, ry} * {6'd0, eff_cols} + {6'd0, rx};
-    assign araddr  = eff_orig_base + {3'd0, poc_ctu_off, 14'd0} + {7'd0, rs, beat[8:0], 5'd0};
+    assign araddr  = eff_orig_base + ({17'd0, poc_ctu_off} << CTU_SHIFT) +
+                     ({21'd0, rs} << CTU_SHIFT) + {beat[BEAT_BITS-1:0], 5'd0};
     assign awvalid = (state == WRITE) && !aw_sent;
     assign wvalid  = (state == WRITE) && !w_sent;
     assign bready  = (state == RESP);
@@ -182,9 +199,9 @@ module source_reorder #(
                 end
                 FILL: begin
                     if (in_valid) begin
-                        wdata[lane*32 +: 32] <= {2'b0, pixel};
-                        lane <= lane + 3'd1;
-                        if (lane == 3'd7) begin
+                        wdata[lane*LANE_BITS +: LANE_BITS] <= stored_pixel;
+                        lane <= lane == LAST_LANE ? 3'd0 : lane + 3'd1;
+                        if (lane == LAST_LANE) begin
                             state   <= WRITE;
                             aw_sent <= 1'b0;
                             w_sent  <= 1'b0;
@@ -199,7 +216,7 @@ module source_reorder #(
                 end
                 RESP: begin
                     if (bvalid) begin
-                        if (beat == ({1'b0, eff_beats} - 22'd1)) begin
+                        if (beat == (eff_beats - 22'd1)) begin
                             div_ch  <= 2'd0;
                             div_cnt <= 5'd23;
                             div_dvd <= calc_div_init(sum[0], div_round_bias);
@@ -244,10 +261,10 @@ module source_reorder #(
                 end
                 OUTPUT_PIX: begin
                     if (out_ready) begin
-                        pixels <= pixels >> 32;
-                        lane   <= lane + 3'd1;
-                        if (lane == 3'd7) begin
-                            if (beat == ({1'b0, eff_beats} - 22'd1)) begin
+                        pixels <= pixels >> LANE_BITS;
+                        lane   <= lane == LAST_LANE ? 3'd0 : lane + 3'd1;
+                        if (lane == LAST_LANE) begin
+                            if (beat == (eff_beats - 22'd1)) begin
                                 beat  <= 22'd0;
                                 state <= IDLE;
                             end else begin

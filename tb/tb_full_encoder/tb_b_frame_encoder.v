@@ -201,8 +201,15 @@ module tb_b_frame_encoder;
     localparam FRAME_PIXELS_C  = (TB_WIDTH / 2) * (TB_HEIGHT / 2);
     localparam CHROMA_WIDTH    = TB_WIDTH / 2;
     localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
-    localparam DRAM_ADDR_BITS  = $clog2(24*TB_WIDTH*TB_HEIGHT + 16*TOTAL_CTUS*16384 + TOTAL_CTUS*32768);
-    localparam DRAM_WORDS      = (1 << (DRAM_ADDR_BITS - 5));
+    `ifdef EXTENDED_PROFILE
+    localparam EXTENDED = 1;
+    `else
+    localparam EXTENDED = 0;
+    `endif
+    localparam MAX_CTUS = ((TB_WIDTH + 63) / 64) * ((TB_HEIGHT + 63) / 64);
+    localparam DRAM_WORDS = (24 * TB_WIDTH * TB_HEIGHT + MAX_CTUS * (EXTENDED ? 589824 : 294912)) / 32;
+    wire [32:0] memory_end;
+
 
 `ifdef CFG_CROP_RIGHT
     localparam [11:0] TB_CROP_RIGHT  = `CFG_CROP_RIGHT;
@@ -383,7 +390,11 @@ module tb_b_frame_encoder;
     wire [7:0] sl_byte=sl_ptr>=992 ? 12+(sl_ptr-992) : 8+((sl_ptr*17+7)%29);
     initial if (!$value$plusargs("P5=%h",tb_pred_scaling_tools)) tb_pred_scaling_tools=0;
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
+    wire segment_overflow;
+    always @(posedge clk)
+        if (rst_n && segment_overflow) $fatal(1, "Segment store overflow");
     hevc_encoder_top #(
+        .EXTENDED_PROFILE_EN(EXTENDED),
         .FRAME_WIDTH         (TB_WIDTH),
         .FRAME_HEIGHT        (TB_HEIGHT),
         .GOP_STRUCTURE       (`DEFAULT_GOP_STRUCTURE),
@@ -468,19 +479,50 @@ module tb_b_frame_encoder;
         .cfg_crop_bottom_px(act_crop_b),
         .status_vbv_fullness_pct(),
         .cfg_frame_width(act_w),
-        .cfg_frame_height(act_h)
+        .cfg_frame_height(act_h),
+        .cfg_format(8'h05),
+        .active_memory_end(memory_end),
+        .segment_overflow(segment_overflow)
     );
 
-    // Mock DRAM Memory (1MB for 128x128, 16MB for HD)
+    // Key by the full AXI word address. Sparse storage avoids reserving
+    // the full resolution ceiling for each small parallel simulation.
+    `ifdef VERILATOR
+    reg [255:0] dram_mem [bit [27:0]];
+    `else
     reg [255:0] dram_mem [0:DRAM_WORDS-1];
     integer i_mem;
     initial begin
         for (i_mem = 0; i_mem < DRAM_WORDS; i_mem = i_mem + 1) dram_mem[i_mem] = 256'd0;
     end
+    `endif
+
+    function automatic [255:0] read_beat(input [32:0] addr);
+        begin
+            if (addr[4:0] != 0 || addr >= memory_end || addr[32:5] >= DRAM_WORDS)
+                $fatal(1, "Invalid AXI beat %h, memory ends at %h", addr, memory_end);
+            `ifdef VERILATOR
+            if (!dram_mem.exists(addr[32:5])) read_beat = 0;
+            else
+            `endif
+                read_beat = dram_mem[addr[32:5]];
+        end
+    endfunction
 
     // AXI Write Channel
-    reg [31:0] waddr_reg;
+    reg [32:0] waddr_reg;
     reg        w_active;
+    // Commit after posedge reads, preserving read-before-write semantics
+    // for the associative array without a nonblocking array assignment.
+    reg [27:0] pending_address;
+    reg [255:0] pending_data;
+    reg pending_write;
+    always @(posedge clk)
+        pending_write <= rst_n && w_active && axi_wvalid && axi_wready;
+    always @(negedge clk)
+        if (pending_write) dram_mem[pending_address] = pending_data;
+
+
     always @(posedge clk) begin
         if (!rst_n) begin
             axi_awready <= 1'b1;
@@ -499,13 +541,14 @@ module tb_b_frame_encoder;
             if (w_active && axi_wvalid && axi_wready) begin : mem_write_with_strb
                 reg [255:0] cur_mem_word;
                 integer b_idx;
-                cur_mem_word = dram_mem[waddr_reg[DRAM_ADDR_BITS-1:5]];
+                cur_mem_word = read_beat(waddr_reg);
                 for (b_idx = 0; b_idx < 32; b_idx = b_idx + 1) begin
                     if (axi_wstrb[b_idx]) begin
                         cur_mem_word[b_idx*8 +: 8] = axi_wdata[b_idx*8 +: 8];
                     end
                 end
-                dram_mem[waddr_reg[DRAM_ADDR_BITS-1:5]] <= cur_mem_word;
+                pending_address <= waddr_reg[32:5];
+                pending_data <= cur_mem_word;
                 // $display("Time=%0t: [TB_AXI_W] beat_idx=%0d addr=0x%0h strb=0x%0h data=0x%0h result=0x%0h", 
                 //          $time, waddr_reg[19:5], waddr_reg, axi_wstrb, axi_wdata, cur_mem_word);
                 waddr_reg <= waddr_reg + 32;
@@ -528,7 +571,7 @@ module tb_b_frame_encoder;
     // AXI Read Channel
     reg [7:0] rlen_cnt;
     reg       r_active;
-    reg [31:0] raddr_reg;
+    reg [32:0] raddr_reg;
     always @(posedge clk) begin
         if (!rst_n) begin
             axi_arready <= 1'b1;
@@ -544,7 +587,7 @@ module tb_b_frame_encoder;
                 raddr_reg   <= axi_araddr;
                 axi_rvalid  <= 1'b1;
                 axi_rlast   <= (axi_arlen == 0);
-                axi_rdata   <= dram_mem[axi_araddr[DRAM_ADDR_BITS-1:5]];
+                axi_rdata   <= read_beat(axi_araddr);
                 // $display("Time=%0t: [TB_AXI_AR] beat_idx=%0d addr=0x%0h rdata=0x%0h", 
                 //          $time, axi_araddr[19:5], axi_araddr, dram_mem[axi_araddr[19:5]]);
             end else if (r_active && axi_rvalid && axi_rready) begin
@@ -555,7 +598,7 @@ module tb_b_frame_encoder;
                 end else begin
                     rlen_cnt    <= rlen_cnt - 1;
                     raddr_reg   <= raddr_reg + 32;
-                    axi_rdata   <= dram_mem[((raddr_reg + 32) >> 5) & (DRAM_WORDS - 1)];
+                    axi_rdata   <= read_beat(raddr_reg + 33'd32);
                     axi_rlast   <= (rlen_cnt == 1);
                     // $display("Time=%0t: [TB_AXI_R] beat_idx=%0d addr=0x%0h rdata=0x%0h", 
                     //          $time, (raddr_reg + 32) >> 5, raddr_reg + 32, dram_mem[(raddr_reg + 32) >> 5]);

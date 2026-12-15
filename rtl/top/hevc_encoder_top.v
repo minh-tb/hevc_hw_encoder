@@ -17,7 +17,8 @@ module hevc_encoder_top #(
     parameter [5:0]  BASE_QP      = `QP_DEFAULT,
     parameter        RC_ENABLE    = `RATE_CONTROL,
     parameter [15:0] TARGET_BITRATE_KBPS = `TARGET_BITRATE_DEFAULT,
-    parameter        FAST_EARLY_CU_SPLIT = 0
+    parameter        FAST_EARLY_CU_SPLIT = 0,
+    parameter        EXTENDED_PROFILE_EN = 0
 )(
     input  wire         clk,
     input  wire         rst_n,
@@ -122,7 +123,10 @@ module hevc_encoder_top #(
     input  wire [11:0]  cfg_crop_bottom_px,
     output wire [15:0]  status_vbv_fullness_pct,
     input  wire [11:0]  cfg_frame_width,
-    input  wire [11:0]  cfg_frame_height
+    input  wire [11:0]  cfg_frame_height,
+    input  wire [7:0]   cfg_format,
+    output reg  [32:0]  active_memory_end,
+    output wire         segment_overflow
 );
 
     localparam SLICE_B = 2'd0;
@@ -203,7 +207,7 @@ module hevc_encoder_top #(
     localparam [31:0]  INIT_CR_OFF      = INIT_CB_OFF + (INIT_LUMA_PX / 2);
     localparam [31:0]  INIT_SLOT_STRIDE = INIT_LUMA_PX * 3;
     localparam [32:0]  INIT_ORIG_BASE   = {9'd0, INIT_LUMA_PX} * 33'd24;
-    localparam [32:0]  INIT_STAGE_BASE  = INIT_ORIG_BASE + {3'd0, INIT_CTUS[11:0], 18'd0};
+    localparam [32:0]  INIT_STAGE_BASE  = INIT_ORIG_BASE + (INIT_CTUS * (EXTENDED_PROFILE_EN ? 524288 : 262144));
     localparam [31:0]  INIT_RAW_DIV32   = ((FRAME_WIDTH + 7) / 8) * ((FRAME_HEIGHT + 7) / 8) * 30;
     localparam integer MF_COLS_INIT     = (FRAME_WIDTH + 15) / 16;
     localparam integer MF_ROWS_INIT     = (FRAME_HEIGHT + 15) / 16;
@@ -226,6 +230,15 @@ module hevc_encoder_top #(
     reg [23:0] active_luma_px;
     reg [31:0] active_cb_off, active_cr_off, active_slot_stride, active_raw_div32;
     reg [32:0] active_orig_base, active_stage_base;
+    reg [7:0] active_format;
+    wire [31:0] layout_cb, layout_cr, layout_stride;
+    wire [32:0] layout_source, layout_segment, layout_end;
+    picture_memory_layout #(.EXTENDED_PROFILE_EN(EXTENDED_PROFILE_EN)) u_layout (
+        .cfg_chroma_format(active_format[1:0]), .luma_samples(active_luma_px),
+        .total_ctus(active_total_ctus), .cb_offset(layout_cb), .cr_offset(layout_cr),
+        .slot_stride(layout_stride), .source_base(layout_source),
+        .segment_base(layout_segment), .memory_end(layout_end)
+    );
     wire [11:0] active_w_c = {1'b0, active_w[11:1]};
     wire [11:0] active_h_c = {1'b0, active_h[11:1]};
 
@@ -249,12 +262,15 @@ module hevc_encoder_top #(
             active_slot_stride <= INIT_SLOT_STRIDE;
             active_orig_base   <= INIT_ORIG_BASE;
             active_stage_base  <= INIT_STAGE_BASE;
+            active_memory_end  <= INIT_STAGE_BASE + (INIT_CTUS * (EXTENDED_PROFILE_EN ? 65536 : 32768));
+            active_format      <= 8'h05;
             active_raw_div32   <= INIT_RAW_DIV32;
         end else begin
             core_encode_start <= 1'b0;
             if (encode_start) begin
                 cu_mode_wpp     <= (^cfg_cu_mode_wpp === 1'bx) ? 4'd0 : cfg_cu_mode_wpp;
                 layout_cfg      <= (^cfg_slice_tile_layout === 1'bx) ? 32'd0 : cfg_slice_tile_layout;
+                active_format   <= EXTENDED_PROFILE_EN ? cfg_format : 8'h05;
                 active_w        <= eff_cfg_w;
                 active_h        <= eff_cfg_h;
                 active_ctu_cols <= (eff_cfg_w + 12'd63) >> 6;
@@ -269,11 +285,12 @@ module hevc_encoder_top #(
                 geo_d1            <= 1'b0;
                 geo_d2            <= 1'b1;
             end else if (geo_d2) begin
-                active_cb_off      <= {7'd0, active_luma_px, 1'b0};
-                active_cr_off      <= {7'd0, active_luma_px, 1'b0} + {9'd0, active_luma_px[23:1]};
-                active_slot_stride <= {7'd0, active_luma_px, 1'b0} + {8'd0, active_luma_px};
-                active_orig_base   <= {5'd0, active_luma_px, 4'd0} + {6'd0, active_luma_px, 3'd0};
-                active_stage_base  <= ({5'd0, active_luma_px, 4'd0} + {6'd0, active_luma_px, 3'd0}) + {3'd0, active_total_ctus, 18'd0};
+                active_cb_off      <= layout_cb;
+                active_cr_off      <= layout_cr;
+                active_slot_stride <= layout_stride;
+                active_orig_base   <= layout_source;
+                active_stage_base  <= layout_segment;
+                active_memory_end  <= layout_end;
                 active_raw_div32   <= {9'd0, active_luma_px[23:6], 5'd0} - {13'd0, active_luma_px[23:6], 1'b0};
                 geo_d2             <= 1'b0;
                 core_encode_start  <= 1'b1;
@@ -6308,7 +6325,8 @@ module hevc_encoder_top #(
     wire [2:0] replay_arsize;
     wire [1:0] replay_arburst;
 
-    source_reorder #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT)) u_source (
+    source_reorder #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT),
+        .EXTENDED_PROFILE_EN(EXTENDED_PROFILE_EN)) u_source (
         .clk(clk),.rst_n(rst_n),.start(core_encode_start),.enable(buffered),.xheads(xheads),.yheads(yheads),
         .mean(source_mean),.request(source_request),.ready(source_ready),.poc(gop_frame_poc),.play(gop_frame_start),
         .in_valid(in_valid),.in_ready(in_ready),.pixel(source_pixel),
@@ -9048,7 +9066,8 @@ module hevc_encoder_top #(
     // Write slice payload (CABAC) to output stream
     // Or slice header (from slice_controller) to output stream.
     // nal_writer handles multiplexing RBSP from CABAC vs Header!
-    segment_store #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT)) u_segments (
+    segment_store #(.WIDTH(FRAME_WIDTH),.HEIGHT(FRAME_HEIGHT),
+        .EXTENDED_PROFILE_EN(EXTENDED_PROFILE_EN)) u_segments (
         .clk(clk),.rst_n(rst_n),.clear(gop_frame_start || segment_restart),.enable(framed),
         .valid(cabac_out_valid),.ready(stage_ready),.data(cabac_out_byte),
         .boundary(subset_restart),.finish(cabac_flush_done && !subset_closing),
@@ -9060,7 +9079,8 @@ module hevc_encoder_top #(
         .bvalid(spool_sel && axi_bvalid),.bready(spool_bready),
         .arvalid(spool_arvalid),.arready(spool_arready),.araddr(spool_araddr),
         .rvalid(spool_rvalid),.rready(spool_rready),.rdata(spool_rdata),
-        .active_stage_base(active_stage_base)
+        .active_stage_base(active_stage_base),
+        .active_memory_end(active_memory_end),.segment_overflow(segment_overflow)
     );
     nal_writer u_nal_writer (
         .picture_start(gop_frame_start),.pad_final(!more_segments && (pcm_enabled || tq_enabled || segmented || framed)),

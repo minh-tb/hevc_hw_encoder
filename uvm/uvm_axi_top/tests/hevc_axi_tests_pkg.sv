@@ -251,6 +251,28 @@ package hevc_axi_tests_pkg;
             bit_bash_seq = uvm_reg_bit_bash_seq::type_id::create("bit_bash_seq");
             bit_bash_seq.model = env.reg_model;
             bit_bash_seq.start(null);
+    `ifdef EXTENDED_PROFILE
+            ral_write(env.reg_model.VIDEO_FORMAT, 'h0d);
+            ral_write(env.reg_model.CTRL, 1);
+            ral_read(env.reg_model.STATUS, rd_val);
+            if (rd_val !== 4) `uvm_error("V2_RAL", "Unsupported depth started the encoder")
+            ral_read(env.reg_model.EXT_STATUS, rd_val);
+            if (rd_val !== 1) `uvm_error("V2_RAL", "Missing invalid depth error")
+            ral_write(env.reg_model.VIDEO_FORMAT, 'h25);
+            ral_write(env.reg_model.CTRL, 1);
+            ral_read(env.reg_model.EXT_STATUS, rd_val);
+            if (rd_val !== 3) `uvm_error("V2_RAL", "Missing sticky tool error")
+            ral_write(env.reg_model.EXT_STATUS, 1);
+            ral_read(env.reg_model.EXT_STATUS, rd_val);
+            if (rd_val !== 2) `uvm_error("V2_RAL", "Incorrect W1C mask")
+            ral_write(env.reg_model.EXT_STATUS, 2);
+            ral_read(env.reg_model.EXT_STATUS, rd_val);
+            if (rd_val !== 0) `uvm_error("V2_RAL", "Status did not clear")
+            ral_write(env.reg_model.VIDEO_FORMAT, 5);
+            ral_read(env.reg_model.ACTIVE_RES, rd_val);
+            if (rd_val !== 'h00400040) `uvm_error("V2_RAL", "Active resolution aliased")
+            `uvm_info("V2_RAL", "Checked invalid depth, invalid tool, sticky status and W1C", UVM_LOW)
+    `endif
 
             `uvm_info("RAL_AUDIT", "=== Step 4: Verify Soft Reset Assertion & Deassertion ===", UVM_LOW)
             verify_soft_reset();

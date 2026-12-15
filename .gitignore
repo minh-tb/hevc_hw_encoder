@@ -95,6 +95,7 @@ visual_verification_dashboard.html
 
 # Vivado xsim, Verilator, & QuestaSim UVM build/coverage artifacts
 build_xsim/
+build_xsim_v2/
 xsim.dir/
 xsim.covdb/
 obj_dir/

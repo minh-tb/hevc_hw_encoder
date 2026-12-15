@@ -104,6 +104,8 @@ Evaluated on **Foreman 128x128 10-bit** (`v4.0` default 3-frame sign-off run: PO
 
 ### Main10 verification quick start
 
+The [runtime video interface](docs/runtime_video_interface.md) describes the 1920×1080 default, the legacy 128×128 preset, the v1 32-bit input, and the v2 64-bit input. Both packages use the same source manifest. Use the capability register to identify supported v2 formats.
+
 Run [scripts/verify.py](scripts/verify.py) from the repository root. The unit tests need Icarus Verilog. Fresh runtime tests use MSYS2 Verilator and the local HM 18.0 decoder.
 
 ```bash

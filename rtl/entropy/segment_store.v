@@ -4,7 +4,7 @@
  // One segment at a time. Counts refer to escaped bytes on the wire,
  // while DDR holds raw RBSP so nal_writer performs escaping exactly once.
 module segment_store #(
-    parameter WIDTH=128, HEIGHT=128
+    parameter WIDTH=128, HEIGHT=128, EXTENDED_PROFILE_EN=0
 )(
     input wire clk,rst_n,clear,enable,
     input wire valid,output wire ready,input wire [7:0] data,
@@ -18,10 +18,11 @@ module segment_store #(
     input wire bvalid,output wire bready,
     output wire arvalid,input wire arready,output wire [32:0] araddr,
     input wire rvalid,output wire rready,input wire [255:0] rdata,
-    input wire [32:0] active_stage_base
+    input wire [32:0] active_stage_base, active_memory_end,
+    output wire segment_overflow
 );
     localparam N=((WIDTH+63)/64)*((HEIGHT+63)/64);
-    localparam [32:0] BASE=33'd24*WIDTH*HEIGHT+33'd16*N*33'd16384;
+    localparam [32:0] BASE=33'd24*WIDTH*HEIGHT+33'd16*N*(EXTENDED_PROFILE_EN ? 32768 : 16384);
 `ifdef SYNTHESIS
     wire [32:0] eff_base = (active_stage_base != 33'd0) ? active_stage_base : BASE;
 `else
@@ -36,7 +37,11 @@ module segment_store #(
     reg a_sent,d_sent,closing,partial;
     reg [255:0] rd_word;
     reg [32:0] cursor;
-    assign ready=enable && state==COLLECT && !closing;
+    // A segment can use the complete picture reservation. Do not start
+    // either channel of the next write once the last beat is committed.
+    wire at_limit = EXTENDED_PROFILE_EN && cursor >= active_memory_end;
+    assign segment_overflow = enable && state==COLLECT && !closing && valid && at_limit;
+    assign ready=enable && state==COLLECT && !closing && !at_limit;
     assign offset=offsets[index];
     assign awvalid=state==WRITE && !a_sent;
     assign wvalid=state==WRITE && !d_sent;

@@ -30,8 +30,9 @@ foreach entry $entries {
         lappend rtl_files $path
     }
 }
-if {[llength $rtl_files] != 75 || [llength $header_files] != 3} {
-    error "Expected 75 Verilog design units and 3 headers in $hevc_manifest"
+set hevc_disk_files [glob -nocomplain -directory [file join $hevc_root rtl] *.v *.vh */*.v */*.vh]
+if {![llength $rtl_files] || [lsort $hevc_disk_files] ne [lsort [concat $rtl_files $header_files]]} {
+    error "RTL inventory differs from $hevc_manifest"
 }
 # init_tables.vh contains case items included directly inside ctx_model_store.
 set global_headers [lsearch -all -inline -not -glob $header_files */init_tables.vh]

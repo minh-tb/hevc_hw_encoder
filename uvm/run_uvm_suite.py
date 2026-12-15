@@ -9,7 +9,7 @@ Supports both AMD Vivado 2026.1 xsim (Windows local) and Siemens QuestaSim 2021.
 Executes:
   - Tier 1: CABAC M-Coder Block-Level UVM (uvm/uvm_cabac)
   - Tier 2: SoC AXI Top UVM + UVM RAL + HM 18.0 Closed-Loop Decode (uvm/uvm_axi_top)
-  - Gate G6: SHA-256 Parity Check between rtl/ and ip_repo/hevc_encoder_v1_0/src/
+  - Gate G6: SHA-256 Parity Check between rtl/ and both IP source directories
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ XELAB_BAT = VIVADO_BIN / "xelab.bat"
 XSIM_BAT = VIVADO_BIN / "xsim.bat"
 DEFAULT_LICENSE_FILE = r"C:\Users\Admin\.Xilinx\Xilinx.lic"
 
-EXPECTED_RTL_FILE_COUNT = 78  # 75 Verilog design units and 3 headers
 EXPECTED_YUV_BYTES_64X64_10BIT = 12288  # 64*64*2 (Y) + 2*32*32*2 (Cb, Cr)
 
 
@@ -245,6 +244,7 @@ def evaluate_tier2_ral_log(
     rc: int,
     elapsed: float,
     fallback_out: str = "",
+    extended: bool = False,
 ) -> CheckResult:
     rep = parse_uvm_report_counts(log_text)
     sva_hits = count_sva_or_sim_errors(log_text)
@@ -265,19 +265,21 @@ def evaluate_tier2_ral_log(
 
     test_passed = "*** TEST PASSED: hevc_ral_audit_test ***" in log_text
 
+    expected = 14 if extended else 10
     passed = (
-        rc == 0
+        (not extended or "Checked invalid depth, invalid tool, sticky status and W1C" in log_text)
+        and rc == 0
         and rep["UVM_ERROR"] == 0
         and rep["UVM_FATAL"] == 0
         and len(sva_hits) == 0
-        and hw_rst_cnt == 10
-        and bit_bash_cnt == 10
+        and hw_rst_cnt == expected
+        and bit_bash_cnt == expected
         and sb_errors == 0
         and test_passed
     )
 
     metrics = (
-        f"hw_rst={hw_rst_cnt}/10, bit_bash={bit_bash_cnt}/10, "
+        f"hw_rst={hw_rst_cnt}/{expected}, bit_bash={bit_bash_cnt}/{expected}, "
         f"Lite={lite_str}, SB_Err={sb_errors}, cg_soc_axi={cov_pct:.2f}%"
     )
     err_str = f"ERR={rep['UVM_ERROR']} FAT={rep['UVM_FATAL']} SVA={len(sva_hits)}"
@@ -453,6 +455,7 @@ def compile_xsim_tier2_axi_top(
     build_dir: Path,
     env: Dict[str, str],
     verbose: bool,
+    extended: bool = False,
 ) -> Tuple[bool, str, float, List[str]]:
     rtl_files = rtl_sources(repo_root)
     rtl_common = (repo_root / "rtl" / "common").as_posix()
@@ -476,7 +479,9 @@ def compile_xsim_tier2_axi_top(
             "-L", "uvm",
             "-i", rtl_common,
         ]
-        + [p.as_posix() for p in rtl_files]
+        + (["-d", "EXTENDED_PROFILE"] if extended else [])
+        # Keep the xvlog.bat command below the Windows command-line limit.
+        + [Path(os.path.relpath(p, build_dir)).as_posix() for p in rtl_files]
         + vip_files
         + env_files
     )
@@ -503,6 +508,7 @@ def run_xsim_tier2_ral_audit(
     build_dir: Path,
     env: Dict[str, str],
     verbose: bool,
+    extended: bool = False,
 ) -> CheckResult:
     t_start = time.monotonic()
     xsim_cmd = [
@@ -527,7 +533,7 @@ def run_xsim_tier2_ral_audit(
         )
 
     log_text = log_path.read_text(encoding="utf-8", errors="replace")
-    return evaluate_tier2_ral_log(log_text, rc, elapsed, out)
+    return evaluate_tier2_ral_log(log_text, rc, elapsed, out, extended)
 
 
 def run_xsim_tier2_full_uvm(
@@ -677,8 +683,20 @@ def run_tier2_hm_decode(
 
 
 def run_gate_g6_sha256_parity(repo_root: Path) -> CheckResult:
+    versions = [check_ip_version(repo_root, major) for major in (1, 2)]
+    return CheckResult(
+        "Gate G6: IP SHA-256 Parity",
+        "PASS" if all(result.status == "PASS" for result in versions) else "FAIL",
+        " / ".join(result.metrics for result in versions),
+        " ".join(result.errors_fatals for result in versions),
+        sum(result.duration_s for result in versions),
+        [message for result in versions for message in result.details],
+    )
+
+
+def check_ip_version(repo_root: Path, major: int) -> CheckResult:
     t_start = time.monotonic()
-    ip_src_root = repo_root / "ip_repo" / "hevc_encoder_v1_0" / "src"
+    ip_src_root = repo_root / "ip_repo" / f"hevc_encoder_v{major}_0" / "src"
 
     rtl_files = {p.name: p for p in rtl_inventory(repo_root)}
     ip_files = {p.name: p for p in ip_src_root.rglob("*") if p.is_file() and p.suffix in (".v", ".vh")}
@@ -702,7 +720,7 @@ def run_gate_g6_sha256_parity(repo_root: Path) -> CheckResult:
     elapsed = time.monotonic() - t_start
     total_rtl = len(rtl_files)
     passed = (
-        len(ip_files) == total_rtl == EXPECTED_RTL_FILE_COUNT
+        len(ip_files) == total_rtl > 0
         and matched == total_rtl
         and len(missing_in_ip) == 0
         and len(extra_in_ip) == 0
@@ -710,7 +728,7 @@ def run_gate_g6_sha256_parity(repo_root: Path) -> CheckResult:
     )
 
     metrics = (
-        f"Matched={matched}/{total_rtl}, Missing={len(missing_in_ip)}, "
+        f"v{major} Matched={matched}/{total_rtl}, Missing={len(missing_in_ip)}, "
         f"Extra={len(extra_in_ip)}, SHA256_Diff={len(mismatches)}"
     )
     err_str = f"DIFF={len(mismatches) + len(missing_in_ip) + len(extra_in_ip)}"

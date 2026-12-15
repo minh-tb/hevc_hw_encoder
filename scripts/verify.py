@@ -176,10 +176,14 @@ def run_video(video, folder, sim):
     return row
 
 
+def profile_defines(opts):
+    return ("EXTENDED_PROFILE",) if opts.extended else ()
+
+
 def run_axi(folder, opts, reference):
     if not opts.check_existing:
         exe, env = compile_verilator_tb(folder, "tb/tb_full_encoder/tb_runtime_resolution_axi.sv",
-                                       "tb_runtime_resolution_axi", ("QUIET_SIM",),
+                                       "tb_runtime_resolution_axi", ("QUIET_SIM", *profile_defines(opts)),
                                        opts.threads, opts.build_jobs, opts.skip_compile)
         for index, case in enumerate(AXI_CASES, 1):
             directory = folder / f"seq{index}"
@@ -224,6 +228,7 @@ def positive(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true", help="Exercise v2 at its Main10 reset format")
     parser.add_argument("--list", action="store_true", help="list case names without running any tools")
     parser.add_argument("--units", action="store_true", help="run Icarus directed tests and IP SHA-256 comparison")
     parser.add_argument("--streams", action="store_true", help="run the complete Main10 conformance set")
@@ -278,7 +283,7 @@ def main():
         raise FileNotFoundError(f"HM 18.0 decoder missing: {TAPP_DEC}")
     if not opts.check_existing and (cases or opts.full_video):
         sim = compile_verilator_tb(folder, "tb/tb_full_encoder/tb_b_frame_encoder.v", "tb_b_frame_encoder",
-                                   ENCODER_DEFINES, opts.threads, opts.build_jobs, opts.skip_compile)
+                                   (*ENCODER_DEFINES, *profile_defines(opts)), opts.threads, opts.build_jobs, opts.skip_compile)
     report = {}
     if cases:
         with ThreadPoolExecutor(opts.jobs) as pool:
