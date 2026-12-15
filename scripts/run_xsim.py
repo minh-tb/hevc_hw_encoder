@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from rtl_sources import rtl_sources
+
 
 DEFAULT_VIVADO_BIN = Path(r"D:\Xilinx\2026.1\Vivado\bin")
 DEFAULT_LICENSE_FILE = r"C:\Users\Admin\.Xilinx\Xilinx.lic"
@@ -228,21 +230,6 @@ def quote_cmd_arg(arg: str) -> str:
         escaped = arg.replace('"', '\\"')
         return f'"{escaped}"'
     return arg
-
-
-def parse_rtl_files_from_tcl(tcl_path: Path, repo_root: Path) -> List[Path]:
-    text = tcl_path.read_text(encoding="utf-8")
-    match = re.search(r"set\s+rtl_files\s+\[list(.*?)\]", text, re.DOTALL)
-    if not match:
-        raise RuntimeError(f"Could not locate 'set rtl_files [list ...]' in {tcl_path}")
-    rel_paths = re.findall(r'"([^"]+)"', match.group(1))
-    resolved: List[Path] = []
-    for rel in rel_paths:
-        p = (repo_root / rel).resolve()
-        if not p.is_file():
-            raise FileNotFoundError(f"RTL file listed in {tcl_path} not found: {p}")
-        resolved.append(p)
-    return resolved
 
 
 def run_tool_command(
@@ -532,8 +519,7 @@ def run_xsim_profile(
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
 
     defines = _merge_defines(profile.defines, frames, no_sao, extra_defines)
-    tcl_path = repo_root / "synth" / "synth_vivado.tcl"
-    rtl_files = parse_rtl_files_from_tcl(tcl_path, repo_root)
+    rtl_files = rtl_sources(repo_root)
     header_pkg = (repo_root / "rtl" / "common" / "parameter_pkg.vh").resolve()
     tb_file = (repo_root / profile.tb_rel).resolve()
     if not tb_file.is_file():

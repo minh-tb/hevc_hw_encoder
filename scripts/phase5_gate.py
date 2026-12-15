@@ -2,6 +2,8 @@
 from pathlib import Path
 import argparse, array, hashlib, io, json, subprocess, tarfile
 import run_verilator as v
+from rtl_sources import revision_sources
+from stream_cases import stage_foreman_128p_3f
 from calc_psnr_ssim import evaluate_yuv_sequence
 from calc_bd_rate import bd_rate, bd_psnr
 
@@ -34,11 +36,13 @@ def sources(ref):
 def compile_sim(src,b,frames=3,defines=()):
     b.mkdir(parents=True,exist_ok=True)
     perl,veri,_,_,env = v.resolve_verilator_tools()
-    rtl = v.parse_rtl_files_from_tcl(src/'synth/synth_vivado.tcl',src)
+    rtl = revision_sources(src)
     tb = src/'tb/tb_full_encoder/tb_b_frame_encoder.v'
     # Old testbenches use compile-time QPs only. Drive the DUT's runtime CSR instead.
-    s=tb.read_text(encoding='utf8').replace('.cfg_sei_hash_enable(TB_SEI_HASH_EN)', '.cfg_sei_hash_enable(TB_SEI_HASH_EN || $test$plusargs("HASH"))').replace('.cfg_base_qp(TB_BASE_QP)', '.cfg_base_qp(sim_qp)')
-    s=s.replace('    // Instantiate Top-Level', '''    reg [5:0] sim_qp;
+    s=tb.read_text(encoding='utf8').replace('.cfg_sei_hash_enable(TB_SEI_HASH_EN)', '.cfg_sei_hash_enable(TB_SEI_HASH_EN || $test$plusargs("HASH"))')
+    if '.cfg_base_qp(TB_BASE_QP)' in s:
+        s=s.replace('.cfg_base_qp(TB_BASE_QP)', '.cfg_base_qp(sim_qp)')
+        s=s.replace('    // Instantiate Top-Level', '''    reg [5:0] sim_qp;
     initial if (!$value$plusargs("QP=%d",sim_qp)) sim_qp=TB_BASE_QP;
     // Instantiate Top-Level''')
     if b.name=='ablation':
@@ -59,28 +63,20 @@ def compile_sim(src,b,frames=3,defines=()):
     end
     // Instantiate Top-Level''')
     (b/tb.name).write_text(s,encoding='utf8')
-    run(b,[perl,veri.as_posix(),'--binary','--timing','--sv','--timescale','1ns/1ps',
-        '-O3','--x-assign','0','--x-initial','0','--threads','1','-j','10',
-        '--output-split','20000','--output-split-cfuncs','2000','-CFLAGS','-O2',
-        '-CFLAGS','-march=native','-LDFLAGS','-Wl,--stack,16777216',*v.WARNING_FLAGS,
-        '-I'+(src/'rtl/common').as_posix(),'-I'+(src/'rtl/top').as_posix(),
-        '-DCFG_SAO_ENABLE',f'-DCFG_TOTAL_FRAMES={frames}',*['-D'+d for d in defines],
-        '--top-module','tb_b_frame_encoder','--Mdir',(b/'obj_dir').as_posix(),
-        *[s.as_posix() for s in rtl],tb.name],'compile.log',env)
-    return v._find_sim_binary(b/'obj_dir','tb_b_frame_encoder'),env
+    cmd = v.verilator_command(
+        perl, veri, src, b / 'obj_dir', rtl, Path(tb.name), 'tb_b_frame_encoder',
+        ['CFG_SAO_ENABLE', f'CFG_TOTAL_FRAMES={frames}', *defines],
+        threads=1, build_jobs=10, cflags='-O2 -march=native',
+    )
+    run(b, cmd, 'compile.log', env)
+    exe = v._find_sim_binary(b / "obj_dir", "tb_b_frame_encoder")
+    if exe is None:
+        raise FileNotFoundError(f"Verilator produced no testbench binary in {b}")
+    return exe, env
 
 def stage(b):
-    planes=[]
-    for c,count in zip('yuv',(16384,4096,4096)):
-        name='foreman_'+c+'.hex'
-        lines=(ROOT/name).read_text().split()[:count*3]
-        (b/name).write_text('\n'.join(lines)+'\n')
-        planes.append(array.array('H',(int(x,16) for x in lines)))
-    yuv=b''.join(a[f*n:(f+1)*n].tobytes() for f in range(3)
-                 for a,n in zip(planes,[16384,4096,4096]))
-    assert yuv==(ROOT/'orig_foreman_128x128_10b.yuv').read_bytes()[:147456]
-    (b/'input.yuv').write_bytes(yuv)
-    return sha(yuv)
+    return sha(stage_foreman_128p_3f(b, "foreman").read_bytes())
+
 
 def measure(b,qp,exe,env,extra=()):
     b.mkdir(parents=True,exist_ok=True)

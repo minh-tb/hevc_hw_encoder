@@ -41,7 +41,7 @@ module syntax_coeff #(
     input  wire                          tu_cg_mask_en,
     input  wire [63:0]                   tu_cg_nonzero_mask,
 
-    // ── Phase 3 extensions (X/Z-safe: default 0 preserves legacy TBs) ──────
+    // ── Residual coding controls (X/Z-safe: default 0 preserves legacy TBs) ──────
     input  wire                          real_cbf_en,
     input  wire                          cu_cbf_cb,
     input  wire                          cu_cbf_cr,
@@ -52,7 +52,7 @@ module syntax_coeff #(
     input  wire                          cu_code_dqp,
     input  wire signed [6:0]             cu_dqp_val,
 
-    // ── Phase 4 RQT extensions (X/Z-safe: default 0 preserves legacy TBs) ──
+    // ── RQT extensions (X/Z-safe: default 0 preserves legacy TBs) ──
     input  wire                          rqt_mode_en,
     input  wire                          rqt_emit_root_only,
     input  wire                          rqt_header_only,
@@ -345,7 +345,7 @@ module syntax_coeff #(
 
     reg [4:0]  state;
 
-    // X/Z-safe Phase 3 conditioning
+    // X/Z-safe residual coding controls
     wire        eff_real_cbf_en = (real_cbf_en === 1'b1);
     wire        eff_cu_cbf_cb   = (cu_cbf_cb === 1'b1);
     wire        eff_cu_cbf_cr   = (cu_cbf_cr === 1'b1);
@@ -357,7 +357,7 @@ module syntax_coeff #(
     wire        dqp_val_known   = (^cu_dqp_val === 1'b0) || (^cu_dqp_val === 1'b1);
     wire signed [6:0] eff_cu_dqp_val = dqp_val_known ? cu_dqp_val : 7'sd0;
 
-    // X/Z-safe Phase 4 RQT conditioning
+    // X/Z-safe RQT conditioning
     wire        eff_rqt_mode       = (rqt_mode_en === 1'b1);
     wire        eff_rqt_emit_root  = eff_rqt_mode && (rqt_emit_root_only === 1'b1);
     wire        eff_rqt_hdr_only   = eff_rqt_mode && (rqt_header_only === 1'b1);
@@ -1152,7 +1152,7 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 3D: CU Delta QP (cMax=5 TU + EG0 suffix + Sign) ---
+                // --- CU Delta QP (cMax=5 TU + EG0 suffix + Sign) ---
                 S_DQP_TU: begin
                     if (bin_rdy) begin
                         if (dqp_tu_cnt < dqp_tu_target) begin
@@ -1197,14 +1197,14 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 3C: transform_skip_flag (ctx 183 Luma / 184 Chroma) ---
+                // --- transform_skip_flag (ctx 183 Luma / 184 Chroma) ---
                 S_TS_FLAG: begin
                     if (bin_rdy) begin
                         state <= S_LAST_X_PRE;
                     end
                 end
 
-                // --- Phase 0: Last Significant Position ---
+                // --- Last Significant Position ---
                 S_LAST_X_PRE: begin
                     if (bin_rdy) begin
                         if ((pfx_cnt + 4'd1 < last_pfx_x) || (pfx_cnt < last_pfx_x && last_pfx_x < (max_pfx_len - 1))) begin
@@ -1267,7 +1267,7 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 1: Load 16 Coefficients for current CG (17-cycle streaming pipeline) ---
+                // --- Load 16 Coefficients for current CG (17-cycle streaming pipeline) ---
                 S_LOAD_CG_REQ: begin
                     if ((load_cnt == 4'd0) && cur_cg_skip) begin
                         // Pillar 3: Zero-subblock (CG) 1-cycle fast-skip (with all 4 safeguards)
@@ -1377,7 +1377,7 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 2: Significance Map (sig_coeff_flag) ---
+                // --- Significance Map (sig_coeff_flag) ---
                 S_SIG_SCAN: begin
                     if (bin_rdy || (cur_cg == last_cg_idx && scan_ptr == {1'b0, last_sig_pos_r[3:0]}) || (cur_cg > 6'd0 && scan_ptr == 5'd0 && cg_sig_map[15:1] == 15'd0)) begin
                         if (scan_ptr > 5'd0) begin
@@ -1403,7 +1403,7 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 3: Greater 1 Flags ---
+                // --- Greater 1 Flags ---
                 S_GT1_SCAN: begin
                     if (bin_rdy) begin
                         if (abs_coeff(sig_val_list[gt1_ptr]) > 16'd1) begin
@@ -1434,7 +1434,7 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 4: Greater 2 Flag ---
+                // --- Greater 2 Flag ---
                 S_GT2: begin
                     if (bin_rdy) begin
                         if (abs_coeff(sig_val_list[first_gt1_idx]) > 16'd2) begin
@@ -1445,7 +1445,7 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 5: Signs (EP Bypass, optionally hides firstNZ sign under SDH) ---
+                // --- Signs (EP Bypass, optionally hides firstNZ sign under SDH) ---
                 S_SIGN_SCAN: begin
                     if (bin_rdy) begin
                         if ({1'b0, sign_ptr} + 5'd1 < sign_scan_limit) begin
@@ -1478,7 +1478,7 @@ module syntax_coeff #(
                     end
                 end
 
-                // --- Phase 6: Remaining Level (Rice / Exp-Golomb) ---
+                // --- Remaining Level (Rice / Exp-Golomb) ---
                 S_REM_SCAN: begin
                     if ({1'b0, rem_ptr} + 5'd1 < cg_num_sig) begin
                         rem_ptr <= rem_ptr + 4'd1;

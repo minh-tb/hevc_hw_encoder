@@ -1,62 +1,50 @@
 """Directed tests for Phase 5. Use --xsim after building the Tier 2 UVM library."""
 from argparse import ArgumentParser
+import os
 from pathlib import Path
 import shutil
-import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT/'build_verilator/phase5/units'
-TESTS = {
-    'deblock/tb_phase5_motion_store': ['top/decoder_inloop_filters'],
-    'deblock/tb_bs_bipred_offsets': ['inloop_filters/boundary_strength', 'inloop_filters/db_filter_luma',
-                                     'inloop_filters/db_filter_chroma'],
-    'mvp_predictor/tb_phase5_temporal': ['inter/mvp_predictor'],
-    'mvp_predictor/tb_phase5_pipeline': ['inter/mvp_predictor'],
-    'mvp_predictor/tb_phase5_rotation': ['inter/mvp_predictor'],
-    'gop_controller/tb_phase5_wrap': ['top/gop_controller', 'top/slice_controller',
-                                      'entropy/param_set_writer', 'entropy/rbsp_bit_packer'],
-    'full_encoder/tb_phase5_weight': ['inter/sad_4x4'],
-    'quant/tb_phase5_quant_stalls': ['quant/fwd_quant', 'quant/inv_quant'],
-    'full_encoder/tb_phase5_scaling': ['quant/fwd_quant', 'quant/inv_quant'],
-}
+from rtl_sources import ROOT
+from unit_runner import check, run, run_units
 
-
-def run(command, cwd=ROOT):
-    p = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       text=True, errors='replace')
-    if p.returncode:
-        raise RuntimeError(p.stdout[-2000:])
-    return p.stdout
-
-
-def check(name, out):
-    (BUILD/(name+'.log')).write_text(out, encoding='utf8')
-    matches = [line for line in out.splitlines() if 'PASS' in line]
-    if not matches or any(token in out for token in ['FAIL', 'FATAL:', 'ERROR:']):
-        raise AssertionError((name, out[-1000:]))
-    print(name, matches[-1])
+BUILD = Path(os.environ.get("PHASE5_BUILD", ROOT / "build_verilator/phase5")) / "units"
+BENCHES = (
+    "tb/tb_deblock/tb_phase5_motion_store.sv",
+    "tb/tb_deblock/tb_bs_bipred_offsets.sv",
+    "tb/tb_mvp_predictor/tb_phase5_temporal.sv",
+    "tb/tb_mvp_predictor/tb_phase5_pipeline.sv",
+    "tb/tb_mvp_predictor/tb_phase5_rotation.sv",
+    "tb/tb_gop_controller/tb_phase5_wrap.sv",
+    "tb/tb_full_encoder/tb_phase5_weight.sv",
+    "tb/tb_quant/tb_phase5_quant_stalls.sv",
+    "tb/tb_full_encoder/tb_phase5_scaling.sv",
+)
+TESTS = {Path(bench).stem: Path(bench) for bench in BENCHES}
 
 
 def upload_test():
-    work = ROOT/'uvm/uvm_axi_top/build_xsim'
-    source = ROOT/'tb/tb_axi_top/tb_phase5_upload.sv'
-    run([shutil.which('xvlog.bat'), '-sv', source, '-log', 'upload_compile.log'], work)
-    run([shutil.which('xelab.bat'), '-L', 'uvm', '-timescale', '1ns/1ps',
-         'tb_phase5_upload', '-s', 'upload_sim', '-log', 'upload_elab.log'], work)
-    check('tb_phase5_upload', run([shutil.which('xsim.bat'), 'upload_sim', '-runall',
-                                  '-log', 'upload_run.log'], work))
+    work = ROOT / "uvm/uvm_axi_top/build_xsim"
+    if not work.is_dir():
+        raise FileNotFoundError("Run uvm/run_uvm_suite.py --simulator xsim --all first")
+    tools = [shutil.which(name + ".bat") for name in ("xvlog", "xelab", "xsim")]
+    if not all(tools):
+        raise FileNotFoundError("Add the Vivado bin directory to PATH for XSim")
+    xvlog, xelab, xsim = tools
+    source = ROOT / "tb/tb_axi_top/tb_phase5_upload.sv"
+    run([xvlog, "-sv", source, "-log", "upload_compile.log"], work)
+    run([xelab, "-L", "uvm", "-timescale", "1ns/1ps", "tb_phase5_upload",
+         "-s", "upload_sim", "-log", "upload_elab.log"], work)
+    out = run([xsim, "upload_sim", "-runall", "-log", "upload_run.log"], work)
+    check(BUILD / "tb_phase5_upload.log", out)
 
 
 if __name__ == '__main__':
     parser = ArgumentParser()
-    parser.add_argument('--xsim', action='store_true')
+    parser.add_argument('--xsim', action='store_true', help='Also run the XSim upload test')
+    parser.add_argument('--upload-only', action='store_true', help='Use an existing Tier 2 XSim build')
     args = parser.parse_args()
-    BUILD.mkdir(parents=True, exist_ok=True)
-    for test, modules in TESTS.items():
-        name = test.split('/')[-1]
-        vvp = BUILD/(name+'.vvp')
-        run(['iverilog', '-g2012', '-Irtl/common', '-s', name, '-o', vvp,
-             *[f'rtl/{m}.v' for m in modules], f'tb/tb_{test}.sv'])
-        check(name, run(['vvp', vvp]))
-    if args.xsim:
+    if not args.upload_only:
+        run_units(TESTS, BUILD)
+    if args.xsim or args.upload_only:
+        BUILD.mkdir(parents=True, exist_ok=True)
         upload_test()

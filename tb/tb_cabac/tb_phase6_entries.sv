@@ -16,6 +16,7 @@ module tb_phase6_entries;
     reg got_aw=0,got_w=0;
     integer n=0,wr=0,rd=0,i;
     localparam BASE=24*128*128+16*4*16384;
+    reg [32:0] active_stage_base = 33'd0;
     reg [7:0] raw[0:72];
     segment_store dut(.*);
     always #1 clk=~clk;

@@ -14,10 +14,16 @@ import math
 import shutil
 import json
 
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from calc_psnr_ssim import evaluate_yuv_sequence
+from calc_bd_rate import bd_rate, bd_psnr
 import plot_rd_curves
+import run_verilator
+import run_xsim
+from rtl_sources import ROOT, modelsim_sources
 
-WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORKSPACE = str(ROOT)
+
+
 def _resolve_hm_path(rel_path, fallbacks=()):
     for rel in (rel_path,) + tuple(fallbacks):
         for root in (WORKSPACE, r"D:\UIT_Doc\hevc_hw_encoder"):
@@ -45,79 +51,6 @@ HEIGHT = 128
 FRAMES = 3
 FPS = 30
 
-# Explicit list of all RTL source files to prevent ModelSim -y library caching bug
-RTL_SOURCES = [
-    "rtl/common/parameter_pkg.vh",
-    "rtl/common/axi_read_arbiter.v",
-    "rtl/common/hadamard_satd_4x4.v",
-    "rtl/entropy/bin_encoder.v",
-    "rtl/entropy/cabac_enc_top.v",
-    "rtl/entropy/coeff_buffer.v",
-    "rtl/entropy/ctx_model_store.v",
-    "rtl/entropy/param_set_writer.v",
-    "rtl/entropy/rbsp_bit_packer.v",
-    "rtl/entropy/range_coder.v",
-    "rtl/entropy/syntax_coeff.v",
-    "rtl/entropy/syntax_cu.v",
-    "rtl/entropy/syntax_pred.v",
-    "rtl/entropy/syntax_sao.v",
-    "rtl/inloop_filters/boundary_strength.v",
-    "rtl/inloop_filters/db_filter_chroma.v",
-    "rtl/inloop_filters/db_filter_luma.v",
-    "rtl/inloop_filters/deblock_top.v",
-    "rtl/inloop_filters/sao_band_offset.v",
-    "rtl/inloop_filters/sao_edge_offset.v",
-    "rtl/inloop_filters/sao_stats.v",
-    "rtl/inloop_filters/sao_top.v",
-    "rtl/input_output/nal_writer.v",
-    "rtl/input_output/pic_hash_calc.v",
-    "rtl/inter/fme_search.v",
-    "rtl/inter/hpel_filter_chroma.v",
-    "rtl/inter/hpel_filter_luma.v",
-    "rtl/inter/inter_pred_top.v",
-    "rtl/inter/mc_unit.v",
-    "rtl/inter/mvp_predictor.v",
-    "rtl/inter/ref_frame_buffer.v",
-    "rtl/inter/ref_search_cache.v",
-    "rtl/inter/sad_4x4.v",
-    "rtl/inter/mc_window_fetch.v",
-    "rtl/inter/subpel_interpolation_core.v",
-    "rtl/inter/tz_search.v",
-    "rtl/intra/intra_angular.v",
-    "rtl/intra/intra_dc.v",
-    "rtl/intra/intra_planar.v",
-    "rtl/intra/intra_rmd.v",
-    "rtl/intra/intra_pred_top.v",
-    "rtl/intra/ref_sample_filter.v",
-    "rtl/partition/ctu_partitioner.v",
-    "rtl/partition/ctu_raster_scan.v",
-    "rtl/partition/mode_decision.v",
-    "rtl/partition/pu_cu_splitter.v",
-    "rtl/partition/rate_estimator.v",
-    "rtl/quant/fwd_quant.v",
-    "rtl/quant/rdoq_sdh_cg.v",
-    "rtl/quant/inv_quant.v",
-    "rtl/rate_control/lambda_calc.v",
-    "rtl/rate_control/rate_controller.v",
-    "rtl/recon/frame_store.v",
-    "rtl/recon/recon_unit.v",
-    "rtl/recon/residual_sub.v",
-    "rtl/top/address_generator.v",
-    "rtl/top/decoder_inloop_filters.v",
-    "rtl/top/gop_controller.v",
-    "rtl/top/hevc_encoder_top.v",
-    "rtl/top/slice_controller.v",
-    "rtl/transform/transform_1d_core.v",
-    "rtl/transform/transpose_ram_32x32.v",
-    "rtl/transform/dct_top.v",
-]
-
-sys.path.insert(0, os.path.join(WORKSPACE, "scripts"))
-from calc_psnr_ssim import evaluate_yuv_sequence
-from calc_bd_rate import bd_rate, bd_psnr
-import plot_rd_curves
-import run_verilator
-import run_xsim
 
 def verify_bit_exact(hw_yuv, dec_yuv, width=128, height=128, frames=3):
     """Verifies sample-by-sample bit-exact match between HW reconstruction and HM decoded YUV."""
@@ -245,7 +178,7 @@ def run_hw_encoder(qp, force=False, sim="modelsim", threads=None, build_jobs=Non
 
         # 1. Compile ALL explicit RTL sources + testbench with SWEEP_QP_{qp}, CFG_SAO_ENABLE, and CFG_TOTAL_FRAMES=3
         # Passing explicit RTL files completely eliminates ModelSim -y library caching issues!
-        sources_str = " ".join(RTL_SOURCES)
+        sources_str = " ".join(modelsim_sources())
         vlog_cmd = (
             f'"{VLOG}" -work {work_lib} -sv +define+SWEEP_QP_{qp} +define+CFG_SAO_ENABLE +define+CFG_TOTAL_FRAMES={FRAMES} '
             f'+incdir+rtl/common +incdir+rtl/top {sources_str} {TB_PATH}'

@@ -54,7 +54,7 @@ module mc_window_fetch #(
     output reg                    win_last,            // Asserted on last sample of TU
     output wire                   busy,                // High while processing TU
 
-    // Phase 4B.2 optional rectangular window bounds (X/Z-safe, Catch #4)
+    // optional rectangular window bounds (X/Z-safe, Catch #4)
     input  wire                   rect_en,
     input  wire [5:0]             win_w,
     input  wire [5:0]             win_h

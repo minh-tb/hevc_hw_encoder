@@ -64,7 +64,7 @@ module mvp_predictor #(
     output reg  [MV_W*N_MERGE-1:0] merge_mv_y_flat,
     output reg  [RIF_W*N_MERGE-1:0] merge_ref_flat,
 
-    // Phase 2 optional dual-list inputs (X/Z-safe for legacy testbenches)
+    // optional dual-list inputs (X/Z-safe for legacy testbenches)
     input  wire                    slice_is_b,
     input  wire [RIF_W-1:0]        target_ref_idx_l1,
     input  wire                    same_ref_poc_l0_l1,
@@ -74,13 +74,13 @@ module mvp_predictor #(
     input  wire [MV_W*N_NBR-1:0]   nbr_mv_l1_y_flat,
     input  wire [RIF_W*N_NBR-1:0]  nbr_ref_l1_flat,
 
-    // Phase 4B.2 optional PU1 redundant merge suppression (Clause 8.5.3.2.2, X/Z-safe)
+    // optional PU1 redundant merge suppression (Clause 8.5.3.2.2, X/Z-safe)
     input  wire                    mask_a1,
     input  wire                    mask_b1,
-    // Phase 4D.1 optional 8x4/4x8 isBipredRestriction (Clause 8.5.3.2, X/Z-safe)
+    // optional 8x4/4x8 isBipredRestriction (Clause 8.5.3.2, X/Z-safe)
     input  wire                    bipred_restricted,
 
-    // Phase 2 dual-list AMVP L1 (Stage 1) and Combined Bi-Pred Merge (Stage 2)
+    // dual-list AMVP L1 (Stage 1) and Combined Bi-Pred Merge (Stage 2)
     output reg  [MV_W*2-1:0]       amvp_mv_l1_x_flat,
     output reg  [MV_W*2-1:0]       amvp_mv_l1_y_flat,
     output reg                     merge_valid_out,

@@ -18,6 +18,7 @@ function Invoke-Phase6Synthesis([string]$Device) {
     Copy-Item -LiteralPath "$Snapshot/rtl" -Destination $dir -Recurse -Force
     New-Item -ItemType Directory -Force -Path "$dir/synth" | Out-Null
     Copy-Item -LiteralPath "$Snapshot/synth/hevc_encoder_top.xdc" -Destination "$dir/synth" -Force
+    Copy-Item -LiteralPath 'synth/rtl_sources.tcl' -Destination "$dir/synth" -Force
     $flow = Get-Content -Raw -LiteralPath 'synth/synth_vivado.tcl'
     $flow = $flow.Replace('set output_dir "synth/vivado_output"', ('set output_dir "'+$dir+'"'))
     if ($Size -eq '512x256') {

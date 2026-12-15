@@ -57,8 +57,8 @@ module cabac_enc_top #(
     input  wire        arithmetic_restart,
     input  wire        context_restart,
     input  wire        snapshot,restore,subset_trm,
-    output wire        record_overflow,
-    output wire        ctu_limit_error,
+    output wire        cabac_record_overflow,
+    output wire        ctu_read_limit_error,
     input  wire        slice_init,     // pulse: reset contexts + range coder
     input  wire [1:0]  slice_type,     // 0=I, 1=P, 2=B
     input  wire [6:0]  qp_in,         // QP (tie to 7'd32 for fixed-QP)
@@ -87,7 +87,7 @@ module cabac_enc_top #(
     input  wire [1:0]  cu_skip_ctx,
     input  wire [1:0]  cu_split_ctx,
 
-    // Phase 4B.2 optional 3-bit part_mode, AMP, and per-PU merge controls (X/Z-safe)
+    // optional 3-bit part_mode, AMP, and per-PU merge controls (X/Z-safe)
     input  wire [2:0]  cu_part_mode_3b,
     input  wire        amp_enabled,
     input  wire        pu_emit_merge_flag,
@@ -368,7 +368,7 @@ module cabac_enc_top #(
                                                            cu_intra_mode;
     wire [4:0] intra_rem_mode     = intra_rem_mode_raw[4:0];
 
-    // Phase 4B.1: 4x 4x4 sub-PU sequential MPM/rem derivation for Intra 8x8 PART_NxN
+    // 4x 4x4 sub-PU sequential MPM/rem derivation for Intra 8x8 PART_NxN
     wire        eff_cu_is_intra_nxn = (cu_is_intra_nxn === 1'b1);
     wire [23:0] eff_intra_modes_nxn = ((^cu_intra_modes_nxn   === 1'b0) || (^cu_intra_modes_nxn   === 1'b1)) ? cu_intra_modes_nxn   : 24'd0;
     wire [5:0]  eff_left2_intra     = ((^cu_left2_intra_mode  === 1'b0) || (^cu_left2_intra_mode  === 1'b1)) ? cu_left2_intra_mode  : 6'd1;
@@ -595,7 +595,7 @@ module cabac_enc_top #(
         .tag_in(extra_record ? {1'b1,pcm_raw} : {1'b0,cu_bin_is_ep}),
         .data_in(extra_record ? pcm_payload : cu_bin_is_ep ? {9'd0,cu_bin_value} : {1'b0,cu_bin_value,cu_bin_ctx_id}),
         .ready(record_ready),.out_valid(record_valid),.done(record_done),
-        .tag_out(drain_tag),.data_out(drain_data),.overflow(record_overflow)
+        .tag_out(drain_tag),.data_out(drain_data),.overflow(cabac_record_overflow)
     );
 
     // Bin arbitration mux + 2-entry registered skid buffer -> bin_encoder (u_be)
@@ -692,7 +692,7 @@ module cabac_enc_top #(
 
     ctu_read_budget u_budget(
         .clk(clk),.rst_n(rst_n),.init(slice_init),
-        .end_ctu(eff_trm_valid && !pcm_trm),.read_step(read_step),.error(ctu_limit_error));
+        .end_ctu(eff_trm_valid && !pcm_trm),.read_step(read_step),.error(ctu_read_limit_error));
 
     // Mux bin value and context into range_coder
     assign rc_muxed_bin_value = eff_trm_valid ? eff_trm_val : rc_bin_value;
@@ -727,151 +727,10 @@ module cabac_enc_top #(
                 $display("WARN [cabac_enc_top] multiple bin sources active: %b at t=%0t",
                          {sc_bin_valid, sp_bin_valid, sf_bin_valid, ss_bin_valid}, $time);
         end
-        if (record_overflow) $fatal(1,"Delayed CTU record capacity exceeded");
+        if (cabac_record_overflow) $fatal(1,"Delayed CTU record capacity exceeded");
         if (flush_done)
             $display("INFO [cabac_enc_top] flush done — slice bitstream complete");
-            
-        // if (be_bin_valid && be_bin_rdy) begin
-        //     $display("CABAC_BIN_ENC: value=%b is_ep=%b ctx=%0d at t=%0t", be_bin_value, be_is_ep, be_ctx_id, $time);
-        // end
-        // if (rc_bin_valid && rc_bin_ready) begin
-        //     $display("CABAC_RANGE_CODER: in_val=%b pstate=%0d valmps=%b at t=%0t", rc_muxed_bin_value, rc_pstate, rc_valmps, $time);
-        // end
     end
     // synthesis translate_on
 
-endmodule
-// One CTU per bank. REG carries {bin,context}, EP packs up to twelve
-// consecutive bits (oldest in bit zero), TRM a value, PCM a 10-bit pel.
-// The pending word can be extended without consuming another RAM address.
-module cabac_record_buffer (
-    input wire clk,rst_n,clear,seal,retire,drain,
-    input wire valid,ready,
-    input wire [1:0] tag_in,
-    input wire [9:0] data_in,
-    output wire in_ready,out_valid,done,
-    output wire [1:0] tag_out,
-    output wire [9:0] data_out,
-    output reg overflow
-);
-    localparam EP=2'd1;
-    (* ram_style="block" *) reg [17:0] bank0[0:65535],bank1[0:65535];
-    reg [17:0] q0,q1,pending;
-    reg pending_valid,wb,rb,prefetch,closing;
-    reg [1:0] full;
-    reg [16:0] wp,rp,length[0:1];
-    reg [3:0] bit_idx;
-    wire extend_ep=pending_valid && pending[17:16]==EP && tag_in==EP && pending[15:12]<11;
-    wire room=!wp[16] && (wp!=65535 || !pending_valid || extend_ep);
-    assign in_ready=!full[wb] && !closing && room;
-    wire accept=valid && in_ready;
-    wire commit=pending_valid && ((!accept && seal) || closing || (accept && !extend_ep));
-    wire [17:0] word_out=rb?q1:q0;
-    assign tag_out=word_out[17:16];
-    assign data_out=tag_out==EP ? {9'b0,word_out[bit_idx]} : word_out[9:0];
-    assign out_valid=drain && prefetch && full[rb] && rp<length[rb];
-    wire next_word=out_valid && ready && (tag_out!=EP || bit_idx==word_out[15:12]);
-    wire [16:0] addr=rp+next_word;
-    assign done=drain && full[rb] && rp==length[rb];
-
-    always @(posedge clk) begin
-        if(commit && !wb) bank0[wp[15:0]]<=pending;
-        if(commit && wb)  bank1[wp[15:0]]<=pending;
-        q0<=bank0[addr[15:0]];
-        q1<=bank1[addr[15:0]];
-    end
-    always @(posedge clk or negedge rst_n) begin
-        if(!rst_n) begin
-            wb<=0; rb<=0; wp<=0; rp<=0; full<=0; prefetch<=0;
-            bit_idx<=0; pending_valid<=0; closing<=0; overflow<=0;
-        end else if(clear) begin
-            wb<=0; rb<=0; wp<=0; rp<=0; full<=0; prefetch<=0;
-            bit_idx<=0; pending_valid<=0; closing<=0; overflow<=0;
-        end else begin
-            if(valid && !room && !full[wb] && !closing) overflow<=1;
-            if(accept) begin
-                pending_valid<=1;
-                if(extend_ep) begin
-                    pending[15:12]<=pending[15:12]+1'b1;
-                    pending[pending[15:12]+1'b1]<=data_in[0];
-                end else pending<={tag_in,4'd0,2'b0,data_in};
-            end
-            // Seal coincident with a final input needs one more write cycle.
-            closing<=seal && accept;
-            if((seal && !accept) || closing) begin
-                pending_valid<=0;
-                length[wb]<=wp+commit;
-                full[wb]<=1;
-                wb<=~wb;
-                wp<=0;
-            end else if(commit) wp<=wp+1'b1;
-            if(retire) begin
-                full[rb]<=0;
-                rb<=~rb; rp<=0; prefetch<=0; bit_idx<=0;
-            end else begin
-                prefetch<=full[rb];
-                rp<=addr;
-                if(next_word) bit_idx<=0;
-                else if(out_valid && ready) bit_idx<=bit_idx+1'b1;
-            end
-        end
-    end
-endmodule
-
-// The PCM payload is byte aligned for 4:2:0 Main10 at all three CU sizes.
-// Hold the oldest byte while stalled. No context store access during PCM.
-module pcm_output(
-    input wire clk,rst_n,start,valid,ready,
-    input wire [1:0] depth,
-    input wire [9:0] pel,
-    output wire take,active,byte_valid,
-    output wire [7:0] byte_out,
-    output reg restart
-);
-    reg [10:0] remaining;
-    reg [17:0] reservoir;
-    reg [4:0] bits;
-    assign active=remaining!=0 || bits!=0;
-    assign take=remaining!=0 && bits<8;
-    assign byte_valid=bits>=8;
-    assign byte_out=reservoir[17:10];
-    always @(posedge clk) begin
-        restart<=0;
-        if(!rst_n || start) begin
-            remaining<=!rst_n ? 0 : depth==1 ? 1536 : depth==2 ? 384 : 96;
-            bits<=0;
-            reservoir<=0;
-        end else if(take && valid) begin
-            reservoir<=reservoir | ({pel,8'b0} >> bits);
-            remaining<=remaining-1'b1;
-            bits<=bits+10;
-        end else if(byte_valid && ready) begin
-            bits<=bits-8;
-            reservoir<=reservoir<<8;
-            restart<=remaining==0 && bits==8;
-        end
-    end
-endmodule
-
-// H.265 A.3.3, 64x64 Main10 4:2:0. Count read_bits(1) for renormalization
-// and bypass only. Neither raw PCM samples nor the end-of-CTU flag count.
-module ctu_read_budget(
-    input wire clk,rst_n,init,end_ctu,
-    input wire [2:0] read_step,
-    output reg error
-);
-    localparam MAX_READS=5*6144*10/3;
-    reg [16:0] reads;
-    reg ended;
-    always @(posedge clk) begin
-        if(!rst_n || init) begin
-            reads<=0; ended<=0; error<=0;
-        end else begin
-            // read_step is registered inside range_coder.
-            ended<=end_ctu;
-            if (ended) reads<=0;
-            else reads<=reads+read_step;
-            if(reads>MAX_READS) error<=1;
-        end
-    end
 endmodule

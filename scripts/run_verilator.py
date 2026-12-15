@@ -21,6 +21,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from rtl_sources import rtl_sources
 from run_xsim import (  # noqa: E402
     PROFILES,
     PROGRESS_KEYWORDS,
@@ -28,7 +29,6 @@ from run_xsim import (  # noqa: E402
     _merge_defines,
     _stage_hex_inputs,
     get_repo_root,
-    parse_rtl_files_from_tcl,
     run_verification,
     sha256_file,
 )
@@ -274,6 +274,25 @@ def _stage_verilator_hex_inputs(
                 shutil.copy2(src, dst)
 
 
+def verilator_command(
+    perl: Path, verilator: Path, root: Path, obj_dir: Path, sources: Sequence[Path],
+    bench: Path, top: str, defines: Sequence[str], threads: int, build_jobs: int,
+    cflags: str = "-O3 -march=native",
+) -> List[str]:
+    """Use identical timing, initialization and compiler settings in each runner."""
+    return [
+        str(perl), verilator.as_posix(), "--binary", "--timing", "--sv", "--timescale", "1ns/1ps",
+        "-O3", "--x-assign", "0", "--x-initial", "0", "--threads", str(threads), "-j", str(build_jobs),
+        "--output-split", "20000", "--output-split-cfuncs", "2000",
+        *(arg for flag in cflags.split() for arg in ("-CFLAGS", flag)),
+        "-LDFLAGS", "-Wl,--stack,16777216", *WARNING_FLAGS,
+        f"-I{(root / 'rtl/common').as_posix()}", f"-I{(root / 'rtl/top').as_posix()}",
+        *(f"-D{define}" for define in defines),
+        "--top-module", top, "--Mdir", obj_dir.as_posix(),
+        *(p.as_posix() for p in sources), bench.as_posix(),
+    ]
+
+
 def run_verilator_profile(
     mode: str = "3f",
     frames: Optional[int] = None,
@@ -301,14 +320,10 @@ def run_verilator_profile(
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
 
     defines = _merge_defines(profile.defines, frames, no_sao, extra_defines)
-    tcl_path = repo_root / "synth" / "synth_vivado.tcl"
-    rtl_files = parse_rtl_files_from_tcl(tcl_path, repo_root)
+    rtl_files = rtl_sources(repo_root)
     tb_file = (repo_root / profile.tb_rel).resolve()
     if not tb_file.is_file():
         raise FileNotFoundError(f"Testbench file not found: {tb_file}")
-
-    rtl_common = (repo_root / "rtl" / "common").resolve()
-    rtl_top = (repo_root / "rtl" / "top").resolve()
 
     print("================================================================================")
     print(f" Verilator Simulation Runner | Mode: {mode} | Top: {profile.top_module}")
@@ -321,48 +336,10 @@ def run_verilator_profile(
 
     build_s = 0.0
     if not skip_compile:
-        verilator_cmd: List[str] = [
-            str(perl_exe),
-            verilator_script.as_posix(),
-            "--binary",
-            "--timing",
-            "--sv",
-            "--timescale",
-            "1ns/1ps",
-            "-O3",
-            "--x-assign",
-            "0",
-            "--x-initial",
-            "0",
-            "--threads",
-            str(threads),
-            "-j",
-            str(build_jobs),
-            "--output-split",
-            "20000",
-            "--output-split-cfuncs",
-            "2000",
-        ]
-        for tok in cflags.split():
-            verilator_cmd.extend(["-CFLAGS", tok])
-        verilator_cmd.extend([
-            "-LDFLAGS",
-            "-Wl,--stack,16777216",
-            *WARNING_FLAGS,
-            f"-I{rtl_common.as_posix()}",
-            f"-I{rtl_top.as_posix()}",
-        ])
-        for d in defines:
-            verilator_cmd.append(f"-D{d}")
-        verilator_cmd.extend([
-            "--top-module",
-            profile.top_module,
-            "--Mdir",
-            obj_dir.as_posix(),
-        ])
-        verilator_cmd.extend(p.as_posix() for p in rtl_files)
-        verilator_cmd.append(tb_file.as_posix())
-
+        verilator_cmd = verilator_command(
+            perl_exe, verilator_script, repo_root, obj_dir, rtl_files, tb_file,
+            profile.top_module, defines, threads, build_jobs, cflags,
+        )
         print(f"[1/2] Verilating & building ({len(rtl_files) + 1} HDL files, --threads {threads}, -j {build_jobs})...")
         rc, out, build_s = _run_process(verilator_cmd, build_dir, env, verbose=verbose)
         if rc != 0:

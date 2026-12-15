@@ -92,7 +92,7 @@ module syntax_pred #(
     input  wire signed [MVD_W-1:0] mvd_l1_x,
     input  wire signed [MVD_W-1:0] mvd_l1_y,
 
-    // Phase 4B.2 optional per-PU merge & 8x4/4x8 bipred restriction (X/Z-safe)
+    // optional per-PU merge & 8x4/4x8 bipred restriction (X/Z-safe)
     input  wire                  pu_emit_merge_flag,
     input  wire                  pu_is_merge,
     input  wire [2:0]            pu_merge_idx,

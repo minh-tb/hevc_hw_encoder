@@ -8,7 +8,7 @@
 //   TLibEncoder/TEncSearch.cpp :: xTZ8PointSquareSearch()
 //   TLibEncoder/TEncSearch.cpp :: xTZ8PointDiamondSearch()
 //
-// Phase 2 Workstream 2B (G-18):
+// Motion search coverage
 //   - Multi-tile 4x4 CU coverage:
 //       * Legacy/4x4 (cu_size_log2 < 3 or X): 1 tile  (0,0), area shift << 0
 //       * 8x8  (cu_size_log2 == 3):           4 tiles stride-4,  area shift << 0
@@ -69,7 +69,7 @@ module tz_search #(
     output reg  signed [MV_W-1:0]      best_mv_y,
     output wire [BEST_SAD_W-1:0]       best_sad,
 
-    // Phase 2 optional ports (X/Z-safe for legacy TBs)
+    // optional ports (X/Z-safe for legacy TBs)
     input  wire [2:0]                  cu_size_log2,     // 3=8x8, 4=16x16, 5=32x32
     input  wire [17:0]                 lambda_motion_q8, // Q8.8 sqrt(lambda_mode)
     input  wire signed [MV_W+1:0]      mvp_x_qp,         // Exact quarter-pel MVP
@@ -78,7 +78,7 @@ module tz_search #(
     output wire [3:0]                  orig_tile_idx,    // Combinational index to shared orig LUTRAM
     input  wire [PIXEL_WIDTH*16-1:0]   orig_tile_data,   // 160-bit 4x4 orig pixels for orig_tile_idx
 
-    // Phase 4B.2 rectangular PU geometry (X/Z-safe for square CUs)
+    // rectangular PU geometry (X/Z-safe for square CUs)
     input  wire                        pu_rect_en,
     input  wire [2:0]                  pu_grid_w,
     input  wire [2:0]                  pu_grid_h,
@@ -100,12 +100,12 @@ module tz_search #(
         S_DONE      = 3'd5;
 
     localparam [1:0]
-        PHASE_CENTER = 2'd0,
-        PHASE_SQUARE = 2'd1,
-        PHASE_REFINE = 2'd2;
+        SEARCH_CENTER = 2'd0,
+        SEARCH_SQUARE = 2'd1,
+        SEARCH_REFINE = 2'd2;
 
     reg [2:0] state;
-    reg [1:0] phase;
+    reg [1:0] search_stage;
 
     // =========================================================================
     // 8-point square / diamond offset LUT and descending step sizes
@@ -187,7 +187,7 @@ module tz_search #(
     endfunction
 
     // =========================================================================
-    // Rectangular PU geometry helpers (Phase 4B.2)
+    // Rectangular PU geometry helpers
     // =========================================================================
     function automatic [4:0] calc_grid_tiles;
         input [2:0] w, h;
@@ -335,7 +335,7 @@ module tz_search #(
     // =========================================================================
     // Candidate MV generation & bounds check (for S_CAND_NEXT / S_CAND_RUN)
     // =========================================================================
-    wire [2:0] cur_step_log2 = (phase == PHASE_REFINE) ? 3'd0 : step_log2_lut[step_idx];
+    wire [2:0] cur_step_log2 = (search_stage == SEARCH_REFINE) ? 3'd0 : step_log2_lut[step_idx];
     wire signed [MV_W-1:0] step_val = ({{(MV_W-1){1'b0}}, 1'b1} << cur_step_log2);
 
     wire signed [MV_W-1:0] dx_scaled =
@@ -416,7 +416,7 @@ module tz_search #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state           <= S_IDLE;
-            phase           <= PHASE_CENTER;
+            search_stage           <= SEARCH_CENTER;
             search_ready    <= 1'b1;
             result_valid    <= 1'b0;
             ref_req_valid   <= 1'b0;
@@ -516,7 +516,7 @@ module tz_search #(
 
             // -----------------------------------------------------------------
             S_INIT: begin
-                phase          <= PHASE_CENTER;
+                search_stage          <= SEARCH_CENTER;
                 center_x       <= mvp_x_r;
                 center_y       <= mvp_y_r;
                 step_idx       <= 3'd0;
@@ -624,8 +624,8 @@ module tz_search #(
                     end else if (!sad_pipe_v[2] && !sad_pipe_v[1] && !sad_pipe_v[0] && !sad_valid_in) begin
                         ref_req_valid  <= 1'b0;
                         is_center_cand <= 1'b0;
-                        if (phase == PHASE_CENTER) begin
-                            phase    <= PHASE_SQUARE;
+                        if (search_stage == SEARCH_CENTER) begin
+                            search_stage    <= SEARCH_SQUARE;
                             step_idx <= fast_prepass_r ? 3'd3 : 3'd0;
                             pt_idx   <= 4'd0;
                             center_x <= eff_best_mv_x;
@@ -638,7 +638,7 @@ module tz_search #(
                             center_x <= eff_best_mv_x;
                             center_y <= eff_best_mv_y;
                             pt_idx   <= 4'd0;
-                            if (phase == PHASE_REFINE) begin
+                            if (search_stage == SEARCH_REFINE) begin
                                 if ((refine_round >= max_refine_round) ||
                                     ((eff_best_mv_x == center_x) && (eff_best_mv_y == center_y))) begin
                                     state <= S_DONE;
@@ -651,7 +651,7 @@ module tz_search #(
                                     if (fast_prepass_r || ((eff_best_mv_x == center_x) && (eff_best_mv_y == center_y))) begin
                                         state <= S_DONE;
                                     end else begin
-                                        phase        <= PHASE_REFINE;
+                                        search_stage        <= SEARCH_REFINE;
                                         refine_round <= 3'd0;
                                         state        <= S_CAND_NEXT;
                                     end
@@ -678,7 +678,7 @@ module tz_search #(
                     center_x <= best_mv_x;
                     center_y <= best_mv_y;
                     pt_idx   <= 4'd0;
-                    if (phase == PHASE_REFINE) begin
+                    if (search_stage == SEARCH_REFINE) begin
                         if ((refine_round >= max_refine_round) ||
                             ((best_mv_x == center_x) && (best_mv_y == center_y))) begin
                             state <= S_DONE;
@@ -690,7 +690,7 @@ module tz_search #(
                             if ((best_mv_x == center_x) && (best_mv_y == center_y)) begin
                                 state <= S_DONE;
                             end else begin
-                                phase        <= PHASE_REFINE;
+                                search_stage        <= SEARCH_REFINE;
                                 refine_round <= 3'd0;
                             end
                         end else begin

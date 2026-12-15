@@ -65,11 +65,11 @@ module mode_decision #(
     input  wire [4:0]               merge_cand_valid,  // 5-bit: one per candidate
     input  wire [`MV_TOTAL_BITS*5-1:0] merge_cand_mv_x_flat, // 12-bit × 5 (quarter-pel)
     input  wire [`MV_TOTAL_BITS*5-1:0] merge_cand_mv_y_flat, // 12-bit × 5 (quarter-pel)
-    input  wire                     mc_merge_valid,    // Phase 2 G-17: True MC Merge winner valid
+    input  wire                     mc_merge_valid,    // True MC Merge winner valid
     input  wire [2:0]               mc_merge_idx_in,
     input  wire [31:0]              mc_merge_sad_in,
 
-    // Phase 4B.2 optional 2-PU Sub-PU override (X/Z-safe: disables legacy rate add & merge fallback)
+    // optional 2-PU Sub-PU override (X/Z-safe: disables legacy rate add & merge fallback)
     input  wire                     inter_subpu_active,
 
     //-------------------------------------------------------------------------
@@ -98,7 +98,7 @@ module mode_decision #(
     output reg                      best_skip_flag,
     output wire [17:0]              lambda_motion_q8_out,
 
-    // Phase 4C Bottom-Up Tree Mode & 64x64 Inter Skip (X/Z-safe for standalone unit TBs)
+    // Bottom-Up Tree Mode & 64x64 Inter Skip (X/Z-safe for standalone unit TBs)
     input  wire                     tree_mode_en,
     input  wire                     tree_split_flag,
     input  wire                     cu64_skip_en_in,

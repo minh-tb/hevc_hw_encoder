@@ -11,78 +11,19 @@ import subprocess
 import struct
 import shutil
 
-WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from rtl_sources import ROOT, modelsim_sources
+
+WORKSPACE = str(ROOT)
 MODELSIM_DIR = r"C:\altera\13.0sp1\modelsim_ase\win32aloem"
 VLOG = os.path.join(MODELSIM_DIR, "vlog.exe")
 VSIM = os.path.join(MODELSIM_DIR, "vsim.exe")
 HM_DEC = os.path.join(WORKSPACE, r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe")
 TB_PATH = "tb/tb_full_encoder/tb_b_frame_encoder.v"
 
-RTL_SOURCES = [
-    "rtl/common/parameter_pkg.vh",
-    "rtl/common/axi_read_arbiter.v",
-    "rtl/common/hadamard_satd_4x4.v",
-    "rtl/entropy/bin_encoder.v",
-    "rtl/entropy/cabac_enc_top.v",
-    "rtl/entropy/coeff_buffer.v",
-    "rtl/entropy/ctx_model_store.v",
-    "rtl/entropy/param_set_writer.v",
-    "rtl/entropy/range_coder.v",
-    "rtl/entropy/syntax_coeff.v",
-    "rtl/entropy/syntax_cu.v",
-    "rtl/entropy/syntax_pred.v",
-    "rtl/entropy/syntax_sao.v",
-    "rtl/inloop_filters/boundary_strength.v",
-    "rtl/inloop_filters/db_filter_chroma.v",
-    "rtl/inloop_filters/db_filter_luma.v",
-    "rtl/inloop_filters/deblock_top.v",
-    "rtl/inloop_filters/sao_band_offset.v",
-    "rtl/inloop_filters/sao_edge_offset.v",
-    "rtl/inloop_filters/sao_stats.v",
-    "rtl/inloop_filters/sao_top.v",
-    "rtl/input_output/nal_writer.v",
-    "rtl/inter/fme_search.v",
-    "rtl/inter/hpel_filter_chroma.v",
-    "rtl/inter/hpel_filter_luma.v",
-    "rtl/inter/inter_pred_top.v",
-    "rtl/inter/mc_unit.v",
-    "rtl/inter/mvp_predictor.v",
-    "rtl/inter/ref_frame_buffer.v",
-    "rtl/inter/ref_search_cache.v",
-    "rtl/inter/sad_4x4.v",
-    "rtl/inter/mc_window_fetch.v",
-    "rtl/inter/subpel_interpolation_core.v",
-    "rtl/inter/tz_search.v",
-    "rtl/intra/intra_angular.v",
-    "rtl/intra/intra_dc.v",
-    "rtl/intra/intra_planar.v",
-    "rtl/intra/intra_rmd.v",
-    "rtl/intra/intra_pred_top.v",
-    "rtl/intra/ref_sample_filter.v",
-    "rtl/partition/ctu_partitioner.v",
-    "rtl/partition/ctu_raster_scan.v",
-    "rtl/partition/mode_decision.v",
-    "rtl/partition/pu_cu_splitter.v",
-    "rtl/partition/rate_estimator.v",
-    "rtl/quant/fwd_quant.v",
-    "rtl/quant/rdoq_sdh_cg.v",
-    "rtl/quant/inv_quant.v",
-    "rtl/rate_control/lambda_calc.v",
-    "rtl/rate_control/rate_controller.v",
-    "rtl/recon/frame_store.v",
-    "rtl/recon/recon_unit.v",
-    "rtl/recon/residual_sub.v",
-    "rtl/top/address_generator.v",
-    "rtl/top/decoder_inloop_filters.v",
-    "rtl/top/gop_controller.v",
-    "rtl/top/hevc_encoder_top.v",
-    "rtl/top/slice_controller.v",
-    "rtl/transform/transform_1d_core.v",
-    "rtl/transform/transpose_ram_32x32.v",
-    "rtl/transform/dct_top.v",
-]
 
 def main():
+    if not (ROOT / "work" / "_info").is_file():
+        subprocess.run([os.path.join(MODELSIM_DIR, "vlib.exe"), "work"], cwd=ROOT, check=True)
     print("================================================================================")
     print(" HEVC HARDWARE ENCODER: RATE CONTROL + SAO 3-FRAME INTEGRATION RUNNER")
     print(" Modes: Rate Control (CBR 250 kbps) + SAO Dynamic EO/BO/OFF RDO (Pointwise Bit-Exact)")
@@ -102,7 +43,7 @@ def main():
 
     # 1. Compile RTL + Testbench
     print("\n[Step 1/5] Compiling RTL and TB into work with ENABLE_RC + CFG_SAO_ENABLE...")
-    sources_str = " ".join(RTL_SOURCES)
+    sources_str = " ".join(modelsim_sources())
     vlog_cmd = (
         f'"{VLOG}" -work work -sv +define+ENABLE_RC +define+CFG_SAO_ENABLE +define+CFG_TOTAL_FRAMES=3 '
         f'+incdir+rtl/common +incdir+rtl/top +incdir+rtl/entropy +incdir+rtl/inloop_filters '

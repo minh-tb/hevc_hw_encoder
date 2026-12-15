@@ -114,7 +114,14 @@ module ref_frame_buffer #(
     input  wire                      axi_rvalid,
     output wire                      axi_rready,
     input  wire [AXI_DW-1:0]        axi_rdata,
-    input  wire                      axi_rlast
+    input  wire                      axi_rlast,
+
+    // runtime resolution (X/Z/0-safe)
+    input  wire [11:0]               active_frame_w,
+    input  wire [11:0]               active_frame_h,
+    input  wire [31:0]               active_cb_off,
+    input  wire [31:0]               active_cr_off,
+    input  wire [31:0]               active_slot_stride
 );
 
     // =========================================================================
@@ -168,6 +175,37 @@ module ref_frame_buffer #(
     wire ref_req_is_4x4_safe = (ref_req_is_4x4 === 1'b1);
 `endif
 
+`ifdef SYNTHESIS
+    wire [11:0] eff_fw          = (active_frame_w     != 12'd0) ? active_frame_w     : FRAME_W_Y[11:0];
+    wire [11:0] eff_fh          = (active_frame_h     != 12'd0) ? active_frame_h     : FRAME_H_Y[11:0];
+    wire [31:0] eff_cb_off      = (active_cb_off      != 32'd0) ? active_cb_off      : CB_OFFSET[31:0];
+    wire [31:0] eff_cr_off      = (active_cr_off      != 32'd0) ? active_cr_off      : CR_OFFSET[31:0];
+    wire [31:0] eff_slot_stride = (active_slot_stride != 32'd0) ? active_slot_stride : SLOT_STRIDE[31:0];
+`else
+    wire fw_k = (^active_frame_w     === 1'b0) || (^active_frame_w     === 1'b1);
+    wire fh_k = (^active_frame_h     === 1'b0) || (^active_frame_h     === 1'b1);
+    wire cb_k = (^active_cb_off      === 1'b0) || (^active_cb_off      === 1'b1);
+    wire cr_k = (^active_cr_off      === 1'b0) || (^active_cr_off      === 1'b1);
+    wire ss_k = (^active_slot_stride === 1'b0) || (^active_slot_stride === 1'b1);
+    wire [11:0] eff_fw          = (fw_k && (active_frame_w     != 12'd0)) ? active_frame_w     : FRAME_W_Y[11:0];
+    wire [11:0] eff_fh          = (fh_k && (active_frame_h     != 12'd0)) ? active_frame_h     : FRAME_H_Y[11:0];
+    wire [31:0] eff_cb_off      = (cb_k && (active_cb_off      != 32'd0)) ? active_cb_off      : CB_OFFSET[31:0];
+    wire [31:0] eff_cr_off      = (cr_k && (active_cr_off      != 32'd0)) ? active_cr_off      : CR_OFFSET[31:0];
+    wire [31:0] eff_slot_stride = (ss_k && (active_slot_stride != 32'd0)) ? active_slot_stride : SLOT_STRIDE[31:0];
+`endif
+
+    function automatic [32:0] mul3_u26;
+        input [2:0]  sel;
+        input [31:0] base_val;
+        reg   [32:0] t0, t1, t2;
+        begin
+            t0 = sel[0] ? {1'b0, base_val}        : 33'd0;
+            t1 = sel[1] ? {base_val, 1'b0}        : 33'd0;
+            t2 = sel[2] ? {base_val[30:0], 2'b00} : 33'd0;
+            mul3_u26 = t0 + t1 + t2;
+        end
+    endfunction
+
     // Current BLK_EXT (depends on component)
     wire [3:0] blk_ext_cur = (comp_r == 2'd0) ? (req_is_4x4_r ? 4'd4 : BLK_EXT_Y) : BLK_EXT_C;
 
@@ -206,8 +244,8 @@ module ref_frame_buffer #(
     // =========================================================================
     wire signed [12:0] cur_y_raw  = req_y_r + $signed({9'b0, row_idx});
     wire [11:0]        cur_y_cl   = clamp_coord(cur_y_raw, frame_h);
-    wire [AXI_AW-1:0]  cur_row_base = slot_base + comp_base +
-                                      (({21'd0, cur_y_cl} * {21'd0, stride}) << 1);
+    wire [23:0]        cur_y_prod = {12'd0, cur_y_cl} * {12'd0, stride};
+    wire [AXI_AW-1:0]  cur_row_base = slot_base + comp_base + {8'd0, cur_y_prod, 1'b0};
 
     // Pixel addresses for beat 1 and beat 2 of this row
     wire [AXI_AW-1:0] px0_addr   = cur_row_base + {20'd0, clamp_coord(req_x_r, frame_w), 1'b0};
@@ -295,27 +333,27 @@ module ref_frame_buffer #(
             // ---------------------------------------------------------------
             S_INIT: begin
                 row_idx   <= 4'd0;
-                slot_base <= {30'b0, slot_r} * SLOT_STRIDE;
+                slot_base <= mul3_u26(slot_r, eff_slot_stride);
 
                 // Component-specific frame dimensions and DDR base offset
                 case (comp_r)
                     2'd0: begin  // Luma
-                        frame_w   <= FRAME_W_Y;
-                        frame_h   <= FRAME_H_Y;
-                        stride    <= FRAME_W_Y;
+                        frame_w   <= eff_fw;
+                        frame_h   <= eff_fh;
+                        stride    <= eff_fw;
                         comp_base <= 33'd0;
                     end
                     2'd1: begin  // Cb
-                        frame_w   <= FRAME_W_C;
-                        frame_h   <= FRAME_H_C;
-                        stride    <= FRAME_W_C;
-                        comp_base <= CB_OFFSET;
+                        frame_w   <= {1'b0, eff_fw[11:1]};
+                        frame_h   <= {1'b0, eff_fh[11:1]};
+                        stride    <= {1'b0, eff_fw[11:1]};
+                        comp_base <= {1'b0, eff_cb_off};
                     end
                     default: begin  // Cr
-                        frame_w   <= FRAME_W_C;
-                        frame_h   <= FRAME_H_C;
-                        stride    <= FRAME_W_C;
-                        comp_base <= CR_OFFSET;
+                        frame_w   <= {1'b0, eff_fw[11:1]};
+                        frame_h   <= {1'b0, eff_fh[11:1]};
+                        stride    <= {1'b0, eff_fw[11:1]};
+                        comp_base <= {1'b0, eff_cr_off};
                     end
                 endcase
 
@@ -440,20 +478,5 @@ module ref_frame_buffer #(
             endcase
         end
     end
-
-    // =========================================================================
-    // Simulation assertions
-    // =========================================================================
-    // synthesis translate_off
-    // always @(posedge clk) begin
-    //     if (rst_n && state != S_IDLE) begin
-    //         $display("Time=%0t: [ref_frame_buf] state=%0d row_idx=%0d arvalid=%b arready=%b rvalid=%b rready=%b need_b2=%b",
-    //                  $time, state, row_idx, axi_arvalid, axi_arready, axi_rvalid, axi_rready, need_beat2);
-    //     end
-    //     if (ref_resp_valid)
-    //         $display("Time=%0t: [ref_frame_buf] resp: comp=%0d slot=%0d x=%0d y=%0d blk_ext=%0d",
-    //                  $time, comp_r, slot_r, $signed(req_x_r), $signed(req_y_r), blk_ext_cur);
-    // end
-    // synthesis translate_on
 
 endmodule

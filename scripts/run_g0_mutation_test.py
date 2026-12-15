@@ -6,18 +6,19 @@ Proves that omitting `dump_stall` in `rtl/top/decoder_inloop_filters.v` causes
 catastrophic CTU SRAM corruption in reconstructed frame memory.
 """
 
-import os
 import sys
-import shutil
 import struct
 import subprocess
 from pathlib import Path
+
+from rtl_sources import modelsim_sources
+from stream_cases import stage_foreman_128p_3f
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FILTERS_V = REPO_ROOT / "rtl" / "top" / "decoder_inloop_filters.v"
 GOLDEN_YUV = REPO_ROOT / "dec_foreman.yuv"
 
-ORIG_LINE = "wire dump_stall = (filter_state == S_DUMP) && dump_valid_q && !out_ready;"
+ORIG_LINE = "wire dump_stall = (filter_state == S_DUMP) && s3_valid && s3_in_bounds && !pre_out_ready;"
 MUTANT_LINE = "wire dump_stall = 1'b0; // [MUTATION TEST G0] Omitted dump_stall gate"
 
 def compare_yuv_deviation(hw_path, ref_path, width=128, height=128, num_frames=3):
@@ -57,59 +58,46 @@ def run_mutation_simulation():
         return 1
 
     content = FILTERS_V.read_text(encoding="utf-8")
-    if ORIG_LINE not in content:
-        print("Warning: ORIG_LINE not found in decoder_inloop_filters.v (already mutated?)")
+    if content.count(ORIG_LINE) != 1:
+        print("Expected one dump_stall definition in decoder_inloop_filters.v")
         return 1
 
-    bak_file = FILTERS_V.with_suffix(".v.bak_g0")
-    shutil.copy2(FILTERS_V, bak_file)
+    if not GOLDEN_YUV.is_file():
+        print(f"Missing baseline {GOLDEN_YUV}")
+        return 1
 
-    try:
-        print("[MUTATION TEST] Injecting dump_stall = 1'b0 into decoder_inloop_filters.v...")
-        mutated_content = content.replace(ORIG_LINE, MUTANT_LINE)
-        FILTERS_V.write_text(mutated_content, encoding="utf-8")
+    # Mutate a private copy. Other simulators and synthesis can read the live RTL safely.
+    build = REPO_ROOT / "build_verilator/g0_mutation"
+    build.mkdir(exist_ok=True, parents=True)
+    mutant = build / FILTERS_V.name
+    mutant.write_text(content.replace(ORIG_LINE, MUTANT_LINE), encoding="utf-8")
+    stage_foreman_128p_3f(build, "foreman")
+    tools = Path(r"C:\altera\13.0sp1\modelsim_ase\win32aloem")
+    if not (build / "work/_info").is_file():
+        subprocess.run([tools / "vlib.exe", "work"], cwd=build, check=True)
+    sources = [mutant if REPO_ROOT / name == FILTERS_V else REPO_ROOT / name for name in modelsim_sources()]
+    subprocess.run([tools / "vlog.exe", "-sv", "+define+CFG_TOTAL_FRAMES=3",
+                    f"+incdir+{REPO_ROOT / 'rtl/common'}", f"+incdir+{REPO_ROOT / 'rtl/top'}",
+                    *sources, REPO_ROOT / "tb/tb_full_encoder/tb_b_frame_encoder.v"], cwd=build, check=True)
 
-        # Compile and run mutant simulation using ModelSim
-        vlog_cmd = [
-            r"C:\altera\13.0sp1\modelsim_ase\win32aloem\vlog.exe",
-            "-sv", "+define+CFG_TOTAL_FRAMES=3", "+libext+.v",
-            "-y", "rtl/top", "-y", "rtl/entropy", "-y", "rtl/common", "-y", "rtl/partition",
-            "-y", "rtl/transform", "-y", "rtl/intra", "-y", "rtl/recon", "-y", "rtl/inter",
-            "-y", "rtl/rate_control", "-y", "rtl/inloop_filters", "-y", "rtl/quant", "-y", "rtl/input_output",
-            "+incdir+rtl/common", "tb/tb_full_encoder/tb_b_frame_encoder.v", "rtl/common/parameter_pkg.vh"
-        ]
-        print("[MUTATION TEST] Compiling mutant RTL...")
-        subprocess.run(vlog_cmd, cwd=str(REPO_ROOT), check=True)
-
-        vsim_cmd = [
-            r"C:\altera\13.0sp1\modelsim_ase\win32aloem\vsim.exe",
-            "-c", "-l", "transcript_mutant.log", "-voptargs=+acc", "work.tb_b_frame_encoder",
-            "-do", "run -all; quit -f"
-        ]
-        print("[MUTATION TEST] Running mutant 3-frame simulation...")
-        subprocess.run(vsim_cmd, cwd=str(REPO_ROOT), check=True)
-
-        # Output YUV is hw_recon.yuv
-        hw_recon = REPO_ROOT / "hw_recon.yuv"
-        if not hw_recon.exists() or not GOLDEN_YUV.exists():
-            print(f"Error: {hw_recon} or {GOLDEN_YUV} missing.")
-            return 1
-
-        stats = compare_yuv_deviation(hw_recon, GOLDEN_YUV)
-        print("\n[MUTATION RUN] Injected dump_stall = 1'b0 into decoder_inloop_filters.v")
-        for f, comp_dict in stats:
-            print(f"FRAME {f} RECON DEVIATION:")
-            for comp_name in ["Y", "Cb", "Cr"]:
-                m_pct, e_pct = comp_dict[comp_name]
-                print(f"  {comp_name:2s}: {m_pct:6.2f}% match ({e_pct:5.2f}% error)")
-        print("CONCLUSION: dump_stall gate omission causes catastrophic spatial CTU SRAM corruption in reconstructor.\n")
-
-    finally:
-        print("[MUTATION TEST] Restoring original decoder_inloop_filters.v...")
-        if bak_file.exists():
-            shutil.copy2(bak_file, FILTERS_V)
-            bak_file.unlink()
-
+    hw_recon = build / "hw_recon.yuv"
+    hw_recon.unlink(missing_ok=True)
+    subprocess.run([tools / "vsim.exe", "-c", "-l", "transcript_mutant.log", "-voptargs=+acc",
+                    "work.tb_b_frame_encoder", "-do", "run -all; quit -f"], cwd=build, check=True)
+    if not hw_recon.is_file() or hw_recon.stat().st_size != 128 * 128 * 3 * 3:
+        print(f"Incomplete reconstruction in {build}")
+        return 1
+    stats = compare_yuv_deviation(hw_recon, GOLDEN_YUV)
+    print("\n[MUTATION RUN] Injected dump_stall = 1'b0 into decoder_inloop_filters.v")
+    for f, comp_dict in stats:
+        print(f"FRAME {f} RECON DEVIATION:")
+        for comp_name in ["Y", "Cb", "Cr"]:
+            m_pct, e_pct = comp_dict[comp_name]
+            print(f"  {comp_name:2s}: {m_pct:6.2f}% match ({e_pct:5.2f}% error)")
+    if hw_recon.read_bytes() == GOLDEN_YUV.read_bytes()[:hw_recon.stat().st_size]:
+        print("No divergence observed for this input.")
+        return 1
+    print("Detected reconstruction differences after removing the dump stall condition.")
     return 0
 
 if __name__ == "__main__":

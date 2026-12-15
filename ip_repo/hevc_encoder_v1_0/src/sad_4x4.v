@@ -266,21 +266,3 @@ module sad_4x4 #(
     // synthesis translate_on
 
 endmodule
-
-// Main10 explicit WP with denominator 6. Prediction inputs have four
-// fractional bits, including integer samples (pel << 4). Round only once.
-module wp_blend(
-    input wire signed [15:0] pred0,pred1,
-    input wire [15:0] tap0,tap1,
-    input wire bi,
-    output wire [9:0] pixel
-);
-    wire signed [24:0] a=pred0*$signed({1'b0,tap0[7:0]});
-    wire signed [24:0] b=pred1*$signed({1'b0,tap1[7:0]});
-    wire signed [10:0] o0=$signed(tap0[15:8])*4;
-    wire signed [10:0] o1=$signed(tap1[15:8])*4;
-    wire signed [25:0] result=bi ?
-        (a+b+((o0+o1+26'sd1)<<<10))>>>11 :
-        ((a+26'sd512)>>>10)+o0;
-    assign pixel=result<0 ? 0 : result>1023 ? 1023 : result[9:0];
-endmodule

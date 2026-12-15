@@ -8,10 +8,10 @@ module tb_phase6_tiles;
     wire tile_last;
     integer nc,nr,i,j,u,v,left,right,top,bottom,prev,ctus;
     always #1 clk=~clk;
-    tile_axis #(.EXTENT(17)) ax(clk,rst_n,start,cols,xheads);
-    tile_axis #(.EXTENT(7)) ay(clk,rst_n,start,rows,yheads);
+    tile_axis #(.EXTENT(17)) ax(clk,rst_n,start,cols,xheads,6'd0);
+    tile_axis #(.EXTENT(7)) ay(clk,rst_n,start,rows,yheads,6'd0);
     tile_cursor #(.COLS(17),.ROWS(7)) dut(clk,rst_n,start,advance,
-        xheads,yheads,x,y,x0,y0,x1,y1,tile_last,next_rs);
+        xheads,yheads,x,y,x0,y0,x1,y1,tile_last,next_rs,6'd0,6'd0);
     initial begin
         repeat(3) @(negedge clk); rst_n=1;
         for(nc=1;nc<=4;nc=nc+1) for(nr=1;nr<=7;nr=nr+1) begin

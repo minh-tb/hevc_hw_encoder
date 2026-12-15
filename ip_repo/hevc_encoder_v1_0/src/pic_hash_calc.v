@@ -10,11 +10,22 @@ module pic_hash_calc #(
     output reg [11:0] x, y,
     output wire [6:0] count,
     output wire request, input wire ready, valid, last,
-    input wire [9:0] pixel
+    input wire [9:0] pixel,
+    input wire [11:0] active_width,
+    input wire [11:0] active_height
 );
+`ifdef SYNTHESIS
+    wire [11:0] eff_w = (active_width  != 12'd0) ? active_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_h = (active_height != 12'd0) ? active_height : FRAME_HEIGHT[11:0];
+`else
+    wire aw_k = (^active_width  === 1'b0) || (^active_width  === 1'b1);
+    wire ah_k = (^active_height === 1'b0) || (^active_height === 1'b1);
+    wire [11:0] eff_w = (aw_k && (active_width  != 12'd0)) ? active_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_h = (ah_k && (active_height != 12'd0)) ? active_height : FRAME_HEIGHT[11:0];
+`endif
     reg streaming;
-    wire [11:0] width = comp == 0 ? FRAME_WIDTH : FRAME_WIDTH/2;
-    wire [11:0] height = comp == 0 ? FRAME_HEIGHT : FRAME_HEIGHT/2;
+    wire [11:0] width = (comp == 2'd0) ? eff_w : {1'b0, eff_w[11:1]};
+    wire [11:0] height = (comp == 2'd0) ? eff_h : {1'b0, eff_h[11:1]};
     wire [11:0] remaining = width-x;
     assign count = remaining > 64 ? 7'd64 : remaining[6:0];
     assign request = active && !streaming;

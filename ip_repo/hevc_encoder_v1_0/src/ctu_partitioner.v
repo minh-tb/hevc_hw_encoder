@@ -87,10 +87,14 @@ module ctu_partitioner #(
     input  wire         split_flag,     // 1=split this CU, 0=leaf
     output wire         split_ready,    // we are ready for split decision
 
-    // Phase 4C Bottom-Up Tree Mode (X/Z-safe for standalone unit TBs)
+    // Bottom-Up Tree Mode (X/Z-safe for standalone unit TBs)
     input  wire         tree_mode_en,
     input  wire [20:0]  ctu_split_tree,
-    output reg          cu_tree_split
+    output reg          cu_tree_split,
+
+    // runtime resolution (X/Z/0-safe)
+    input  wire [11:0]  active_frame_width,
+    input  wire [11:0]  active_frame_height
 );
 
     //-------------------------------------------------------------------------
@@ -155,8 +159,17 @@ module ctu_partitioner #(
     wire [`CTU_COORD_WIDTH-1:0] eff_ctu_x = ctu_x_known ? ctu_x : {`CTU_COORD_WIDTH{1'b0}};
     wire [`CTU_COORD_WIDTH-1:0] eff_ctu_y = ctu_y_known ? ctu_y : {`CTU_COORD_WIDTH{1'b0}};
 
-    wire [11:0] rem_frame_w = FRAME_WIDTH  - ({6'd0, eff_ctu_x} << 6);
-    wire [11:0] rem_frame_h = FRAME_HEIGHT - ({6'd0, eff_ctu_y} << 6);
+`ifdef SYNTHESIS
+    wire [11:0] eff_fw = (active_frame_width  != 12'd0) ? active_frame_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_fh = (active_frame_height != 12'd0) ? active_frame_height : FRAME_HEIGHT[11:0];
+`else
+    wire fw_k = (^active_frame_width  === 1'b0) || (^active_frame_width  === 1'b1);
+    wire fh_k = (^active_frame_height === 1'b0) || (^active_frame_height === 1'b1);
+    wire [11:0] eff_fw = (fw_k && (active_frame_width  != 12'd0)) ? active_frame_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_fh = (fh_k && (active_frame_height != 12'd0)) ? active_frame_height : FRAME_HEIGHT[11:0];
+`endif
+    wire [11:0] rem_frame_w = eff_fw - ({6'd0, eff_ctu_x} << 6);
+    wire [11:0] rem_frame_h = eff_fh - ({6'd0, eff_ctu_y} << 6);
     wire [6:0]  next_eff_w  = (rem_frame_w >= 12'd64) ? 7'd64 : rem_frame_w[6:0];
     wire [6:0]  next_eff_h  = (rem_frame_h >= 12'd64) ? 7'd64 : rem_frame_h[6:0];
 

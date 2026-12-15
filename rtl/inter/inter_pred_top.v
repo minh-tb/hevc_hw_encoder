@@ -53,7 +53,7 @@ module inter_pred_top #(
     output reg                         best_mvp_flag_l0,
     output reg                         best_mvp_flag_l1,
 
-    // Phase 2 optional ports (X/Z-safe for standalone unit TBs)
+    // optional ports (X/Z-safe for standalone unit TBs)
     input  wire [2:0]                  cu_size_log2,
     input  wire signed [MV_QP_W-1:0]   mvp_x_qp,
     input  wire signed [MV_QP_W-1:0]   mvp_y_qp,
@@ -72,7 +72,7 @@ module inter_pred_top #(
     input  wire signed [MV_QP_W-1:0]   amvp_l1_c1_x,
     input  wire signed [MV_QP_W-1:0]   amvp_l1_c1_y,
 
-    // Phase 4B.2 / 4D.1 rectangular PU geometry, isBipredRestriction & cost reporting (X/Z-safe)
+    // rectangular PU geometry, isBipredRestriction & cost reporting (X/Z-safe)
     input  wire                        pu_rect_en,
     input  wire [2:0]                  pu_grid_w,
     input  wire [2:0]                  pu_grid_h,
@@ -81,12 +81,12 @@ module inter_pred_top #(
     output reg  [COST_W-1:0]           best_amvp_cost,
     output reg  [COST_W-1:0]           best_merge_cost,
 
-    // Phase 4C Bottom-Up RDO & 64x64 Merge-Only Pre-Pass (X/Z-safe)
+    // Bottom-Up RDO & 64x64 Merge-Only Pre-Pass (X/Z-safe)
     input  wire                        merge_only_en,
     input  wire                        tz_only_en,
     output reg  [COST_W*5-1:0]         mrg_cand_sad_flat,
 
-    // Phase 2 Workstream 2D.2 (G-17): True MC Merge/Skip RDO inputs & outputs (X/Z-safe)
+    // True MC Merge/Skip RDO inputs & outputs (X/Z-safe)
     input  wire [4:0]                  merge_valid_s2_in,
     input  wire [9:0]                  merge_dir_s2_flat,
     input  wire [MV_QP_W*5-1:0]        merge_mv_l0_x_s2_flat,
@@ -121,7 +121,14 @@ module inter_pred_top #(
     input  wire                        axi_rvalid,
     output wire                        axi_rready,
     input  wire [AXI_DW-1:0]           axi_rdata,
-    input  wire                        axi_rlast
+    input  wire                        axi_rlast,
+
+    // runtime resolution (X/Z/0-safe)
+    input  wire [11:0]                 active_frame_w,
+    input  wire [11:0]                 active_frame_h,
+    input  wire [31:0]                 active_cb_off,
+    input  wire [31:0]                 active_cr_off,
+    input  wire [31:0]                 active_slot_stride
 );
 
     // =========================================================================
@@ -1095,7 +1102,10 @@ module inter_pred_top #(
         .axi_rvalid       (cache_axi_rvalid),
         .axi_rready       (cache_axi_rready),
         .axi_rdata        (cache_axi_rdata),
-        .axi_rlast        (cache_axi_rlast)
+        .axi_rlast        (cache_axi_rlast),
+        .active_frame_w   (active_frame_w),
+        .active_frame_h   (active_frame_h),
+        .active_slot_stride(active_slot_stride)
     );
 
     ref_frame_buffer #(
@@ -1137,7 +1147,12 @@ module inter_pred_top #(
         .axi_rvalid       (buf_axi_rvalid),
         .axi_rready       (buf_axi_rready),
         .axi_rdata        (buf_axi_rdata),
-        .axi_rlast        (buf_axi_rlast)
+        .axi_rlast        (buf_axi_rlast),
+        .active_frame_w   (active_frame_w),
+        .active_frame_h   (active_frame_h),
+        .active_cb_off    (active_cb_off),
+        .active_cr_off    (active_cr_off),
+        .active_slot_stride(active_slot_stride)
     );
 
     // =========================================================================

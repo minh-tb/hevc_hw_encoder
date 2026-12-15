@@ -1,9 +1,9 @@
-module tb_phase6_leaf;
+module tb_cu_bypass_pcm_policy;
     reg clk=0,rst_n=0,request=0,accept=0;
     reg [5:0] qp;
     reg [6:0] size;
     wire decided;
-    phase6_leaf dut(.clk(clk),.rst_n(rst_n),.request(request),.accept(accept),
+    cu_bypass_pcm_policy dut(.clk(clk),.rst_n(rst_n),.request(request),.accept(accept),
         .load(1'b0),.rd_bank(1'b0),.allow_pcm(1'b0),.allow_bypass(1'b1),.exact(1'b0),
         .lambda(28'd137),.x0(6'd0),.y0(6'd0),.qp(qp),.size(size),.decided(decided));
     always #1 clk=~clk;

@@ -458,28 +458,4 @@ module mc_unit #(
         end
     end
 
-    // =========================================================================
-    // Simulation assertions
-    // =========================================================================
-    // synthesis translate_off
-    always @(posedge clk) begin
-        if (mc_done) begin
-            // $display("INFO [mc_unit] MC done: mv=(%0d,%0d) qpel → int=(%0d,%0d) luma_frac=(%0d,%0d) chroma_frac=(%0d,%0d)", 
-            //          $signed(mv_x_r), $signed(mv_y_r),
-            //          $signed(y_int_x), $signed(y_int_y),
-            //          y_frac_x, y_frac_y,
-            //          c_frac_x, c_frac_y);
-        end
-        // Warn on extreme MVs (beyond ±512 integer pixels)
-        if (mc_start) begin
-            // if (mc_mv_x > $signed(14'sd2048) || mc_mv_x < -$signed(14'sd2048))
-                // $display("WARN [mc_unit] mv_x=%0d exceeds ±512 integer-pel range",
-                //          $signed(mc_mv_x));
-            // if (mc_mv_y > $signed(14'sd2048) || mc_mv_y < -$signed(14'sd2048))
-                // $display("WARN [mc_unit] mv_y=%0d exceeds ±512 integer-pel range",
-                //          $signed(mc_mv_y));
-        end
-    end
-    // synthesis translate_on
-
 endmodule

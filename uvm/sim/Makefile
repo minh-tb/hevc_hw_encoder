@@ -67,71 +67,13 @@ RTL_HDRS = \
 	$(RTL_DIR)/common/parameter_pkg.vh \
 	$(RTL_DIR)/common/hevc_interfaces.vh
 
-# Exact 61 synthesizable RTL modules matching synth/synth_vivado.tcl
-RTL_SRCS = \
-	$(RTL_DIR)/common/axi_read_arbiter.v \
-	$(RTL_DIR)/common/hadamard_satd_4x4.v \
-	$(RTL_DIR)/entropy/bin_encoder.v \
-	$(RTL_DIR)/entropy/cabac_enc_top.v \
-	$(RTL_DIR)/entropy/coeff_buffer.v \
-	$(RTL_DIR)/entropy/ctx_model_store.v \
-	$(RTL_DIR)/entropy/param_set_writer.v \
-	$(RTL_DIR)/entropy/range_coder.v \
-	$(RTL_DIR)/entropy/rbsp_bit_packer.v \
-	$(RTL_DIR)/entropy/syntax_coeff.v \
-	$(RTL_DIR)/entropy/syntax_cu.v \
-	$(RTL_DIR)/entropy/syntax_pred.v \
-	$(RTL_DIR)/entropy/syntax_sao.v \
-	$(RTL_DIR)/inloop_filters/boundary_strength.v \
-	$(RTL_DIR)/inloop_filters/db_filter_chroma.v \
-	$(RTL_DIR)/inloop_filters/db_filter_luma.v \
-	$(RTL_DIR)/inloop_filters/deblock_top.v \
-	$(RTL_DIR)/inloop_filters/sao_band_offset.v \
-	$(RTL_DIR)/inloop_filters/sao_edge_offset.v \
-	$(RTL_DIR)/inloop_filters/sao_stats.v \
-	$(RTL_DIR)/inloop_filters/sao_top.v \
-	$(RTL_DIR)/input_output/nal_writer.v \
-	$(RTL_DIR)/input_output/pic_hash_calc.v \
-	$(RTL_DIR)/inter/fme_search.v \
-	$(RTL_DIR)/inter/hpel_filter_chroma.v \
-	$(RTL_DIR)/inter/hpel_filter_luma.v \
-	$(RTL_DIR)/inter/inter_pred_top.v \
-	$(RTL_DIR)/inter/mc_unit.v \
-	$(RTL_DIR)/inter/mvp_predictor.v \
-	$(RTL_DIR)/inter/ref_frame_buffer.v \
-	$(RTL_DIR)/inter/ref_search_cache.v \
-	$(RTL_DIR)/inter/sad_4x4.v \
-	$(RTL_DIR)/inter/mc_window_fetch.v \
-	$(RTL_DIR)/inter/subpel_interpolation_core.v \
-	$(RTL_DIR)/inter/tz_search.v \
-	$(RTL_DIR)/intra/intra_angular.v \
-	$(RTL_DIR)/intra/intra_dc.v \
-	$(RTL_DIR)/intra/intra_planar.v \
-	$(RTL_DIR)/intra/intra_rmd.v \
-	$(RTL_DIR)/intra/intra_pred_top.v \
-	$(RTL_DIR)/intra/ref_sample_filter.v \
-	$(RTL_DIR)/partition/ctu_partitioner.v \
-	$(RTL_DIR)/partition/ctu_raster_scan.v \
-	$(RTL_DIR)/partition/mode_decision.v \
-	$(RTL_DIR)/partition/pu_cu_splitter.v \
-	$(RTL_DIR)/partition/rate_estimator.v \
-	$(RTL_DIR)/quant/fwd_quant.v \
-	$(RTL_DIR)/quant/rdoq_sdh_cg.v \
-	$(RTL_DIR)/quant/inv_quant.v \
-	$(RTL_DIR)/rate_control/lambda_calc.v \
-	$(RTL_DIR)/rate_control/rate_controller.v \
-	$(RTL_DIR)/recon/frame_store.v \
-	$(RTL_DIR)/recon/recon_unit.v \
-	$(RTL_DIR)/recon/residual_sub.v \
-	$(RTL_DIR)/top/address_generator.v \
-	$(RTL_DIR)/top/decoder_inloop_filters.v \
-	$(RTL_DIR)/top/gop_controller.v \
-	$(RTL_DIR)/top/hevc_encoder_top.v \
-	$(RTL_DIR)/top/slice_controller.v \
-	$(RTL_DIR)/transform/transform_1d_core.v \
-	$(RTL_DIR)/transform/transpose_ram_32x32.v \
-	$(RTL_DIR)/transform/dct_top.v \
-	$(RTL_DIR)/top/hevc_encoder_axi_top.v
+# rtl/rtl_filelist.f contains 75 design units and 3 headers (78 files).
+# init_tables.vh is included inside ctx_model_store and cannot compile standalone.
+PYTHON ?= python
+RTL_SRCS := $(addprefix $(HEVC_ROOT_DIR)/,$(shell $(PYTHON) -B "$(HEVC_ROOT_DIR)/scripts/rtl_sources.py"))
+ifeq ($(strip $(RTL_SRCS)),)
+$(error Could not read rtl/rtl_filelist.f using $(PYTHON))
+endif
 
 .PHONY: compile_all compile_cabac compile_axi lib cabac_rtl cabac_tb axi_rtl axi_tb \
         vopt_cabac vopt_axi vopt_run_cabac vopt_random_cabac vopt_gui_cabac \

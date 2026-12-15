@@ -80,29 +80,55 @@ module ref_search_cache #(
     input  wire                      axi_rvalid,
     output wire                      axi_rready,
     input  wire [AXI_DW-1:0]         axi_rdata,
-    input  wire                      axi_rlast
+    input  wire                      axi_rlast,
+
+    // runtime resolution (X/Z/0-safe)
+    input  wire [11:0]               active_frame_w,
+    input  wire [11:0]               active_frame_h,
+    input  wire [31:0]               active_slot_stride
 );
 
     // =========================================================================
     // Derived Window Constants
     // =========================================================================
-    localparam integer WIN_W            = (FRAME_W_Y < 128) ? FRAME_W_Y : 128;
-    localparam integer WIN_H            = (FRAME_H_Y < 128) ? FRAME_H_Y : 128;
-    localparam integer BEATS_PER_ROW    = (WIN_W + 15) >> 4;
-    localparam integer MAX_WIN_X        = FRAME_W_Y - WIN_W;
-    localparam integer MAX_WIN_Y        = FRAME_H_Y - WIN_H;
-    localparam integer ROW_STRIDE_BYTES = FRAME_W_Y * 2;
-
-    localparam [11:0]  WIN_W_12         = WIN_W;
-    localparam [11:0]  WIN_H_12         = WIN_H;
     localparam [11:0]  F_W_Y_12         = FRAME_W_Y;
     localparam [11:0]  F_H_Y_12         = FRAME_H_Y;
-    localparam [11:0]  MAX_WIN_X_12     = MAX_WIN_X;
-    localparam [11:0]  MAX_WIN_Y_12     = MAX_WIN_Y;
-    localparam [3:0]   BEATS_PER_ROW_4  = BEATS_PER_ROW;
-    localparam [6:0]   WIN_H_7          = WIN_H;
-    localparam [32:0]  SLOT_STRIDE_33   = SLOT_STRIDE;
-    localparam [32:0]  ROW_STRIDE_33    = ROW_STRIDE_BYTES;
+
+`ifdef SYNTHESIS
+    wire [11:0] eff_w           = (active_frame_w     != 12'd0) ? active_frame_w     : F_W_Y_12;
+    wire [11:0] eff_h           = (active_frame_h     != 12'd0) ? active_frame_h     : F_H_Y_12;
+    wire [31:0] eff_slot_stride = (active_slot_stride != 32'd0) ? active_slot_stride : SLOT_STRIDE[31:0];
+`else
+    wire fw_k = (^active_frame_w     === 1'b0) || (^active_frame_w     === 1'b1);
+    wire fh_k = (^active_frame_h     === 1'b0) || (^active_frame_h     === 1'b1);
+    wire ss_k = (^active_slot_stride === 1'b0) || (^active_slot_stride === 1'b1);
+    wire [11:0] eff_w           = (fw_k && (active_frame_w     != 12'd0)) ? active_frame_w     : F_W_Y_12;
+    wire [11:0] eff_h           = (fh_k && (active_frame_h     != 12'd0)) ? active_frame_h     : F_H_Y_12;
+    wire [31:0] eff_slot_stride = (ss_k && (active_slot_stride != 32'd0)) ? active_slot_stride : SLOT_STRIDE[31:0];
+`endif
+
+    // Cache line fill assumes 32-byte (16-sample) aligned row strides. Bypass otherwise (e.g. 136px width).
+    wire        cache_supported   = (eff_w[3:0] == 4'd0);
+    wire [11:0] eff_win_w         = (eff_w < 12'd128) ? eff_w : 12'd128;
+    wire [11:0] eff_win_h         = (eff_h < 12'd128) ? eff_h : 12'd128;
+    wire [7:0]  eff_win_w_sum     = eff_win_w[7:0] + 8'd15;
+    wire [3:0]  eff_beats_per_row = eff_win_w_sum[7:4];
+    wire [7:0]  eff_win_h_m1      = eff_win_h[7:0] - 8'd1;
+    wire [11:0] eff_max_win_x     = eff_w - eff_win_w;
+    wire [11:0] eff_max_win_y     = eff_h - eff_win_h;
+    wire [32:0] eff_row_stride    = {20'd0, eff_w, 1'b0};
+
+    function automatic [32:0] mul3_u26;
+        input [2:0]  sel;
+        input [31:0] base_val;
+        reg   [32:0] t0, t1, t2;
+        begin
+            t0 = sel[0] ? {1'b0, base_val}        : 33'd0;
+            t1 = sel[1] ? {base_val, 1'b0}        : 33'd0;
+            t2 = sel[2] ? {base_val[30:0], 2'b00} : 33'd0;
+            mul3_u26 = t0 + t1 + t2;
+        end
+    endfunction
 
     // =========================================================================
     // FSM States
@@ -142,12 +168,13 @@ module ref_search_cache #(
     endfunction
 
     function automatic [7:0] calc_burst_arlen;
+        input [3:0]  beats_row;
         input [3:0]  b_x;
         input [32:0] c_addr;
         reg   [3:0]  row_rem;
         reg   [6:0]  page_rem;
         begin
-            row_rem  = BEATS_PER_ROW_4 - b_x - 4'd1;
+            row_rem  = beats_row - b_x - 4'd1;
             page_rem = ~c_addr[11:5];
             if ({3'd0, row_rem} <= page_rem)
                 calc_burst_arlen = {4'd0, row_rem};
@@ -186,34 +213,36 @@ module ref_search_cache #(
     reg  [32:0]       fill_row_addr;
     reg  [32:0]       fill_cur_addr;
 
-    wire [32:0]       fill_base_addr = ({30'd0, cache_slot} * SLOT_STRIDE_33) +
-                                       ((({21'd0, cache_win_y} * {21'd0, F_W_Y_12}) + {21'd0, cache_win_x}) << 1);
+    wire [23:0]       fill_y_prod    = {12'd0, cache_win_y} * {12'd0, eff_w};
+    wire [32:0]       fill_base_addr = mul3_u26(cache_slot, eff_slot_stride) +
+                                       {8'd0, fill_y_prod, 1'b0} + {20'd0, cache_win_x, 1'b0};
 
     // =========================================================================
     // Hit / Miss & Window Boundary Evaluation
     // =========================================================================
     wire [3:0]        blk_ext_minus1 = is_4x4_r ? 4'd3 : 4'd11;
-    wire [11:0]       min_x = clamp_coord(req_x_r, F_W_Y_12);
-    wire [11:0]       max_x = clamp_coord(req_x_r + $signed({9'd0, blk_ext_minus1}), F_W_Y_12);
-    wire [11:0]       min_y = clamp_coord(req_y_r, F_H_Y_12);
-    wire [11:0]       max_y = clamp_coord(req_y_r + $signed({9'd0, blk_ext_minus1}), F_H_Y_12);
+    wire [11:0]       min_x = clamp_coord(req_x_r, eff_w);
+    wire [11:0]       max_x = clamp_coord(req_x_r + $signed({9'd0, blk_ext_minus1}), eff_w);
+    wire [11:0]       min_y = clamp_coord(req_y_r, eff_h);
+    wire [11:0]       max_y = clamp_coord(req_y_r + $signed({9'd0, blk_ext_minus1}), eff_h);
 
-    wire              cache_hit = cache_valid && (comp_r == 2'd0) && !force_bypass_r &&
+    wire              cache_hit = cache_valid && cache_supported && (comp_r == 2'd0) && !force_bypass_r &&
                                   (cache_slot == slot_r) &&
-                                  (min_x >= cache_win_x) && ({1'b0, max_x} < ({1'b0, cache_win_x} + {1'b0, WIN_W_12})) &&
-                                  (min_y >= cache_win_y) && ({1'b0, max_y} < ({1'b0, cache_win_y} + {1'b0, WIN_H_12}));
+                                  (min_x >= cache_win_x) && ({1'b0, max_x} < ({1'b0, cache_win_x} + {1'b0, eff_win_w})) &&
+                                  (min_y >= cache_win_y) && ({1'b0, max_y} < ({1'b0, cache_win_y} + {1'b0, eff_win_h}));
 
     wire signed [12:0] raw_wx     = $signed({1'b0, ctu_base_x_r}) - 13'sd32;
     wire [11:0]        clamped_wx = (raw_wx < 13'sd0) ? 12'd0 :
-                                    ((raw_wx > $signed({1'b0, MAX_WIN_X_12})) ? MAX_WIN_X_12 : raw_wx[11:0]);
+                                    ((raw_wx > $signed({1'b0, eff_max_win_x})) ? eff_max_win_x : raw_wx[11:0]);
     wire [11:0]        cand_win_x = {clamped_wx[11:4], 4'd0};
 
     wire signed [12:0] raw_wy     = $signed({1'b0, ctu_base_y_r}) - 13'sd32;
     wire [11:0]        cand_win_y = (raw_wy < 13'sd0) ? 12'd0 :
-                                    ((raw_wy > $signed({1'b0, MAX_WIN_Y_12})) ? MAX_WIN_Y_12 : raw_wy[11:0]);
+                                    ((raw_wy > $signed({1'b0, eff_max_win_y})) ? eff_max_win_y : raw_wy[11:0]);
 
-    wire               cand_win_covers = (min_x >= cand_win_x) && ({1'b0, max_x} < ({1'b0, cand_win_x} + {1'b0, WIN_W_12})) &&
-                                         (min_y >= cand_win_y) && ({1'b0, max_y} < ({1'b0, cand_win_y} + {1'b0, WIN_H_12}));
+    wire               cand_win_covers = cache_supported &&
+                                         (min_x >= cand_win_x) && ({1'b0, max_x} < ({1'b0, cand_win_x} + {1'b0, eff_win_w})) &&
+                                         (min_y >= cand_win_y) && ({1'b0, max_y} < ({1'b0, cand_win_y} + {1'b0, eff_win_h}));
 
     // =========================================================================
     // Hit Column Offsets & Read Sequencer State
@@ -231,7 +260,7 @@ module ref_search_cache #(
         for (gc = 0; gc < BLK_EXT_Y; gc = gc + 1) begin : gen_col_off
             wire [11:0] rx_tmp = cl_x[gc] - cache_win_x;
             wire [6:0]  off_tmp = rel_x[gc] - {w0, 4'd0};
-            assign cl_x[gc]  = clamp_coord(req_x_r + $signed(gc), F_W_Y_12);
+            assign cl_x[gc]  = clamp_coord(req_x_r + $signed(gc), eff_w);
             assign rel_x[gc] = rx_tmp[6:0];
             assign off_c[gc] = off_tmp[4:0];
         end
@@ -252,8 +281,8 @@ module ref_search_cache #(
 
     wire [3:0]  req_dy_a = cur_fast_4x4 ? {issue_step[2:0], 1'b0} : issue_step;
     wire [3:0]  req_dy_b = cur_fast_4x4 ? {issue_step[2:0], 1'b1} : issue_step;
-    wire [11:0] cl_y_a   = clamp_coord(req_y_r + $signed({9'd0, req_dy_a}), F_H_Y_12);
-    wire [11:0] cl_y_b   = clamp_coord(req_y_r + $signed({9'd0, req_dy_b}), F_H_Y_12);
+    wire [11:0] cl_y_a   = clamp_coord(req_y_r + $signed({9'd0, req_dy_a}), eff_h);
+    wire [11:0] cl_y_b   = clamp_coord(req_y_r + $signed({9'd0, req_dy_b}), eff_h);
     wire [11:0] dy_win_a = cl_y_a - cache_win_y;
     wire [11:0] dy_win_b = cl_y_b - cache_win_y;
     wire [9:0]  rd_addr_a = {dy_win_a[6:0], cur_w0};
@@ -390,7 +419,7 @@ module ref_search_cache #(
                 end
 
                 S_CHECK: begin
-                    if (force_bypass_r || (comp_r != 2'd0)) begin
+                    if (force_bypass_r || (comp_r != 2'd0) || !cache_supported) begin
                         buf_req_valid <= 1'b1;
                         state         <= S_BYPASS_REQ;
                     end else if (cache_hit) begin
@@ -430,7 +459,7 @@ module ref_search_cache #(
                     fill_cur_addr <= fill_base_addr;
                     axi_arvalid   <= 1'b1;
                     axi_araddr    <= fill_base_addr;
-                    axi_arlen     <= calc_burst_arlen(4'd0, fill_base_addr);
+                    axi_arlen     <= calc_burst_arlen(eff_beats_per_row, 4'd0, fill_base_addr);
                     state         <= S_FILL_AR;
                 end
 
@@ -444,18 +473,18 @@ module ref_search_cache #(
                 S_FILL_R: begin
                     if (axi_rvalid && axi_rready) begin
                         if (axi_rlast) begin
-                            if (fill_beat_x == (BEATS_PER_ROW_4 - 4'd1)) begin
-                                if (fill_row_y == (WIN_H_7 - 7'd1)) begin
+                            if (fill_beat_x == (eff_beats_per_row - 4'd1)) begin
+                                if (fill_row_y == eff_win_h_m1[6:0]) begin
                                     cache_valid <= !(cache_invalidate || inv_during_fill);
                                     state       <= S_CHECK;
                                 end else begin
                                     fill_row_y    <= fill_row_y + 7'd1;
                                     fill_beat_x   <= 4'd0;
-                                    fill_row_addr <= fill_row_addr + ROW_STRIDE_33;
-                                    fill_cur_addr <= fill_row_addr + ROW_STRIDE_33;
+                                    fill_row_addr <= fill_row_addr + eff_row_stride;
+                                    fill_cur_addr <= fill_row_addr + eff_row_stride;
                                     axi_arvalid   <= 1'b1;
-                                    axi_araddr    <= fill_row_addr + ROW_STRIDE_33;
-                                    axi_arlen     <= calc_burst_arlen(4'd0, fill_row_addr + ROW_STRIDE_33);
+                                    axi_araddr    <= fill_row_addr + eff_row_stride;
+                                    axi_arlen     <= calc_burst_arlen(eff_beats_per_row, 4'd0, fill_row_addr + eff_row_stride);
                                     state         <= S_FILL_AR;
                                 end
                             end else begin
@@ -463,7 +492,7 @@ module ref_search_cache #(
                                 fill_cur_addr <= fill_cur_addr + 33'd32;
                                 axi_arvalid   <= 1'b1;
                                 axi_araddr    <= fill_cur_addr + 33'd32;
-                                axi_arlen     <= calc_burst_arlen(fill_beat_x + 4'd1, fill_cur_addr + 33'd32);
+                                axi_arlen     <= calc_burst_arlen(eff_beats_per_row, fill_beat_x + 4'd1, fill_cur_addr + 33'd32);
                                 state         <= S_FILL_AR;
                             end
                         end else begin

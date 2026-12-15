@@ -3,18 +3,18 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
-import subprocess
+import os
 
-ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT/'build_verilator/phase6'
+from rtl_sources import ROOT, rtl_inventory
+from unit_runner import run_units
+
+BUILD = Path(os.environ.get("PHASE6_BUILD", ROOT / "build_verilator/phase6"))
 IP = ROOT/'ip_repo/hevc_encoder_v1_0/src'
 
 
 def mirror(write):
-    files = [p for p in (ROOT/'rtl').rglob('*') if p.suffix in ('.v', '.vh')]
+    files = rtl_inventory()
     names = {p.name for p in files}
-    if len(files) != len(names):
-        raise ValueError("Ambiguous flattened IP filename")
     extra = {p.name for p in IP.glob('*') if p.suffix in ('.v', '.vh')} - names
     if extra:
         raise ValueError(f"Stale IP: {extra}")
@@ -30,19 +30,11 @@ def mirror(write):
 
 
 def units():
-    BUILD.mkdir(exist_ok=True, parents=True)
-    for case in ('records', 'dense', 'restart', 'rice', 'pcm', 'padding', 'entries', 'leaf', 'tiles', 'budget', 'ram'):
-        top = 'tb_phase6_'+case
-        exe = BUILD/(case+'.vvp')
-        subprocess.run(['iverilog', '-g2012', '-Irtl/common', '-s', top, '-o', exe,
-                        *sorted((ROOT/'rtl/entropy').glob('*.v')), 'rtl/input_output/nal_writer.v',
-                        'rtl/top/hevc_encoder_top.v', 'rtl/top/decoder_inloop_filters.v',
-                        f'tb/tb_cabac/{top}.sv'], cwd=ROOT, check=True)
-        out = subprocess.check_output(['vvp', exe], cwd=ROOT, text=True, errors='replace')
-        (BUILD/(case+'.log')).write_text(out, encoding='utf8')
-        if 'PASS' not in out or 'ERROR:' in out or 'FATAL:' in out:
-            raise RuntimeError(out[-500:])
-        print(next(line for line in out.splitlines() if 'PASS' in line))
+    directory = Path("tb/tb_cabac")
+    cases = ("records", "dense", "restart", "rice", "pcm", "padding", "entries", "tiles", "budget", "ram")
+    tests = {case: directory / f"tb_phase6_{case}.sv" for case in cases}
+    tests["leaf"] = directory / "tb_cu_bypass_pcm_policy.sv"
+    run_units(tests, BUILD)
 
 
 def reference(name):

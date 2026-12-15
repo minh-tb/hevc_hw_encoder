@@ -6,7 +6,7 @@
 // Multi-Tile Fractional Motion Estimation (HPEL + QPEL) w/ Catch #2 Area
 // Normalization, Exp-Golomb MVD Rate, and Single Shared hpel_filter_luma
 //
-// Phase 2 Workstream 2B (G-18):
+// Motion search coverage
 //   - Size modes (X/Z-safe for legacy 4x4 TBs):
 //       * 4x4 / legacy : 1 tile  (0,0),                   area shift << 0
 //       * 8x8          : 4 tiles (0,0),(4,0),(0,4),(4,4), area shift << 0
@@ -57,7 +57,7 @@ module fme_search #(
     output reg  signed [MV_TOTAL_BITS-1:0] fme_mv_y,
     output reg  [BEST_SAD_W-1:0]           fme_sad,
 
-    // Phase 2 optional ports (X/Z-safe)
+    // optional ports (X/Z-safe)
     input  wire [2:0]                      cu_size_log2,
     input  wire signed [MV_TOTAL_BITS-1:0] mvp_x_qp,
     input  wire signed [MV_TOTAL_BITS-1:0] mvp_y_qp,
@@ -70,7 +70,7 @@ module fme_search #(
     input  wire signed [MV_TOTAL_BITS-1:0] eval_mv_x_qp,
     input  wire signed [MV_TOTAL_BITS-1:0] eval_mv_y_qp,
 
-    // Phase 4B.2 rectangular PU geometry (X/Z-safe for square CUs)
+    // rectangular PU geometry (X/Z-safe for square CUs)
     input  wire                            pu_rect_en,
     input  wire [2:0]                      pu_grid_w,
     input  wire [2:0]                      pu_grid_h,

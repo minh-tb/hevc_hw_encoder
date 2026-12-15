@@ -15,13 +15,14 @@ if { [info exists env(VIVADO_PART)] } {
 }
 
 set top_module    "hevc_encoder_axi_top"
-set ip_root_dir   "ip_repo/hevc_encoder_v1_0"
+set ip_destination "ip_repo/hevc_encoder_v1_0"
+set ip_root_dir    "synth/ip_pack_tmp/package"
 set temp_proj_dir "synth/ip_pack_tmp"
 
 puts "================================================================="
 puts " Packaging HEVC Hardware Encoder IP for part: $target_part"
 puts " Top Module:     $top_module"
-puts " Target Output:  $ip_root_dir"
+puts " Target Output:  $ip_destination"
 puts "================================================================="
 
 # Clean any existing temporary project
@@ -33,81 +34,11 @@ if {[file exists $temp_proj_dir]} {
 create_project -force ip_pack_tmp $temp_proj_dir -part $target_part
 
 # 3. Add Verilog Headers
-set header_files [list \
-    "rtl/common/parameter_pkg.vh" \
-    "rtl/common/hevc_interfaces.vh" \
-    "rtl/common/init_tables.vh" \
-]
+source synth/rtl_sources.tcl
 add_files -norecurse $header_files
 set_property file_type "Verilog Header" [get_files $header_files]
-set_property is_global_include true [get_files $header_files]
 
-# 4. Add Synthesizable RTL Sources
-set rtl_files [list \
-    "rtl/common/axi_read_arbiter.v" \
-    "rtl/common/hadamard_satd_4x4.v" \
-    "rtl/entropy/bin_encoder.v" \
-    "rtl/entropy/cabac_enc_top.v" \
-    "rtl/entropy/coeff_buffer.v" \
-    "rtl/entropy/ctx_model_store.v" \
-    "rtl/entropy/param_set_writer.v" \
-    "rtl/entropy/range_coder.v" \
-    "rtl/entropy/rbsp_bit_packer.v" \
-    "rtl/entropy/syntax_coeff.v" \
-    "rtl/entropy/syntax_cu.v" \
-    "rtl/entropy/syntax_pred.v" \
-    "rtl/entropy/syntax_sao.v" \
-    "rtl/inloop_filters/boundary_strength.v" \
-    "rtl/inloop_filters/db_filter_chroma.v" \
-    "rtl/inloop_filters/db_filter_luma.v" \
-    "rtl/inloop_filters/deblock_top.v" \
-    "rtl/inloop_filters/sao_band_offset.v" \
-    "rtl/inloop_filters/sao_edge_offset.v" \
-    "rtl/inloop_filters/sao_stats.v" \
-    "rtl/inloop_filters/sao_top.v" \
-    "rtl/input_output/nal_writer.v" \
-    "rtl/input_output/pic_hash_calc.v" \
-    "rtl/inter/fme_search.v" \
-    "rtl/inter/hpel_filter_chroma.v" \
-    "rtl/inter/hpel_filter_luma.v" \
-    "rtl/inter/inter_pred_top.v" \
-    "rtl/inter/mc_unit.v" \
-    "rtl/inter/mvp_predictor.v" \
-    "rtl/inter/ref_frame_buffer.v" \
-    "rtl/inter/ref_search_cache.v" \
-    "rtl/inter/sad_4x4.v" \
-    "rtl/inter/mc_window_fetch.v" \
-    "rtl/inter/subpel_interpolation_core.v" \
-    "rtl/inter/tz_search.v" \
-    "rtl/intra/intra_angular.v" \
-    "rtl/intra/intra_dc.v" \
-    "rtl/intra/intra_planar.v" \
-    "rtl/intra/intra_rmd.v" \
-    "rtl/intra/intra_pred_top.v" \
-    "rtl/intra/ref_sample_filter.v" \
-    "rtl/partition/ctu_partitioner.v" \
-    "rtl/partition/ctu_raster_scan.v" \
-    "rtl/partition/mode_decision.v" \
-    "rtl/partition/pu_cu_splitter.v" \
-    "rtl/partition/rate_estimator.v" \
-    "rtl/quant/fwd_quant.v" \
-    "rtl/quant/rdoq_sdh_cg.v" \
-    "rtl/quant/inv_quant.v" \
-    "rtl/rate_control/lambda_calc.v" \
-    "rtl/rate_control/rate_controller.v" \
-    "rtl/recon/frame_store.v" \
-    "rtl/recon/recon_unit.v" \
-    "rtl/recon/residual_sub.v" \
-    "rtl/top/address_generator.v" \
-    "rtl/top/decoder_inloop_filters.v" \
-    "rtl/top/gop_controller.v" \
-    "rtl/top/hevc_encoder_top.v" \
-    "rtl/top/slice_controller.v" \
-    "rtl/transform/transform_1d_core.v" \
-    "rtl/transform/transpose_ram_32x32.v" \
-    "rtl/transform/dct_top.v" \
-    "rtl/top/hevc_encoder_axi_top.v" \
-]
+# 4. Add all design units in manifest order
 add_files -norecurse $rtl_files
 set_property file_type "SystemVerilog" [get_files $rtl_files]
 
@@ -117,40 +48,33 @@ set_property file_type "SystemVerilog" [get_files $rtl_files]
 # Block Design (clk_wiz / Zynq PS) without conflicting create_clock (TIMING-6/7/8) or
 # scoped all_outputs (Vivado 12-1765) critical warnings.
 
-# Set project top and include directories
+# Set project top and synthesis defines
 set_property top $top_module [current_fileset]
-set_property include_dirs [list "rtl/common"] [current_fileset]
+# The headers are project sources and each consumer includes them explicitly.
+# Exporting the checkout include directory would embed a machine-local dependency.
 set_property verilog_define [list "SYNTHESIS=1"] [current_fileset]
 update_compile_order -fileset sources_1
 
-# 6. Package Project into Target IP Directory
-if {[file exists $ip_root_dir]} {
-    file delete -force $ip_root_dir
-}
+# 6. Assemble in the temporary project so a failed run preserves the previous IP.
 file mkdir $ip_root_dir
 
 ipx::package_project -root_dir $ip_root_dir -vendor "uit.edu.vn" -library "video" -taxonomy "/Video_&_Image_Processing" -import_files -set_current true
 
 set core [ipx::current_core]
 
-# Ensure standalone/unreferenced RTL modules stay imported and packaged for Gate G6 parity
-set standalone_rtl_files [list \
-    "rtl/inter/subpel_interpolation_core.v" \
-    "rtl/inloop_filters/sao_top.v" \
-    "rtl/inloop_filters/sao_edge_offset.v" \
-    "rtl/inloop_filters/sao_band_offset.v" \
-]
-foreach rtl_src $standalone_rtl_files {
+# IP Packager may omit uninstantiated design units. Keep the complete manifest
+# in both file groups, including the standalone interpolation and SAO modules.
+foreach rtl_src $rtl_files {
     set base_name [file tail $rtl_src]
-    file copy -force $rtl_src "$ip_root_dir/src/$base_name"
+    if {![file isfile "$ip_root_dir/src/$base_name"]} {
+        file copy $rtl_src "$ip_root_dir/src/$base_name"
+    }
     foreach fg_name {xilinx_anylanguagesynthesis xilinx_anylanguagebehavioralsimulation} {
         set fg [ipx::get_file_groups $fg_name -of_objects $core]
-        if {$fg ne ""} {
-            set existing [ipx::get_files "src/$base_name" -of_objects $fg]
-            if {$existing eq ""} {
-                set extra_f [ipx::add_file "src/$base_name" $fg]
-                set_property type systemVerilogSource $extra_f
-            }
+        if {$fg eq ""} {error "Missing IP file group $fg_name"}
+        if {[ipx::get_files -quiet "src/$base_name" -of_objects $fg] eq ""} {
+            set extra_f [ipx::add_file "src/$base_name" $fg]
+            set_property type systemVerilogSource $extra_f
         }
     }
 }
@@ -269,11 +193,33 @@ puts "ipx::check_integrity status: $check_status"
 
 # 15. Save Core & Update Checksums
 ipx::save_core $core
+foreach fg_name {xilinx_anylanguagesynthesis xilinx_anylanguagebehavioralsimulation} {
+    set fg [ipx::get_file_groups $fg_name -of_objects $core]
+    foreach rtl_src [concat $header_files $rtl_files] {
+        set rel_name "src/[file tail $rtl_src]"
+        if {[llength [ipx::get_files -quiet $rel_name -of_objects $fg]] != 1} {
+            error "Missing or duplicate file $rel_name in $fg_name"
+        }
+    }
+}
+
+# Publish only after the full source set is present. Preserve unrelated files.
+foreach src [concat $header_files $rtl_files] {
+    set packaged [file join $ip_root_dir src [file tail $src]]
+    if {![file isfile $packaged]} {error "Missing packaged source $packaged"}
+}
+foreach subdir {src xgui} {
+    file mkdir [file join $ip_destination $subdir]
+    foreach src [glob -directory [file join $ip_root_dir $subdir] -types f *] {
+        file copy -force $src [file join $ip_destination $subdir [file tail $src]]
+    }
+}
+file copy -force "$ip_root_dir/component.xml" "$ip_destination/component.xml"
 
 puts "================================================================="
 puts " HEVC Encoder IP Successfully Packaged!"
-puts " Location: [file normalize $ip_root_dir]"
-puts " Manifest: [file normalize $ip_root_dir/component.xml]"
+puts " Location: [file normalize $ip_destination]"
+puts " Manifest: [file normalize $ip_destination/component.xml]"
 puts "================================================================="
 
 close_project -delete

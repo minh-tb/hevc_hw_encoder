@@ -93,7 +93,7 @@ module syntax_cu #(
     // Split flag context (HEVC Clause 9.3.3.1 / HM getCtxSplitFlag: condL + condA)
     input  wire [1:0]  cu_split_ctx,   // 0-2: split_cu_flag context offset
 
-    // Phase 4B.2 optional 3-bit part_mode & AMP enable (X/Z-safe)
+    // optional 3-bit part_mode & AMP enable (X/Z-safe)
     input  wire [2:0]  cu_part_mode_3b,
     input  wire        amp_enabled,
 

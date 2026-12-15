@@ -345,37 +345,43 @@ module tb_b_frame_encoder;
     localparam [5:0] TB_BASE_QP = CFG_QP;
 `endif
 
+    reg [3:0] tb_cu_mode_wpp;
     reg [1:0] sim_gop;
     initial if (!$value$plusargs("GOP=%d",sim_gop)) sim_gop=`DEFAULT_GOP_STRUCTURE;
+    reg [11:0] act_w, act_h, act_crop_r, act_crop_b;
+    reg [15:0] act_frames;
+    reg [5:0]  act_qp;
+    reg        act_rt_fast, act_sei_hash;
+    integer    act_w_i, act_h_i, act_cw, act_ch, act_ctus_x, act_ctus_y, act_total_ctus, act_pixels_y, act_pixels_c;
+    reg [8*256-1:0] str_hex_y, str_hex_u, str_hex_v, str_out_bin, str_out_yuv, str_out_pre_yuv;
     reg sl_we=0;
     reg [9:0] sl_ptr=0;
     // Override only the CU policy in the directed integration bench. Exercise
     // real residual, entropy, filter, DDR and header paths on both edge sides.
 `ifdef TEST_MIXED_TQ
     always @(negedge clk) begin
-        if (tb_phase6[1:0]==1) begin
+        if (tb_cu_mode_wpp[1:0]==1) begin
             if (uut.cu_x[5] ^ uut.cu_y[5] ^ uut.gop_frame_poc[0])
                 force uut.leaf_bypass = 1'b1;
             else force uut.leaf_bypass = 1'b0;
         end
     end
 `endif
-    always @(posedge clk) if (uut.trigger_leaf_cu && tb_phase6!=0)
+    always @(posedge clk) if (uut.trigger_leaf_cu && tb_cu_mode_wpp!=0)
         $display("P6_CU pcm=%b bypass=%b size=%0d",uut.leaf_pcm,uut.leaf_bypass,uut.cu_size);
-    always @(posedge clk) if (uut.ctu_limit_error)
+    always @(posedge clk) if (uut.ctu_read_limit_error)
         $fatal(1,"Main10 coding_tree_unit read budget exceeded");
     // Independent byte oracle observes raw arithmetic output before staging.
     always @(posedge clk) if (uut.framed) begin
         if (uut.cabac_out_valid && uut.stage_ready) $display("P6_BYTE %02h",uut.cabac_out_byte);
         if (uut.cabac_flush_done) $display("P6_END %b",uut.subset_restart);
     end
-    reg [3:0] tb_phase6;
-    reg [31:0] tb_layout;
-    initial if (!$value$plusargs("P6=%h",tb_phase6)) tb_phase6=0;
-    initial if (!$value$plusargs("LAYOUT=%h",tb_layout)) tb_layout=0;
-    reg [31:0] tb_phase5;
+    reg [31:0] tb_slice_tile_layout;
+    initial if (!$value$plusargs("P6=%h",tb_cu_mode_wpp)) tb_cu_mode_wpp=0;
+    initial if (!$value$plusargs("LAYOUT=%h",tb_slice_tile_layout)) tb_slice_tile_layout=0;
+    reg [31:0] tb_pred_scaling_tools;
     wire [7:0] sl_byte=sl_ptr>=992 ? 12+(sl_ptr-992) : 8+((sl_ptr*17+7)%29);
-    initial if (!$value$plusargs("P5=%h",tb_phase5)) tb_phase5=0;
+    initial if (!$value$plusargs("P5=%h",tb_pred_scaling_tools)) tb_pred_scaling_tools=0;
     // Instantiate Top-Level with Parameterized Resolution and GOP_STRUCTURE = 1 (IPBB)
     hevc_encoder_top #(
         .FRAME_WIDTH         (TB_WIDTH),
@@ -422,7 +428,7 @@ module tb_b_frame_encoder;
         .axi_rdata(axi_rdata),
         .axi_rlast(axi_rlast),
         .frame_done(frame_done),
-        .cfg_base_qp(TB_BASE_QP),
+        .cfg_base_qp(act_qp),
         .cfg_gop_structure(sim_gop),
         .cfg_rc_enable(CFG_RC[0]),
         .cfg_target_bitrate_kbps(CFG_BITRATE),
@@ -433,10 +439,10 @@ module tb_b_frame_encoder;
 `endif
         .cfg_aud_enable(TB_AUD_EN),
         .cfg_vui_enable(TB_VUI_EN),
-        .cfg_sei_hash_enable(TB_SEI_HASH_EN),
+        .cfg_sei_hash_enable(act_sei_hash),
         .cfg_mvd_l1_zero(TB_MVD_L1_ZERO || $test$plusargs("ZERO_L1")),
         .cfg_db_ctrl_en(TB_DB_CTRL_EN),
-        .cfg_rt_fast_mode(TB_RT_FAST_MODE),
+        .cfg_rt_fast_mode(act_rt_fast),
         .cfg_sdh_en(TB_SDH_EN),
         .cfg_rdoq_en(TB_RDOQ_EN),
         .cfg_ts_en(TB_TS_EN),
@@ -449,8 +455,8 @@ module tb_b_frame_encoder;
         .cfg_sub_pu_en(TB_SUB_PU_EN),
         .cfg_amp_en(TB_AMP_EN),
         .cfg_bup_rdo_en(TB_BUP_RDO_EN),
-        .cfg_phase6(tb_phase6),.cfg_layout(tb_layout),
-        .cfg_phase5(tb_phase5),.sl_we(sl_we),.sl_addr(sl_ptr),.sl_data(sl_byte),
+        .cfg_cu_mode_wpp(tb_cu_mode_wpp),.cfg_slice_tile_layout(tb_slice_tile_layout),
+        .cfg_pred_scaling_tools(tb_pred_scaling_tools),.sl_we(sl_we),.sl_addr(sl_ptr),.sl_data(sl_byte),
         .cfg_cu64_skip_en(TB_CU64_SKIP_EN),
         .cfg_db_beta_offset_div2(TB_DB_BETA_OFF),
         .cfg_db_tc_offset_div2(TB_DB_TC_OFF),
@@ -458,9 +464,11 @@ module tb_b_frame_encoder;
         .cfg_pps_cr_qp_offset(TB_PPS_CR_OFF),
         .cfg_slice_cb_qp_offset(TB_SLICE_CB_OFF),
         .cfg_slice_cr_qp_offset(TB_SLICE_CR_OFF),
-        .cfg_crop_right_px(TB_CROP_RIGHT),
-        .cfg_crop_bottom_px(TB_CROP_BOTTOM),
-        .status_vbv_fullness_pct()
+        .cfg_crop_right_px(act_crop_r),
+        .cfg_crop_bottom_px(act_crop_b),
+        .status_vbv_fullness_pct(),
+        .cfg_frame_width(act_w),
+        .cfg_frame_height(act_h)
     );
 
     // Mock DRAM Memory (1MB for 128x128, 16MB for HD)
@@ -567,89 +575,6 @@ module tb_b_frame_encoder;
     reg [`PIXEL_WIDTH-1:0] foreman_mem_u [0:TOTAL_FRAMES*FRAME_PIXELS_C-1];
     reg [`PIXEL_WIDTH-1:0] foreman_mem_v [0:TOTAL_FRAMES*FRAME_PIXELS_C-1];
 
-    initial begin
-        $readmemh(HEX_FILE_Y, foreman_mem_y);
-        $readmemh(HEX_FILE_U, foreman_mem_u);
-        $readmemh(HEX_FILE_V, foreman_mem_v);
-    end
-
-    // File Output Stream
-    integer fd_out;
-    integer f_idx, ctu_idx, pix_idx;
-    integer lx, ly, fx, fy, cx, cy, fcx, fcy;
-    initial begin
-        fd_out = $fopen(BITSTREAM_OUT, "wb");
-        encode_start = 0;
-        total_frames = TOTAL_FRAMES;
-        in_valid   = 0;
-        in_pixel_y = 0;
-        in_pixel_u = `MID_GRAY_SAMPLE;
-        in_pixel_v = `MID_GRAY_SAMPLE;
-        out_ready  = 1;
-
-        @(posedge rst_n);
-        #20;
-        if (tb_phase5[6:5]==2) begin
-            @(negedge clk);
-            sl_we=1;
-            for (sl_ptr=0;sl_ptr<1000;sl_ptr=sl_ptr+1) @(negedge clk);
-            sl_we=0;
-        end
-
-        $display("[%0t] Starting B-Frame & Multi-CTU Encoder with Real Video (%0dx%0d %0db, %0d Frames, %0d CTUs/frame)...",
-                 $time, TB_WIDTH, TB_HEIGHT, `PIXEL_WIDTH, TOTAL_FRAMES, TOTAL_CTUS);
-        @(posedge clk);
-        encode_start <= 1'b1;
-        total_frames <= TOTAL_FRAMES;
-        @(posedge clk);
-        encode_start <= 1'b0;
-
-        // ---------------------------------------------------------------------
-        // Multi-Frame Streaming Loop (Foreman Frames 0 to TOTAL_FRAMES-1)
-        // ---------------------------------------------------------------------
-        for (f_idx = 0; f_idx < TOTAL_FRAMES; f_idx = f_idx + 1) begin
-            $display("[%0t] Streaming Frame %0d/%0d (%0d CTUs)...", $time, f_idx, TOTAL_FRAMES, TOTAL_CTUS);
-            for (ctu_idx = 0; ctu_idx < TOTAL_CTUS; ctu_idx = ctu_idx + 1) begin
-`ifndef QUIET_SIM
-                $display("[%0t] Streaming Frame %0d CTU %0d/%0d...", $time, f_idx, ctu_idx, TOTAL_CTUS);
-`endif
-                for (pix_idx = 0; pix_idx < `CTU_LUMA_SAMPLES; pix_idx = pix_idx + 1) begin
-                    lx = pix_idx % `CTU_SIZE;
-                    ly = pix_idx / `CTU_SIZE;
-                    fx = (ctu_idx % CTUS_X) * `CTU_SIZE + lx;
-                    fy = (ctu_idx / CTUS_X) * `CTU_SIZE + ly;
-                    cx = lx / 2;
-                    cy = ly / 2;
-                    fcx = (ctu_idx % CTUS_X) * (`CTU_SIZE / 2) + cx;
-                    fcy = (ctu_idx / CTUS_X) * (`CTU_SIZE / 2) + cy;
-
-                    in_valid   <= 1'b1;
-                    in_pixel_y <= foreman_mem_y[f_idx*FRAME_PIXELS_Y + ((fy  < TB_HEIGHT)     ? fy  : (TB_HEIGHT     - 1)) * TB_WIDTH     + ((fx  < TB_WIDTH)     ? fx  : (TB_WIDTH     - 1))];
-                    in_pixel_u <= foreman_mem_u[f_idx*FRAME_PIXELS_C + ((fcy < CHROMA_HEIGHT) ? fcy : (CHROMA_HEIGHT - 1)) * CHROMA_WIDTH + ((fcx < CHROMA_WIDTH) ? fcx : (CHROMA_WIDTH - 1))];
-                    in_pixel_v <= foreman_mem_v[f_idx*FRAME_PIXELS_C + ((fcy < CHROMA_HEIGHT) ? fcy : (CHROMA_HEIGHT - 1)) * CHROMA_WIDTH + ((fcx < CHROMA_WIDTH) ? fcx : (CHROMA_WIDTH - 1))];
-                    @(posedge clk);
-                    while (!in_ready) @(posedge clk);
-                end
-                in_valid <= 1'b0;
-                repeat(100) @(posedge clk);
-            end
-
-            // Wait for Frame completion before starting next frame, except for the last frame
-            if (sim_gop!=2 && f_idx < TOTAL_FRAMES - 1) begin
-                while (!frame_done) @(posedge clk);
-                @(posedge clk);
-            end
-        end
-
-        $display("[%0t] Input Streaming Complete (%0d Frames). Waiting for encode_done...", $time, TOTAL_FRAMES);
-    end
-
-    // Heartbeat monitor (every 10ms sim time)
-    always #(10000000) begin
-        $display("[%0t] Simulation Heartbeat: Frame POC=%0d, slice_type=%0d, ctu_addr=%0d, cabac_state=%0d", 
-                 $time, uut.gop_frame_poc, uut.gop_frame_slice_type, uut.ctu_addr, uut.cabac_state);
-    end
-
     // Hardware Reconstructed Frame Capture (Post-Deblock)
     reg [`PIXEL_WIDTH-1:0] hw_recon_y  [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_Y-1];
     reg [`PIXEL_WIDTH-1:0] hw_recon_cb [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
@@ -660,38 +585,153 @@ module tb_b_frame_encoder;
     reg [`PIXEL_WIDTH-1:0] hw_pre_recon_cb [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
     reg [`PIXEL_WIDTH-1:0] hw_pre_recon_cr [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
 
-    integer hi_init, hf_init;
+    // File Output Stream
+    integer fd_out;
+    integer f_idx, ctu_idx, pix_idx;
+    integer lx, ly, fx, fy, cx, cy, fcx, fcy;
+    integer hi_init, hf_init, tmp_flag;
     initial begin
-        for (hf_init = 0; hf_init < TOTAL_FRAMES; hf_init = hf_init + 1) begin
-            for (hi_init = 0; hi_init < FRAME_PIXELS_Y; hi_init = hi_init + 1) begin
+        if (!$value$plusargs("ACTIVE_W=%d", act_w)) act_w = TB_WIDTH[11:0];
+        if (!$value$plusargs("ACTIVE_H=%d", act_h)) act_h = TB_HEIGHT[11:0];
+        if (!$value$plusargs("FRAMES=%d", act_frames)) act_frames = TOTAL_FRAMES[15:0];
+        if (!$value$plusargs("QP=%d", act_qp)) act_qp = TB_BASE_QP;
+        if ($value$plusargs("RT_FAST=%d", tmp_flag)) act_rt_fast = (tmp_flag != 0);
+        else if ($test$plusargs("RT_FAST")) act_rt_fast = 1'b1;
+        else act_rt_fast = TB_RT_FAST_MODE;
+        if ($value$plusargs("SEI_HASH=%d", tmp_flag)) act_sei_hash = (tmp_flag != 0);
+        else if ($test$plusargs("SEI_HASH") || $test$plusargs("HASH")) act_sei_hash = 1'b1;
+        else act_sei_hash = TB_SEI_HASH_EN;
+        if (!$value$plusargs("CROP_R=%d", act_crop_r)) act_crop_r = TB_CROP_RIGHT;
+        if (!$value$plusargs("CROP_B=%d", act_crop_b)) act_crop_b = TB_CROP_BOTTOM;
+
+        str_hex_y = 0; if (!$value$plusargs("HEX_Y=%s", str_hex_y)) str_hex_y = HEX_FILE_Y;
+        str_hex_u = 0; if (!$value$plusargs("HEX_U=%s", str_hex_u)) str_hex_u = HEX_FILE_U;
+        str_hex_v = 0; if (!$value$plusargs("HEX_V=%s", str_hex_v)) str_hex_v = HEX_FILE_V;
+        str_out_bin = 0; if (!$value$plusargs("OUT_BIN=%s", str_out_bin)) str_out_bin = BITSTREAM_OUT;
+        str_out_yuv = 0; if (!$value$plusargs("OUT_YUV=%s", str_out_yuv)) str_out_yuv = RECON_OUT;
+        str_out_pre_yuv = 0; if (!$value$plusargs("OUT_PRE_YUV=%s", str_out_pre_yuv)) str_out_pre_yuv = RECON_PRE_OUT;
+
+        if (act_w < 12'd16 || act_h < 12'd16 || act_w > TB_WIDTH[11:0] || act_h > TB_HEIGHT[11:0] ||
+            act_frames == 16'd0 || act_frames > TOTAL_FRAMES[15:0]) begin
+            $fatal(1, "Invalid runtime config %0dx%0d %0df (ceiling %0dx%0d %0df)",
+                   act_w, act_h, act_frames, TB_WIDTH, TB_HEIGHT, TOTAL_FRAMES);
+        end
+
+        act_w_i        = act_w;
+        act_h_i        = act_h;
+        act_cw         = act_w >> 1;
+        act_ch         = act_h >> 1;
+        act_ctus_x     = (act_w + `CTU_SIZE - 1) / `CTU_SIZE;
+        act_ctus_y     = (act_h + `CTU_SIZE - 1) / `CTU_SIZE;
+        act_total_ctus = act_ctus_x * act_ctus_y;
+        act_pixels_y   = act_w * act_h;
+        act_pixels_c   = act_cw * act_ch;
+
+        for (hf_init = 0; hf_init < act_frames; hf_init = hf_init + 1) begin
+            for (hi_init = 0; hi_init < act_pixels_y; hi_init = hi_init + 1) begin
                 hw_recon_y[hf_init][hi_init] = `MID_GRAY_SAMPLE;
                 hw_pre_recon_y[hf_init][hi_init] = `MID_GRAY_SAMPLE;
             end
-            for (hi_init = 0; hi_init < FRAME_PIXELS_C; hi_init = hi_init + 1) begin
+            for (hi_init = 0; hi_init < act_pixels_c; hi_init = hi_init + 1) begin
                 hw_recon_cb[hf_init][hi_init] = `MID_GRAY_SAMPLE;
                 hw_recon_cr[hf_init][hi_init] = `MID_GRAY_SAMPLE;
                 hw_pre_recon_cb[hf_init][hi_init] = `MID_GRAY_SAMPLE;
                 hw_pre_recon_cr[hf_init][hi_init] = `MID_GRAY_SAMPLE;
             end
         end
+
+        $readmemh(str_hex_y, foreman_mem_y, 0, act_frames * act_pixels_y - 1);
+        $readmemh(str_hex_u, foreman_mem_u, 0, act_frames * act_pixels_c - 1);
+        $readmemh(str_hex_v, foreman_mem_v, 0, act_frames * act_pixels_c - 1);
+
+        fd_out = $fopen(str_out_bin, "wb");
+        encode_start = 0;
+        total_frames = act_frames;
+        in_valid   = 0;
+        in_pixel_y = 0;
+        in_pixel_u = `MID_GRAY_SAMPLE;
+        in_pixel_v = `MID_GRAY_SAMPLE;
+        out_ready  = 1;
+
+        @(posedge rst_n);
+        #20;
+        if (tb_pred_scaling_tools[6:5]==2) begin
+            @(negedge clk);
+            sl_we=1;
+            for (sl_ptr=0;sl_ptr<1000;sl_ptr=sl_ptr+1) @(negedge clk);
+            sl_we=0;
+        end
+
+        $display("[%0t] Starting B-Frame & Multi-CTU Encoder with Real Video (%0dx%0d %0db, %0d Frames, %0d CTUs/frame)...",
+                 $time, act_w, act_h, `PIXEL_WIDTH, act_frames, act_total_ctus);
+        @(posedge clk);
+        encode_start <= 1'b1;
+        total_frames <= act_frames;
+        @(posedge clk);
+        encode_start <= 1'b0;
+
+        // ---------------------------------------------------------------------
+        // Multi-Frame Streaming Loop (Foreman Frames 0 to act_frames-1)
+        // ---------------------------------------------------------------------
+        for (f_idx = 0; f_idx < act_frames; f_idx = f_idx + 1) begin
+            $display("[%0t] Streaming Frame %0d/%0d (%0d CTUs)...", $time, f_idx, act_frames, act_total_ctus);
+            for (ctu_idx = 0; ctu_idx < act_total_ctus; ctu_idx = ctu_idx + 1) begin
+`ifndef QUIET_SIM
+                $display("[%0t] Streaming Frame %0d CTU %0d/%0d...", $time, f_idx, ctu_idx, act_total_ctus);
+`endif
+                for (pix_idx = 0; pix_idx < `CTU_LUMA_SAMPLES; pix_idx = pix_idx + 1) begin
+                    lx = pix_idx % `CTU_SIZE;
+                    ly = pix_idx / `CTU_SIZE;
+                    fx = (ctu_idx % act_ctus_x) * `CTU_SIZE + lx;
+                    fy = (ctu_idx / act_ctus_x) * `CTU_SIZE + ly;
+                    cx = lx / 2;
+                    cy = ly / 2;
+                    fcx = (ctu_idx % act_ctus_x) * (`CTU_SIZE / 2) + cx;
+                    fcy = (ctu_idx / act_ctus_x) * (`CTU_SIZE / 2) + cy;
+
+                    in_valid   <= 1'b1;
+                    in_pixel_y <= foreman_mem_y[f_idx*act_pixels_y + ((fy  < act_h_i) ? fy  : (act_h_i - 1)) * act_w_i + ((fx  < act_w_i) ? fx  : (act_w_i - 1))];
+                    in_pixel_u <= foreman_mem_u[f_idx*act_pixels_c + ((fcy < act_ch)  ? fcy : (act_ch  - 1)) * act_cw  + ((fcx < act_cw)  ? fcx : (act_cw  - 1))];
+                    in_pixel_v <= foreman_mem_v[f_idx*act_pixels_c + ((fcy < act_ch)  ? fcy : (act_ch  - 1)) * act_cw  + ((fcx < act_cw)  ? fcx : (act_cw  - 1))];
+                    @(posedge clk);
+                    while (!in_ready) @(posedge clk);
+                end
+                in_valid <= 1'b0;
+                repeat(100) @(posedge clk);
+            end
+
+            // Wait for Frame completion before starting next frame, except for the last frame
+            if (sim_gop!=2 && f_idx < act_frames - 1) begin
+                while (!frame_done) @(posedge clk);
+                @(posedge clk);
+            end
+        end
+
+        $display("[%0t] Input Streaming Complete (%0d Frames). Waiting for encode_done...", $time, act_frames);
+    end
+
+    // Heartbeat monitor (every 10ms sim time)
+    always #(10000000) begin
+        $display("[%0t] Simulation Heartbeat: Frame POC=%0d, slice_type=%0d, ctu_addr=%0d, cabac_state=%0d", 
+                 $time, uut.gop_frame_poc, uut.gop_frame_slice_type, uut.ctu_addr, uut.cabac_state);
     end
 
     always @(posedge clk) begin
         if (uut.filter_out_valid && uut.filter_out_ready) begin
-            if (uut.filter_out_comp == 2'd0 && uut.filter_out_x < TB_WIDTH && uut.filter_out_y < TB_HEIGHT)
-                hw_recon_y[uut.gop_frame_poc][uut.filter_out_y * TB_WIDTH + uut.filter_out_x] <= uut.filter_out_pixel;
-            else if (uut.filter_out_comp == 2'd1 && uut.filter_out_x < CHROMA_WIDTH && uut.filter_out_y < CHROMA_HEIGHT)
-                hw_recon_cb[uut.gop_frame_poc][uut.filter_out_y * CHROMA_WIDTH + uut.filter_out_x] <= uut.filter_out_pixel;
-            else if (uut.filter_out_comp == 2'd2 && uut.filter_out_x < CHROMA_WIDTH && uut.filter_out_y < CHROMA_HEIGHT)
-                hw_recon_cr[uut.gop_frame_poc][uut.filter_out_y * CHROMA_WIDTH + uut.filter_out_x] <= uut.filter_out_pixel;
+            if (uut.filter_out_comp == 2'd0 && uut.filter_out_x < act_w && uut.filter_out_y < act_h)
+                hw_recon_y[uut.gop_frame_poc][uut.filter_out_y * act_w_i + uut.filter_out_x] <= uut.filter_out_pixel;
+            else if (uut.filter_out_comp == 2'd1 && uut.filter_out_x < act_cw && uut.filter_out_y < act_ch)
+                hw_recon_cb[uut.gop_frame_poc][uut.filter_out_y * act_cw + uut.filter_out_x] <= uut.filter_out_pixel;
+            else if (uut.filter_out_comp == 2'd2 && uut.filter_out_x < act_cw && uut.filter_out_y < act_ch)
+                hw_recon_cr[uut.gop_frame_poc][uut.filter_out_y * act_cw + uut.filter_out_x] <= uut.filter_out_pixel;
         end
         if (uut.recon_out_valid) begin
-            if (uut.recon_out_comp == 2'd0 && uut.abs_recon_x < TB_WIDTH && uut.abs_recon_y < TB_HEIGHT)
-                hw_pre_recon_y[uut.gop_frame_poc][uut.abs_recon_y * TB_WIDTH + uut.abs_recon_x] <= uut.recon_out_pixel;
-            else if (uut.recon_out_comp == 2'd1 && uut.abs_recon_x_chr < CHROMA_WIDTH && uut.abs_recon_y_chr < CHROMA_HEIGHT)
-                hw_pre_recon_cb[uut.gop_frame_poc][uut.abs_recon_y_chr * CHROMA_WIDTH + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
-            else if (uut.recon_out_comp == 2'd2 && uut.abs_recon_x_chr < CHROMA_WIDTH && uut.abs_recon_y_chr < CHROMA_HEIGHT)
-                hw_pre_recon_cr[uut.gop_frame_poc][uut.abs_recon_y_chr * CHROMA_WIDTH + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
+            if (uut.recon_out_comp == 2'd0 && uut.abs_recon_x < act_w && uut.abs_recon_y < act_h)
+                hw_pre_recon_y[uut.gop_frame_poc][uut.abs_recon_y * act_w_i + uut.abs_recon_x] <= uut.recon_out_pixel;
+            else if (uut.recon_out_comp == 2'd1 && uut.abs_recon_x_chr < act_cw && uut.abs_recon_y_chr < act_ch)
+                hw_pre_recon_cb[uut.gop_frame_poc][uut.abs_recon_y_chr * act_cw + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
+            else if (uut.recon_out_comp == 2'd2 && uut.abs_recon_x_chr < act_cw && uut.abs_recon_y_chr < act_ch)
+                hw_pre_recon_cr[uut.gop_frame_poc][uut.abs_recon_y_chr * act_cw + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
         end
     end
 
@@ -797,7 +837,7 @@ module tb_b_frame_encoder;
                     ctu_stall_cabac[fe_mon_poc][fe_mon_ctu] <= ctu_stall_cabac[fe_mon_poc][fe_mon_ctu] + 1;
             end
 
-            if (inloop_mon_ctu < TOTAL_CTUS) begin
+            if (inloop_mon_ctu < act_total_ctus) begin
                 if (db_stage_active)
                     ctu_db_cycles[inloop_mon_poc][inloop_mon_ctu] <= ctu_db_cycles[inloop_mon_poc][inloop_mon_ctu] + 1;
                 if (stall_inloop_active)
@@ -805,17 +845,17 @@ module tb_b_frame_encoder;
             end
 
             if (cabac_fe_active && cabac_be_active) begin
-                if ((cabac_fe_mon_ctu == cabac_be_mon_ctu) && (cabac_fe_mon_ctu < TOTAL_CTUS)) begin
+                if ((cabac_fe_mon_ctu == cabac_be_mon_ctu) && (cabac_fe_mon_ctu < act_total_ctus)) begin
                     ctu_cabac_cycles[inloop_mon_poc][cabac_fe_mon_ctu] <= ctu_cabac_cycles[inloop_mon_poc][cabac_fe_mon_ctu] + 1;
                 end else begin
-                    if (cabac_fe_mon_ctu < TOTAL_CTUS)
+                    if (cabac_fe_mon_ctu < act_total_ctus)
                         ctu_cabac_cycles[inloop_mon_poc][cabac_fe_mon_ctu] <= ctu_cabac_cycles[inloop_mon_poc][cabac_fe_mon_ctu] + 1;
-                    if (cabac_be_mon_ctu < TOTAL_CTUS)
+                    if (cabac_be_mon_ctu < act_total_ctus)
                         ctu_cabac_cycles[inloop_mon_poc][cabac_be_mon_ctu] <= ctu_cabac_cycles[inloop_mon_poc][cabac_be_mon_ctu] + 1;
                 end
-            end else if (cabac_fe_active && (cabac_fe_mon_ctu < TOTAL_CTUS)) begin
+            end else if (cabac_fe_active && (cabac_fe_mon_ctu < act_total_ctus)) begin
                 ctu_cabac_cycles[inloop_mon_poc][cabac_fe_mon_ctu] <= ctu_cabac_cycles[inloop_mon_poc][cabac_fe_mon_ctu] + 1;
-            end else if (cabac_be_active && (cabac_be_mon_ctu < TOTAL_CTUS)) begin
+            end else if (cabac_be_active && (cabac_be_mon_ctu < act_total_ctus)) begin
                 ctu_cabac_cycles[inloop_mon_poc][cabac_be_mon_ctu] <= ctu_cabac_cycles[inloop_mon_poc][cabac_be_mon_ctu] + 1;
             end
 
@@ -935,43 +975,43 @@ module tb_b_frame_encoder;
     integer fd_hw, h_f, h_i;
     always @(posedge clk) begin
         if (encode_done) begin
-            $display("[%0t] %0dx%0d %0d-Frame Encoding Finished Successfully!", $time, TB_WIDTH, TB_HEIGHT, TOTAL_FRAMES);
+            $display("[%0t] %0dx%0d %0d-Frame Encoding Finished Successfully!", $time, act_w, act_h, act_frames);
             // Write standard Annex B End of Sequence (EOS) NAL unit: 00 00 00 01 48 01
             $fwrite(fd_out, "%c%c%c%c%c%c", 8'h00, 8'h00, 8'h00, 8'h01, 8'h48, 8'h01);
             $fflush(fd_out);
             $fclose(fd_out);
 
-            // Dump Hardware Reconstructed Frame to RECON_OUT (10-bit Little Endian)
-            fd_hw = $fopen(RECON_OUT, "wb");
-            for (h_f = 0; h_f < TOTAL_FRAMES; h_f = h_f + 1) begin
-                for (h_i = 0; h_i < FRAME_PIXELS_Y; h_i = h_i + 1) begin
+            // Dump Hardware Reconstructed Frame to str_out_yuv (10-bit Little Endian)
+            fd_hw = $fopen(str_out_yuv, "wb");
+            for (h_f = 0; h_f < act_frames; h_f = h_f + 1) begin
+                for (h_i = 0; h_i < act_pixels_y; h_i = h_i + 1) begin
                     $fwrite(fd_hw, "%c%c", hw_recon_y[h_f][h_i][7:0], {6'd0, hw_recon_y[h_f][h_i][9:8]});
                 end
-                for (h_i = 0; h_i < FRAME_PIXELS_C; h_i = h_i + 1) begin
+                for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
                     $fwrite(fd_hw, "%c%c", hw_recon_cb[h_f][h_i][7:0], {6'd0, hw_recon_cb[h_f][h_i][9:8]});
                 end
-                for (h_i = 0; h_i < FRAME_PIXELS_C; h_i = h_i + 1) begin
+                for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
                     $fwrite(fd_hw, "%c%c", hw_recon_cr[h_f][h_i][7:0], {6'd0, hw_recon_cr[h_f][h_i][9:8]});
                 end
             end
             $fclose(fd_hw);
-            $display("Dumping Hardware Reconstructed frame: %s complete.", RECON_OUT);
+            $display("Dumping Hardware Reconstructed frame: %s complete.", str_out_yuv);
 
-            // Dump Hardware Reconstructed Frame Before Deblocking to RECON_PRE_OUT (10-bit Little Endian)
-            fd_hw = $fopen(RECON_PRE_OUT, "wb");
-            for (h_f = 0; h_f < TOTAL_FRAMES; h_f = h_f + 1) begin
-                for (h_i = 0; h_i < FRAME_PIXELS_Y; h_i = h_i + 1) begin
+            // Dump Hardware Reconstructed Frame Before Deblocking to str_out_pre_yuv (10-bit Little Endian)
+            fd_hw = $fopen(str_out_pre_yuv, "wb");
+            for (h_f = 0; h_f < act_frames; h_f = h_f + 1) begin
+                for (h_i = 0; h_i < act_pixels_y; h_i = h_i + 1) begin
                     $fwrite(fd_hw, "%c%c", hw_pre_recon_y[h_f][h_i][7:0], {6'd0, hw_pre_recon_y[h_f][h_i][9:8]});
                 end
-                for (h_i = 0; h_i < FRAME_PIXELS_C; h_i = h_i + 1) begin
+                for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
                     $fwrite(fd_hw, "%c%c", hw_pre_recon_cb[h_f][h_i][7:0], {6'd0, hw_pre_recon_cb[h_f][h_i][9:8]});
                 end
-                for (h_i = 0; h_i < FRAME_PIXELS_C; h_i = h_i + 1) begin
+                for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
                     $fwrite(fd_hw, "%c%c", hw_pre_recon_cr[h_f][h_i][7:0], {6'd0, hw_pre_recon_cr[h_f][h_i][9:8]});
                 end
             end
             $fclose(fd_hw);
-            $display("Dumping Hardware Pre-Deblock Reconstructed frame: %s complete.", RECON_PRE_OUT);
+            $display("Dumping Hardware Pre-Deblock Reconstructed frame: %s complete.", str_out_pre_yuv);
 
             // Print Pipeline Profiling Scorecard
             $display("\n====================================================================================================");
@@ -979,8 +1019,8 @@ module tb_b_frame_encoder;
             $display("====================================================================================================");
             $display(" Frame | CTU | Total Cyc | T_MD (cyc) | T_TQ (cyc) | T_DB (cyc) | T_CABAC (cyc) | Stall_CABAC | Stall_Inloop");
             $display("-------+-----+-----------+------------+------------+------------+---------------+-------------+-------------");
-            for (h_f = 0; h_f < TOTAL_FRAMES; h_f = h_f + 1) begin
-                for (h_i = 0; h_i < TOTAL_CTUS; h_i = h_i + 1) begin
+            for (h_f = 0; h_f < act_frames; h_f = h_f + 1) begin
+                for (h_i = 0; h_i < act_total_ctus; h_i = h_i + 1) begin
                     $display("   %0d   |  %0d  |   %7d |    %7d |    %7d |    %7d |       %7d |     %7d |     %7d",
                         h_f, h_i,
                         ctu_total_cycles[h_f][h_i],
@@ -999,9 +1039,10 @@ module tb_b_frame_encoder;
         end
     end
 
-    // Watchdog (scaled with TOTAL_FRAMES: base 10s + 1s/frame sim time)
+    // Watchdog (scaled with act_frames: base 10s + 1s/frame sim time)
     initial begin
-        repeat(100 + TOTAL_FRAMES * 10) #100000000;
+        #1;
+        repeat(100 + act_frames * 10) #100000000;
         $display("ERROR: Simulation timeout reached!");
         $finish;
     end

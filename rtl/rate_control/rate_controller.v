@@ -38,7 +38,7 @@ module rate_controller (
     output wire signed [6:0]        slice_qp_delta,     // QP - 26 for slice header
     output reg  [15:0]              vbv_fullness_pct,   // Buffer status (0..100%)
 
-    // Phase 3D: Variance AQ & CTU-Level VBV Hooks (X/Z-safe)
+    // Variance AQ & CTU-Level VBV Hooks (X/Z-safe)
     input  wire                     cfg_aq_en,
     input  wire [2:0]               cfg_aq_strength,
     input  wire [19:0]              ctu_luma_var,
@@ -153,7 +153,7 @@ module rate_controller (
 
     reg rc_active_d;
 
-    // Phase 3D: X/Z-safe Variance AQ + CTU-level VBV Rate Control (1-stage pipelined mult)
+    // X/Z-safe Variance AQ + CTU-level VBV Rate Control (1-stage pipelined mult)
     wire        eff_aq_en      = (cfg_aq_en === 1'b1);
     wire        aqs_known      = (^cfg_aq_strength === 1'b0) || (^cfg_aq_strength === 1'b1);
     wire [2:0]  eff_aq_str     = aqs_known ? cfg_aq_strength : 3'd2;

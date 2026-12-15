@@ -87,7 +87,12 @@ module slice_controller #(
     output wire         rbsp_valid,
     input  wire         rbsp_ready,
     output wire [7:0]   rbsp_byte,
-    output wire         rbsp_last
+    output wire         rbsp_last,
+
+    // runtime resolution (X/Z/0-safe)
+    input  wire [11:0]  cfg_frame_width,
+    input  wire [11:0]  cfg_frame_height,
+    input  wire [11:0]  cfg_total_ctus
 );
 
     localparam SLICE_B = 2'd0;
@@ -125,6 +130,34 @@ module slice_controller #(
 
     localparam integer PIC_CTUS = ((FRAME_WIDTH+63)/64)*((FRAME_HEIGHT+63)/64);
     localparam integer ADDR_BITS = $clog2(PIC_CTUS);
+`ifdef SYNTHESIS
+    wire [11:0] eff_frame_w  = (cfg_frame_width  != 12'd0) ? cfg_frame_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_frame_h  = (cfg_frame_height != 12'd0) ? cfg_frame_height : FRAME_HEIGHT[11:0];
+    wire [11:0] eff_pic_ctus = (cfg_total_ctus   != 12'd0) ? cfg_total_ctus   : PIC_CTUS[11:0];
+`else
+    wire        fw_known     = (^cfg_frame_width  === 1'b0) || (^cfg_frame_width  === 1'b1);
+    wire        fh_known     = (^cfg_frame_height === 1'b0) || (^cfg_frame_height === 1'b1);
+    wire        tc_known     = (^cfg_total_ctus   === 1'b0) || (^cfg_total_ctus   === 1'b1);
+    wire [11:0] eff_frame_w  = (fw_known && (cfg_frame_width  != 12'd0)) ? cfg_frame_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_frame_h  = (fh_known && (cfg_frame_height != 12'd0)) ? cfg_frame_height : FRAME_HEIGHT[11:0];
+    wire [11:0] eff_pic_ctus = (tc_known && (cfg_total_ctus   != 12'd0)) ? cfg_total_ctus   : PIC_CTUS[11:0];
+`endif
+    function automatic [5:0] ceil_log2_12;
+        input [11:0] val;
+        integer b;
+        reg [11:0] m1;
+        begin
+            if (val <= 12'd1) begin
+                ceil_log2_12 = 6'd0;
+            end else begin
+                m1 = val - 12'd1;
+                ceil_log2_12 = 6'd0;
+                for (b = 0; b < 12; b = b + 1)
+                    if (m1[b]) ceil_log2_12 = b[5:0] + 6'd1;
+            end
+        end
+    endfunction
+    wire [5:0] eff_addr_bits = ceil_log2_12(eff_pic_ctus);
     reg [15:0] segment_rs;
     reg segment_dep;
     wire first_segment = segment_rs==0;
@@ -234,8 +267,8 @@ module slice_controller #(
         .sei_hash_y        (pic_hash_y),
         .sei_hash_cb       (pic_hash_cb),
         .sei_hash_cr       (pic_hash_cr),
-        .cfg_frame_width   (FRAME_WIDTH[11:0]),
-        .cfg_frame_height  (FRAME_HEIGHT[11:0]),
+        .cfg_frame_width   (eff_frame_w),
+        .cfg_frame_height  (eff_frame_h),
         .cfg_crop_right_px (cfg_crop_right_px),
         .cfg_crop_bottom_px(cfg_crop_bottom_px),
         .cfg_vui_en        (eff_vui_en),
@@ -356,8 +389,8 @@ module slice_controller #(
             end
             5'd25: begin
                 // Fixed u(v) raster address, optionally preceded by the dependent flag.
-                hdr_next_nbits = ADDR_BITS + dep_present;
-                hdr_next_val = {16'd0,segment_rs} | ({31'd0,segment_dep} << ADDR_BITS);
+                hdr_next_nbits = eff_addr_bits + {5'd0, dep_present};
+                hdr_next_val = {16'd0,segment_rs} | ({31'd0,segment_dep} << eff_addr_bits);
                 hdr_next_step = segment_dep ? (framed ? 5'd26 : 5'd15) : 5'd2;
             end
             5'd2: begin // slice_type (0=B, 1=P, 2=I)

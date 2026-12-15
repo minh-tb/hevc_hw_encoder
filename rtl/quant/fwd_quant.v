@@ -371,29 +371,3 @@ module fwd_quant #(
     // synthesis translate_on
 
 endmodule
-
-// Storage order is raster within each signalled matrix. Only the true
-// top-left coefficient uses the separately signalled DC value.
-module scaling_list_lookup(
-    input wire [1:0] mode,comp,
-    input wire [2:0] log2_size,
-    input wire intra,
-    input wire [4:0] x,y,
-    output wire [9:0] addr,
-    input wire [7:0] data,
-    output wire [7:0] weight
-);
-    localparam [511:0] INTRA8=512'h7358412f241d1918584636291f19161541362c231b1613122f29231e18141111241f1b18151210101d1916141211101019161311101010101815121110101010;
-    localparam [511:0] INTER8=512'h5b473629211c1918473629211c1918143629211c1918141229211c1918141211211c1918141211101c1918141211101019181412111010101814121110101010;
-    wire [2:0] matrix_id=(intra ? 0 : 3)+(log2_size==5 ? 0 : comp);
-    wire dc=log2_size>=4 && x==0 && y==0;
-    wire [5:0] pos=log2_size==2 ? {2'd0,y[1:0],x[1:0]} :
-                   log2_size==3 ? {y[2:0],x[2:0]} :
-                   log2_size==4 ? {y[3:1],x[3:1]} : {y[4:2],x[4:2]};
-    wire [9:0] base=log2_size==2 ? 16*matrix_id :
-                    log2_size==3 ? 96+64*matrix_id :
-                    log2_size==4 ? 480+64*matrix_id : 864+(intra ? 0 : 64);
-    assign addr=dc ? (log2_size==4 ? 992+matrix_id : 998+!intra) : base+pos;
-    wire [7:0] default_w=log2_size==2 || dc ? 16 : intra ? INTRA8[pos*8 +: 8] : INTER8[pos*8 +: 8];
-    assign weight=mode==2 ? data : mode==1 ? default_w : 16;
-endmodule

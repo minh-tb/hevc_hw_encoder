@@ -34,6 +34,9 @@
 //   0x20: Resolution (RO)
 //         bits [31:16]: FRAME_WIDTH
 //         bits [15:0]:  FRAME_HEIGHT
+//   0x4C: Active Resolution (RW, idle-only, reset = {FRAME_WIDTH, FRAME_HEIGHT})
+//         bits [31:16]: active_width (16..FRAME_WIDTH, mult of 8, 0 -> max)
+//         bits [15:0]:  active_height (16..FRAME_HEIGHT, mult of 8, 0 -> max)
 //=============================================================================
 
 `include "parameter_pkg.vh"
@@ -221,19 +224,29 @@ module hevc_encoder_axi_top #(
     reg        reg_sub_pu_en;
     reg        reg_amp_en;
     reg        reg_bup_rdo_en;
-    reg [31:0] reg_phase5;
-    // 0x40 modes, 0x44 row intervals and uniform grid, 0x48 sticky errors.
-    reg [3:0] reg_phase6;
-    reg [31:0] reg_layout;
-    reg [2:0] phase6_status;
-    wire record_overflow,ctu_limit_error;
-    wire tiles_requested = |reg_layout[31:16];
+    reg [31:0] reg_pred_scaling_tools;
+    // 0x40: CU coding mode & WPP, 0x44: slice/tile layout, 0x48: sticky error status, 0x4C: active resolution.
+    reg [3:0]  reg_cu_mode_wpp;
+    reg [31:0] reg_slice_tile_layout;
+    reg [2:0]  reg_error_status;
+    reg [15:0] reg_active_width;
+    reg [15:0] reg_active_height;
+    reg [11:0] reg_crop_right_px;
+    reg [11:0] reg_crop_bottom_px;
+    wire cabac_record_overflow;
+    wire ctu_read_limit_error;
+    wire tiles_requested = |reg_slice_tile_layout[31:16];
     // Uniform spacing puts fractional CTUs in the last tile. Check the
     // actual coded picture size, including that partial final CTU.
-    wire [8:0] tile_columns={1'b0,reg_layout[23:16]}+1'b1;
-    wire [8:0] tile_rows={1'b0,reg_layout[31:24]}+1'b1;
-    wire invalid_grid = tile_columns*256>FRAME_WIDTH || tile_rows*64>FRAME_HEIGHT;
-    wire invalid_config = reg_phase6[1:0]==3 || (tiles_requested && (reg_phase6[3] || invalid_grid));
+    wire [8:0] tile_columns = {1'b0, reg_slice_tile_layout[23:16]} + 1'b1;
+    wire [8:0] tile_rows    = {1'b0, reg_slice_tile_layout[31:24]} + 1'b1;
+    wire [15:0] eff_active_w = (reg_active_width  == 16'd0) ? FRAME_WIDTH[15:0]  : reg_active_width;
+    wire [15:0] eff_active_h = (reg_active_height == 16'd0) ? FRAME_HEIGHT[15:0] : reg_active_height;
+    wire invalid_res  = (eff_active_w < 16'd16) || (eff_active_w > FRAME_WIDTH[15:0])  || (eff_active_w[2:0] != 3'd0) ||
+                        (eff_active_h < 16'd16) || (eff_active_h > FRAME_HEIGHT[15:0]) || (eff_active_h[2:0] != 3'd0);
+    wire invalid_crop = ({4'd0, reg_crop_right_px} >= eff_active_w) || ({4'd0, reg_crop_bottom_px} >= eff_active_h);
+    wire invalid_grid = ({tile_columns, 8'd0} > {1'b0, eff_active_w}) || ({2'd0, tile_rows, 6'd0} > {1'b0, eff_active_h});
+    wire invalid_config = invalid_res || invalid_crop || (reg_cu_mode_wpp[1:0] == 2'd3) || (tiles_requested && (reg_cu_mode_wpp[3] || invalid_grid));
     wire config_idle = !reg_busy && !encode_start_pulse;
     reg [9:0] sl_count;
     reg sl_error;
@@ -242,7 +255,8 @@ module hevc_encoder_axi_top #(
     wire sl_write=slv_wren && s_axi_lite_awaddr[C_S_AXI_LITE_ADDR_WIDTH-1:2]==4'hf && s_axi_lite_wstrb[0] &&
                   !reg_busy && !encode_start_pulse && sl_count<1000 && s_axi_lite_wdata[7:0]!=0;
     // Incomplete uploads and reserved mode fall back to flat.
-    wire [1:0] sl_mode=reg_phase5[6:5]==1 ? 1 : reg_phase5[6:5]==2 && sl_complete ? 2 : 0;
+    wire [1:0] sl_mode = (reg_pred_scaling_tools[6:5] == 2'd1) ? 2'd1 :
+                         (reg_pred_scaling_tools[6:5] == 2'd2 && sl_complete) ? 2'd2 : 2'd0;
     reg        reg_cu64_skip_en;
     reg signed [3:0] reg_db_beta_offset_div2;
     reg signed [3:0] reg_db_tc_offset_div2;
@@ -250,8 +264,6 @@ module hevc_encoder_axi_top #(
     reg signed [4:0] reg_pps_cr_qp_offset;
     reg signed [4:0] reg_slice_cb_qp_offset;
     reg signed [4:0] reg_slice_cr_qp_offset;
-    reg [11:0] reg_crop_right_px;
-    reg [11:0] reg_crop_bottom_px;
     wire [15:0] status_vbv_fullness_pct;
 
     // Active-low soft reset combined with hardware pin reset
@@ -331,10 +343,12 @@ module hevc_encoder_axi_top #(
             reg_sub_pu_en           <= 1'b1;
             reg_amp_en              <= 1'b1;
             reg_bup_rdo_en          <= 1'b1;
-            reg_phase5             <= 32'b0;
-            reg_phase6 <= 0;
-            reg_layout <= 0;
-            phase6_status <= 0;
+            reg_pred_scaling_tools <= 32'd0;
+            reg_cu_mode_wpp        <= 4'd0;
+            reg_slice_tile_layout  <= 32'd0;
+            reg_error_status       <= 3'd0;
+            reg_active_width  <= FRAME_WIDTH[15:0];
+            reg_active_height <= FRAME_HEIGHT[15:0];
             sl_count<=0;
             sl_error<=0;
             reg_cu64_skip_en        <= 1'b1;
@@ -350,26 +364,32 @@ module hevc_encoder_axi_top #(
             // Single-cycle pulse on start
             encode_start_pulse <= 1'b0;
 
-            if (reg_soft_rst) phase6_status<=0;
+            if (reg_soft_rst) reg_error_status <= 3'd0;
             else if (reg_busy) begin
-                if (record_overflow) phase6_status[1]<=1;
-                if (ctu_limit_error) phase6_status[2]<=1;
+                if (cabac_record_overflow) reg_error_status[1] <= 1'b1;
+                if (ctu_read_limit_error)  reg_error_status[2] <= 1'b1;
             end
             if (slv_wren) begin
                 case (s_axi_lite_awaddr[C_S_AXI_LITE_ADDR_WIDTH-1:2])
                     10'h10: if (config_idle && s_axi_lite_wstrb[0])
-                        reg_phase6<=s_axi_lite_wdata[3:0];
+                        reg_cu_mode_wpp <= s_axi_lite_wdata[3:0];
                     10'h11: if (config_idle) begin
-                        if (s_axi_lite_wstrb[0]) reg_layout[7:0]<=s_axi_lite_wdata[7:0];
-                        if (s_axi_lite_wstrb[1]) reg_layout[15:8]<=s_axi_lite_wdata[15:8];
-                        if (s_axi_lite_wstrb[2]) reg_layout[23:16]<=s_axi_lite_wdata[23:16];
-                        if (s_axi_lite_wstrb[3]) reg_layout[31:24]<=s_axi_lite_wdata[31:24];
+                        if (s_axi_lite_wstrb[0]) reg_slice_tile_layout[7:0]   <= s_axi_lite_wdata[7:0];
+                        if (s_axi_lite_wstrb[1]) reg_slice_tile_layout[15:8]  <= s_axi_lite_wdata[15:8];
+                        if (s_axi_lite_wstrb[2]) reg_slice_tile_layout[23:16] <= s_axi_lite_wdata[23:16];
+                        if (s_axi_lite_wstrb[3]) reg_slice_tile_layout[31:24] <= s_axi_lite_wdata[31:24];
+                    end
+                    10'h13: if (config_idle) begin
+                        if (s_axi_lite_wstrb[0]) reg_active_height[7:0]  <= s_axi_lite_wdata[7:0];
+                        if (s_axi_lite_wstrb[1]) reg_active_height[15:8] <= s_axi_lite_wdata[15:8];
+                        if (s_axi_lite_wstrb[2]) reg_active_width[7:0]   <= s_axi_lite_wdata[23:16];
+                        if (s_axi_lite_wstrb[3]) reg_active_width[15:8]  <= s_axi_lite_wdata[31:24];
                     end
                     4'h0: begin // 0x00: Control Register
                         if (s_axi_lite_wstrb[0]) begin
                             if (s_axi_lite_wdata[0] && config_idle) begin
                                 encode_start_pulse <= !invalid_config;
-                                phase6_status <= {2'b0,invalid_config};
+                                reg_error_status   <= {2'b0, invalid_config};
                             end
                             reg_soft_rst <= s_axi_lite_wdata[1];
                             reg_irq_en   <= s_axi_lite_wdata[2];
@@ -395,7 +415,7 @@ module hevc_encoder_axi_top #(
                             reg_sao_enable <= s_axi_lite_wdata[1];
                         end
                     end
-                    4'hA: begin // 0x28: Phase 1/2/3 Control (HLS + MVD_L1_ZERO + DB Ctrl + RT_FAST_MODE + SDH/RDOQ/TS/AQ)
+                    4'hA: begin // 0x28: Coding tools (HLS + MVD_L1_ZERO + DB Ctrl + RT_FAST_MODE + SDH/RDOQ/TS/AQ)
                         if (s_axi_lite_wstrb[0]) begin
                             reg_aud_enable      <= s_axi_lite_wdata[0];
                             reg_vui_enable      <= s_axi_lite_wdata[1];
@@ -441,8 +461,8 @@ module hevc_encoder_axi_top #(
                         else sl_error<=1;
                     end
                     4'hD: if (!reg_busy && !encode_start_pulse) begin // 0x34, latched by core on START
-                        if (s_axi_lite_wstrb[0]) reg_phase5[7:0] <= s_axi_lite_wdata[7:0];
-                        if (s_axi_lite_wstrb[1]) reg_phase5[15:8] <= s_axi_lite_wdata[15:8];
+                        if (s_axi_lite_wstrb[0]) reg_pred_scaling_tools[7:0]  <= s_axi_lite_wdata[7:0];
+                        if (s_axi_lite_wstrb[1]) reg_pred_scaling_tools[15:8] <= s_axi_lite_wdata[15:8];
                     end
                     4'hC: begin // 0x30: Chroma QP Offsets (signed 5-bit [-12..+12])
                         if (s_axi_lite_wstrb[0]) reg_pps_cb_qp_offset   <= s_axi_lite_wdata[4:0];
@@ -525,9 +545,10 @@ module hevc_encoder_axi_top #(
                 axi_rresp   <= 2'b00;
 
                 case (s_axi_lite_araddr[C_S_AXI_LITE_ADDR_WIDTH-1:2])
-                    10'h10: axi_rdata <= {28'd0,reg_phase6};
-                    10'h11: axi_rdata <= reg_layout;
-                    10'h12: axi_rdata <= {29'd0,phase6_status};
+                    10'h10: axi_rdata <= {28'd0, reg_cu_mode_wpp};
+                    10'h11: axi_rdata <= reg_slice_tile_layout;
+                    10'h12: axi_rdata <= {29'd0, reg_error_status};
+                    10'h13: axi_rdata <= {reg_active_width, reg_active_height};
                     4'h0: axi_rdata <= {29'd0, reg_irq_en, reg_soft_rst, 1'b0};
                     4'h1: axi_rdata <= {29'd0, ~reg_busy, reg_busy, reg_done};
                     4'h2: axi_rdata <= {31'd0, irq_status};
@@ -540,7 +561,7 @@ module hevc_encoder_axi_top #(
                     4'h9: axi_rdata <= {16'd0, status_vbv_fullness_pct}; // 0x24: VBV Fullness Pct
                     4'hA: axi_rdata <= {2'd0, reg_cu64_skip_en, reg_bup_rdo_en, reg_amp_en, reg_sub_pu_en, reg_rqt_max_depth, reg_intra_nxn_en, reg_rqt_en, reg_slice_chroma_qp_en, reg_aq_strength, reg_aq_en, reg_ts_en, reg_db_tc_offset_div2, reg_db_beta_offset_div2, reg_rdoq_en, reg_sdh_en, reg_rt_fast_mode, reg_db_ctrl_en, reg_mvd_l1_zero, reg_sei_hash_enable, reg_vui_enable, reg_aud_enable}; // 0x28
                     4'hB: axi_rdata <= {4'd0, reg_crop_bottom_px, 4'd0, reg_crop_right_px};          // 0x2C: CROP_WINDOW
-                    4'hD: axi_rdata <= reg_phase5;
+                    4'hD: axi_rdata <= reg_pred_scaling_tools;
                     4'hE: axi_rdata <= {18'd0,sl_mode,sl_error,sl_complete,sl_count};
                     4'hC: axi_rdata <= {3'd0, reg_slice_cr_qp_offset, 3'd0, reg_slice_cb_qp_offset, 3'd0, reg_pps_cr_qp_offset, 3'd0, reg_pps_cb_qp_offset}; // 0x30: CHROMA_QP_OFFSETS
                     default: axi_rdata <= 32'h0;
@@ -658,6 +679,12 @@ module hevc_encoder_axi_top #(
     //=========================================================================
     // Core Instance: hevc_encoder_top
     //=========================================================================
+    wire [31:0] cfg_pred_scaling_effective = {
+        reg_pred_scaling_tools[31:7],
+        sl_mode,
+        reg_pred_scaling_tools[4:0]
+    };
+
     hevc_encoder_top #(
         .FRAME_WIDTH         (FRAME_WIDTH),
         .FRAME_HEIGHT        (FRAME_HEIGHT),
@@ -740,19 +767,36 @@ module hevc_encoder_axi_top #(
         .cfg_sub_pu_en           (reg_sub_pu_en),
         .cfg_amp_en              (reg_amp_en),
         .cfg_bup_rdo_en          (reg_bup_rdo_en),
-        .cfg_phase6(reg_phase6),.cfg_layout(reg_layout),.record_overflow(record_overflow),.ctu_limit_error(ctu_limit_error),
-        .cfg_phase5              ({reg_phase5[31:7],sl_mode,reg_phase5[4:0]}),
-        .sl_we(sl_write),.sl_addr(sl_count),.sl_data(s_axi_lite_wdata[7:0]),
         .cfg_cu64_skip_en        (reg_cu64_skip_en),
+
+        // Prediction and scaling tools
+        .cfg_pred_scaling_tools  (cfg_pred_scaling_effective),
+        .sl_we                   (sl_write),
+        .sl_addr                 (sl_count),
+        .sl_data                 (s_axi_lite_wdata[7:0]),
+
+        // CU coding and parallel processing
+        .cfg_cu_mode_wpp         (reg_cu_mode_wpp),
+        .cfg_slice_tile_layout   (reg_slice_tile_layout),
+
+        // Rate control status and error reporting
+        .status_vbv_fullness_pct (status_vbv_fullness_pct),
+        .cabac_record_overflow   (cabac_record_overflow),
+        .ctu_read_limit_error    (ctu_read_limit_error),
+
+        // Deblocking and chroma quantization offsets
         .cfg_db_beta_offset_div2 (reg_db_beta_offset_div2),
         .cfg_db_tc_offset_div2   (reg_db_tc_offset_div2),
         .cfg_pps_cb_qp_offset    (reg_pps_cb_qp_offset),
         .cfg_pps_cr_qp_offset    (reg_pps_cr_qp_offset),
         .cfg_slice_cb_qp_offset  (reg_slice_cb_qp_offset),
         .cfg_slice_cr_qp_offset  (reg_slice_cr_qp_offset),
+
+        // Active picture and conformance window
         .cfg_crop_right_px       (reg_crop_right_px),
         .cfg_crop_bottom_px      (reg_crop_bottom_px),
-        .status_vbv_fullness_pct (status_vbv_fullness_pct)
+        .cfg_frame_width         (eff_active_w[11:0]),
+        .cfg_frame_height        (eff_active_h[11:0])
     );
 
 endmodule

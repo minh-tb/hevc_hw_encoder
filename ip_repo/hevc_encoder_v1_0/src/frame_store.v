@@ -156,7 +156,14 @@ module frame_store #(
     output wire [`PIXEL_WIDTH-1:0] cache_pixel,
     input  wire [11:0]  cache_x,
     input  wire [11:0]  cache_y,
-    input  wire [1:0]   cache_comp
+    input  wire [1:0]   cache_comp,
+
+    // runtime resolution (X/Z/0-safe)
+    input  wire [11:0]  active_frame_width,
+    input  wire [11:0]  active_frame_height,
+    input  wire [31:0]  active_cb_off,
+    input  wire [31:0]  active_cr_off,
+    input  wire [31:0]  active_slot_stride
 );
 
     //-------------------------------------------------------------------------
@@ -182,6 +189,37 @@ module frame_store #(
     localparam SLOT_STRIDE_BYTES = FRAME_WORDS * 4;  // ~24.9MB per slot
     localparam CB_OFFSET_BYTES   = LUMA_WORDS  * 4;
     localparam CR_OFFSET_BYTES   = LUMA_WORDS  * 4 + CHROMA_WORDS * 4;
+
+`ifdef SYNTHESIS
+    wire [11:0] eff_fw          = (active_frame_width  != 12'd0) ? active_frame_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_fh          = (active_frame_height != 12'd0) ? active_frame_height : FRAME_HEIGHT[11:0];
+    wire [31:0] eff_cb_off      = (active_cb_off       != 32'd0) ? active_cb_off       : CB_OFFSET_BYTES[31:0];
+    wire [31:0] eff_cr_off      = (active_cr_off       != 32'd0) ? active_cr_off       : CR_OFFSET_BYTES[31:0];
+    wire [31:0] eff_slot_stride = (active_slot_stride  != 32'd0) ? active_slot_stride  : SLOT_STRIDE_BYTES[31:0];
+`else
+    wire fw_k = (^active_frame_width  === 1'b0) || (^active_frame_width  === 1'b1);
+    wire fh_k = (^active_frame_height === 1'b0) || (^active_frame_height === 1'b1);
+    wire cb_k = (^active_cb_off       === 1'b0) || (^active_cb_off       === 1'b1);
+    wire cr_k = (^active_cr_off       === 1'b0) || (^active_cr_off       === 1'b1);
+    wire ss_k = (^active_slot_stride  === 1'b0) || (^active_slot_stride  === 1'b1);
+    wire [11:0] eff_fw          = (fw_k && (active_frame_width  != 12'd0)) ? active_frame_width  : FRAME_WIDTH[11:0];
+    wire [11:0] eff_fh          = (fh_k && (active_frame_height != 12'd0)) ? active_frame_height : FRAME_HEIGHT[11:0];
+    wire [31:0] eff_cb_off      = (cb_k && (active_cb_off       != 32'd0)) ? active_cb_off       : CB_OFFSET_BYTES[31:0];
+    wire [31:0] eff_cr_off      = (cr_k && (active_cr_off       != 32'd0)) ? active_cr_off       : CR_OFFSET_BYTES[31:0];
+    wire [31:0] eff_slot_stride = (ss_k && (active_slot_stride  != 32'd0)) ? active_slot_stride  : SLOT_STRIDE_BYTES[31:0];
+`endif
+
+    function automatic [32:0] mul3_u26;
+        input [2:0]  sel;
+        input [31:0] base_val;
+        reg   [32:0] t0, t1, t2;
+        begin
+            t0 = sel[0] ? {1'b0, base_val}        : 33'd0;
+            t1 = sel[1] ? {base_val, 1'b0}        : 33'd0;
+            t2 = sel[2] ? {base_val[30:0], 2'b00} : 33'd0;
+            mul3_u26 = t0 + t1 + t2;
+        end
+    endfunction
 
     //-------------------------------------------------------------------------
     // DPB slot management
@@ -264,15 +302,16 @@ module frame_store #(
     // Compute AXI byte address for current write pixel
     wire [11:0] wr_cx = wr_x; // coordinates are natively in component scale
     wire [11:0] wr_cy = wr_y;
-    wire [11:0] wr_stride = (wr_comp != 2'd0) ? (FRAME_WIDTH / 2) : FRAME_WIDTH;
+    wire [11:0] wr_stride = (wr_comp != 2'd0) ? {1'b0, eff_fw[11:1]} : eff_fw;
 
     wire [31:0] wr_comp_base = (wr_comp == 2'd0) ? 32'd0 :
-                                (wr_comp == 2'd1) ? CB_OFFSET_BYTES :
-                                CR_OFFSET_BYTES;
+                                (wr_comp == 2'd1) ? eff_cb_off :
+                                eff_cr_off;
 
-    wire [32:0] wr_pixel_addr = {1'b0, wr_slot} * SLOT_STRIDE_BYTES +
-                                 {1'b0, wr_comp_base} +
-                                 ({21'b0, wr_cy} * {21'b0, wr_stride} + {21'b0, wr_cx}) * 33'd2; // *2: word addr to byte (/2 pixels, *4 bytes)
+    wire [23:0] wr_y_prod = {12'd0, wr_cy} * {12'd0, wr_stride};
+    wire [32:0] wr_pixel_addr = mul3_u26(wr_slot, eff_slot_stride) +
+                                {1'b0, wr_comp_base} +
+                                ({8'd0, wr_y_prod, 1'b0} + {20'd0, wr_cx, 1'b0});
 
     wire [32:0] beat_addr = wr_pixel_addr & ~33'h1F; // 32-byte aligned beat address
     wire [3:0]  pixel_idx = wr_pixel_addr[4:1];      // which pixel inside the beat (valid for non-32-aligned widths)
@@ -414,8 +453,8 @@ module frame_store #(
     wire signed [12:0] rd_cur_x_raw = rd_base_x + $signed({6'b0, rd_px});
     wire signed [12:0] rd_cur_y_raw = rd_base_y + $signed({6'b0, rd_py});
 
-    wire signed [12:0] max_x = (rd_comp_r != 2'd0) ? $signed(FRAME_WIDTH / 2)  : $signed(FRAME_WIDTH);
-    wire signed [12:0] max_y = (rd_comp_r != 2'd0) ? $signed(FRAME_HEIGHT / 2) : $signed(FRAME_HEIGHT);
+    wire signed [12:0] max_x = (rd_comp_r != 2'd0) ? {2'b0, eff_fw[11:1]} : {1'b0, eff_fw};
+    wire signed [12:0] max_y = (rd_comp_r != 2'd0) ? {2'b0, eff_fh[11:1]} : {1'b0, eff_fh};
 
     wire [11:0] rd_cur_x = (rd_cur_x_raw < 13'sd0)                         ? 12'd0 :
                             (rd_cur_x_raw >= max_x)                         ? (max_x[11:0] - 12'd1) :
@@ -426,15 +465,17 @@ module frame_store #(
 
     wire [11:0] rd_eff_x = rd_cur_x;
     wire [11:0] rd_eff_y = rd_cur_y;
-    wire [11:0] rd_stride = (rd_comp_r != 2'd0) ? (FRAME_WIDTH / 2) : FRAME_WIDTH;
+    wire [11:0] rd_stride = (rd_comp_r != 2'd0) ? {1'b0, eff_fw[11:1]} : eff_fw;
 
     wire [31:0] rd_comp_base = (rd_comp_r == 2'd0) ? 32'd0 :
-                                (rd_comp_r == 2'd1) ? CB_OFFSET_BYTES :
-                                CR_OFFSET_BYTES;
+                                (rd_comp_r == 2'd1) ? eff_cb_off :
+                                eff_cr_off;
 
-    wire [32:0] rd_pixel_addr = {1'b0, rd_slot_r} * SLOT_STRIDE_BYTES +
-                                 {1'b0, rd_comp_base} +
-                                 ({21'b0, rd_eff_y} * {21'b0, rd_stride} + {21'b0, rd_eff_x}) * 33'd2;
+    wire [32:0] rd_slot_base = mul3_u26(rd_slot_r, eff_slot_stride);
+    wire [23:0] rd_y_prod    = {12'd0, rd_eff_y} * {12'd0, rd_stride};
+    wire [32:0] rd_pixel_addr = rd_slot_base +
+                                {1'b0, rd_comp_base} +
+                                ({8'd0, rd_y_prod, 1'b0} + {20'd0, rd_eff_x, 1'b0});
 
     wire [6:0] next_px = (rd_px == rd_blk_w_r - 7'd1) ? 7'd0 : rd_px + 7'd1;
     wire [6:0] next_py = (rd_px == rd_blk_w_r - 7'd1) ? rd_py + 7'd1 : rd_py;
@@ -449,9 +490,10 @@ module frame_store #(
                              (next_y_raw >= max_y) ? (max_y[11:0] - 12'd1) :
                              next_y_raw[11:0];
 
-    wire [32:0] next_pixel_addr = {1'b0, rd_slot_r} * SLOT_STRIDE_BYTES +
+    wire [23:0] next_y_prod    = {12'd0, next_cur_y} * {12'd0, rd_stride};
+    wire [32:0] next_pixel_addr = rd_slot_base +
                                   {1'b0, rd_comp_base} +
-                                  ({21'b0, next_cur_y} * {21'b0, rd_stride} + {21'b0, next_cur_x}) * 33'd2;
+                                  ({8'd0, next_y_prod, 1'b0} + {20'd0, next_cur_x, 1'b0});
 
     wire [32:0] next_beat_addr = next_pixel_addr & ~33'h1F;
 

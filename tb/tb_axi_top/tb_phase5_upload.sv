@@ -113,7 +113,7 @@ module tb_phase5_upload;
         wr('h3c,100,1);
         check('h34,'h025f);
         check('h38,'h27e8);
-        if (dut.u_hevc_encoder_top.phase5!==16'h025f) $fatal(1,"fast mode or START");
+        if (dut.u_hevc_encoder_top.pred_scaling_tools!==16'h025f) $fatal(1,"fast mode or START");
         $display("PASS AXI-Lite non-alias, invalid START, upload, busy lockout, fast-mode interaction");
         $finish;
     end
