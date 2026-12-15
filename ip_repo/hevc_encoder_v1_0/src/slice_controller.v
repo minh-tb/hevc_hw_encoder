@@ -12,6 +12,7 @@ module slice_controller #(
     parameter FRAME_HEIGHT = 64
 )(
     input  wire         clk,
+    input  wire [1:0] depth_code,
     input  wire         rst_n,
 
     input  wire         frame_start,
@@ -94,6 +95,7 @@ module slice_controller #(
     input  wire [11:0]  cfg_frame_height,
     input  wire [11:0]  cfg_total_ctus
 );
+
 
     localparam SLICE_B = 2'd0;
     localparam SLICE_P = 2'd1;
@@ -251,6 +253,7 @@ module slice_controller #(
         .FRAME_WIDTH  (FRAME_WIDTH),
         .FRAME_HEIGHT (FRAME_HEIGHT)
     ) u_param_set_writer (
+        .depth_code(depth_code),
         .clk               (clk),
         .rst_n             (rst_n),
         .vps_req           (psw_vps_req),

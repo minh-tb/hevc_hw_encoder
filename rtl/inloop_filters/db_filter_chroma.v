@@ -40,8 +40,9 @@
 
 `include "parameter_pkg.vh"
 
-module db_filter_chroma (
+module db_filter_chroma #(parameter PIXEL_WIDTH=10) (
     input  wire         clk,
+    input  wire [1:0] depth_code,
     input  wire         rst_n,
 
     input  wire         in_valid,
@@ -55,19 +56,22 @@ module db_filter_chroma (
     input  wire signed [4:0] pps_cr_qp_offset, // X/Z-safe PPS-only cr_qp_offset (-12..+12)
 
     // 4 chroma samples (10-bit)
-    input  wire [`PIXEL_WIDTH-1:0] p0, p1,
-    input  wire [`PIXEL_WIDTH-1:0] q0, q1,
+    input  wire [PIXEL_WIDTH-1:0] p0, p1,
+    input  wire [PIXEL_WIDTH-1:0] q0, q1,
 
     // Output — only p0/q0 modified
     output reg          out_valid,
     input  wire         out_ready,
 
-    output reg  [`PIXEL_WIDTH-1:0] p0_f,
-    output reg  [`PIXEL_WIDTH-1:0] q0_f,
-    output reg  [`PIXEL_WIDTH-1:0] p1_pass,   // p1 passed through unchanged
-    output reg  [`PIXEL_WIDTH-1:0] q1_pass,   // q1 passed through unchanged
+    output reg  [PIXEL_WIDTH-1:0] p0_f,
+    output reg  [PIXEL_WIDTH-1:0] q0_f,
+    output reg  [PIXEL_WIDTH-1:0] p1_pass,   // p1 passed through unchanged
+    output reg  [PIXEL_WIDTH-1:0] q1_pass,   // q1 passed through unchanged
     output reg          modified        // 1=samples were modified
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+
 
     //-------------------------------------------------------------------------
     // Chroma QP mapping table (HEVC spec Table 8-15)
@@ -144,19 +148,19 @@ module db_filter_chroma (
     //-------------------------------------------------------------------------
     // Clip helpers
     //-------------------------------------------------------------------------
-    localparam signed [11:0] CLIP1_MAX = (1 << `BIT_DEPTH) - 1;
+    wire signed [PIXEL_WIDTH+1:0] CLIP1_MAX = (1 << sample_depth) - 1;
 
-    function automatic [`PIXEL_WIDTH-1:0] clip1;
-        input signed [11:0] val;
+    function automatic [PIXEL_WIDTH-1:0] clip1;
+        input signed [PIXEL_WIDTH+1:0] val;
         begin
-            if      (val > CLIP1_MAX) clip1 = CLIP1_MAX[`PIXEL_WIDTH-1:0];
-            else if (val < 12'sd0)    clip1 = {`PIXEL_WIDTH{1'b0}};
-            else                      clip1 = val[`PIXEL_WIDTH-1:0];
+            if      (val > CLIP1_MAX) clip1 = CLIP1_MAX[PIXEL_WIDTH-1:0];
+            else if (val < 12'sd0)    clip1 = {PIXEL_WIDTH{1'b0}};
+            else                      clip1 = val[PIXEL_WIDTH-1:0];
         end
     endfunction
 
-    function automatic signed [11:0] clip3;
-        input signed [11:0] lo, hi, val;
+    function automatic signed [PIXEL_WIDTH+1:0] clip3;
+        input signed [PIXEL_WIDTH+1:0] lo, hi, val;
         begin
             if      (val < lo) clip3 = lo;
             else if (val > hi) clip3 = hi;
@@ -167,8 +171,8 @@ module db_filter_chroma (
     //-------------------------------------------------------------------------
     // Stage 1 register — QP remap + threshold lookup
     //-------------------------------------------------------------------------
-    reg [`PIXEL_WIDTH-1:0] s1_p0, s1_p1, s1_q0, s1_q1;
-    reg [9:0]  s1_tc;
+    reg [PIXEL_WIDTH-1:0] s1_p0, s1_p1, s1_q0, s1_q1;
+    reg [PIXEL_WIDTH-1:0]  s1_tc;
     reg [1:0]  s1_bs;
     reg        s1_valid;
     reg        s1_filter_enable;
@@ -202,7 +206,7 @@ module db_filter_chroma (
     wire signed [7:0] raw_tc_idx   = ch_qpc_s + 8'sd2 + ($signed({{4{eff_tc_off[3]}}, eff_tc_off}) <<< 1);
     wire [6:0]        tc_idx       = (raw_tc_idx < 8'sd0)  ? 7'd0 :
                                      (raw_tc_idx > 8'sd53) ? 7'd53 : raw_tc_idx[6:0];
-    wire [9:0] tc_val = {3'b0, tc_table(tc_idx)} << (`BIT_DEPTH - 8);
+    wire [PIXEL_WIDTH-1:0] tc_val = {3'b0, tc_table(tc_idx)} << (sample_depth - 8);
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -227,24 +231,24 @@ module db_filter_chroma (
     //   p0'   = Clip1(p0 + delta)
     //   q0'   = Clip1(q0 - delta)
     //-------------------------------------------------------------------------
-    wire signed [13:0] q0_minus_p0  = $signed({4'b0, s1_q0})
+    wire signed [PIXEL_WIDTH+3:0] q0_minus_p0  = $signed({4'b0, s1_q0})
                                     - $signed({4'b0, s1_p0});
-    wire signed [13:0] p1_minus_q1  = $signed({4'b0, s1_p1})
+    wire signed [PIXEL_WIDTH+3:0] p1_minus_q1  = $signed({4'b0, s1_p1})
                                     - $signed({4'b0, s1_q1});
 
-    wire signed [13:0] raw_sum = (q0_minus_p0 <<< 2)
+    wire signed [PIXEL_WIDTH+3:0] raw_sum = (q0_minus_p0 <<< 2)
                                 + p1_minus_q1
                                 + 14'sd4;
 
-    wire signed [10:0] raw_delta = raw_sum >>> 3;
+    wire signed [PIXEL_WIDTH:0] raw_delta = raw_sum >>> 3;
 
-    wire signed [11:0] tc_pos  =  $signed({2'b0, s1_tc});
-    wire signed [11:0] tc_neg  = -$signed({2'b0, s1_tc});
+    wire signed [PIXEL_WIDTH+1:0] tc_pos  =  $signed({2'b0, s1_tc});
+    wire signed [PIXEL_WIDTH+1:0] tc_neg  = -$signed({2'b0, s1_tc});
 
-    wire signed [11:0] delta   = clip3(tc_neg, tc_pos, {{1{raw_delta[10]}}, raw_delta});
+    wire signed [PIXEL_WIDTH+1:0] delta   = clip3(tc_neg, tc_pos, {{1{raw_delta[PIXEL_WIDTH]}}, raw_delta});
 
-    wire [`PIXEL_WIDTH-1:0] p0_filtered = clip1($signed({2'b0, s1_p0}) + delta);
-    wire [`PIXEL_WIDTH-1:0] q0_filtered = clip1($signed({2'b0, s1_q0}) - delta);
+    wire [PIXEL_WIDTH-1:0] p0_filtered = clip1($signed({2'b0, s1_p0}) + delta);
+    wire [PIXEL_WIDTH-1:0] q0_filtered = clip1($signed({2'b0, s1_q0}) - delta);
 
     //-------------------------------------------------------------------------
     // Output register

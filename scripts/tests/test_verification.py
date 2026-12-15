@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_phase5_timing
+import extended_checks
 import phase6_report
 import run_all_flaw_tb as flaws
 import verify
@@ -82,6 +84,38 @@ class InventoryTests(Scratch):
             self.assertEqual(run.call_count, 3)
 
 
+class ExtendedTests(Scratch):
+    def test_main10_pin_checks_cropped_sequence_and_suite(self):
+        data = dict(name="crop", bytes=12, source_sha256="11", stream_sha256="22",
+                    reconstruction_sha256="33")
+        golden = self.root / "baseline.csv"
+        golden.write_text("suite,case,stream_bytes,source_sha256,stream_sha256,reconstruction_sha256,max_diff\n"
+                          "axi_res,crop,12,11,22,33,\n")
+        extended_checks.check_baseline([], [data], golden)
+        for stream, axi in (([], []), ([data], []), ([], [data, data]),
+                            ([], [dict(data, stream_sha256="44")])):
+            with self.assertRaises(ValueError):
+                extended_checks.check_baseline(stream, axi, golden)
+
+    def test_extended_timing_is_reported_but_main10_must_pass(self):
+        timing = self.root / "timing.rpt"
+        sample = ("hevc_encoder_axi_top\nclk {0.000 3.333} 6.667\n"
+                  "WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints\n"
+                  "------- ------- ------- -------\n-0.012 -0.024 2 9000\n"
+                  "checking unconstrained_internal_endpoints (0)\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            timing.write_text(sample)
+            with self.assertRaises(SystemExit):
+                check_phase5_timing.check(timing)
+            timing.write_text(sample.replace("hevc_encoder_axi_top", "hevc_encoder_v2_axi_top"))
+            check_phase5_timing.check(timing, extended=True)
+            with self.assertRaises(SystemExit):
+                check_phase5_timing.check(timing)
+            timing.write_text(timing.read_text().replace("(0)", "(1)"))
+            with self.assertRaises(SystemExit):
+                check_phase5_timing.check(timing, extended=True)
+
+
 class ResultTests(Scratch):
     def test_catalog_matches_reference(self):
         expected = json.loads((ROOT / "docs/phase6_integration.json").read_text())["streams"]
@@ -95,7 +129,12 @@ class ResultTests(Scratch):
 
     def test_hm_requires_complete_pictures_and_correct_hashes(self):
         log = self.root / "decoder.log"
-        poc = "POC    0 TId: 0 [Checksum:0000,(OK)]\n"
+        header = "HM software: Decoder Version [18.0] (including RExt)\n"
+        poc = header + "POC    0 TId: 0 [Checksum:0000,(OK)]\n"
+        for invalid in ("", "HM software: Decoder Version [16.20]"):
+            log.write_text(poc.replace(header.rstrip(), invalid))
+            with self.assertRaisesRegex(ValueError, "HM 18.0"):
+                check_decoder(self.root, 1)
         log.write_text(poc)
         check_decoder(self.root, 1)
         with self.assertRaisesRegex(ValueError, "pictures"):

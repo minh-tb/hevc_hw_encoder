@@ -81,6 +81,7 @@ module mc_unit #(
     parameter PX_EXT_C     = PIXEL_WIDTH * BLK_EXT_C * BLK_EXT_C     // chroma ext flat
 )(
     input  wire clk,
+    input  wire [1:0] depth_code,
     input  wire rst_n,
 
     // MC request
@@ -112,6 +113,7 @@ module mc_unit #(
     output reg  [PX_C-1:0]            pred_cb_flat,   // predicted Cb block
     output reg  [PX_C-1:0]            pred_cr_flat    // predicted Cr block
 );
+
 
     // =========================================================================
     // FSM encoding
@@ -178,6 +180,7 @@ module mc_unit #(
     wire [PX_Y-1:0]     y_h_out, y_v_out, y_hv_out;
 
     hpel_filter_luma #(.PIXEL_WIDTH(PIXEL_WIDTH), .BLK_SIZE(BLK_SIZE)) u_filt_y (
+        .depth_code(depth_code),
         .clk         (clk),
         .rst_n       (rst_n),
         .valid_in    (y_filt_valid_in),
@@ -199,6 +202,7 @@ module mc_unit #(
     wire [PX_C-1:0]     cb_h_out, cb_v_out, cb_hv_out;
 
     hpel_filter_chroma #(.PIXEL_WIDTH(PIXEL_WIDTH), .BLK_SIZE(BLK_C)) u_filt_cb (
+        .depth_code(depth_code),
         .clk         (clk),
         .rst_n       (rst_n),
         .valid_in    (cb_filt_valid_in),
@@ -220,6 +224,7 @@ module mc_unit #(
     wire [PX_C-1:0]     cr_h_out, cr_v_out, cr_hv_out;
 
     hpel_filter_chroma #(.PIXEL_WIDTH(PIXEL_WIDTH), .BLK_SIZE(BLK_C)) u_filt_cr (
+        .depth_code(depth_code),
         .clk         (clk),
         .rst_n       (rst_n),
         .valid_in    (cr_filt_valid_in),

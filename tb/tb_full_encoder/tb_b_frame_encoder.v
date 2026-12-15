@@ -14,6 +14,22 @@
 `include "parameter_pkg.vh"
 
 module tb_b_frame_encoder;
+    `ifdef EXTENDED_PROFILE
+    localparam EXTENDED = 1;
+    `else
+    localparam EXTENDED = 0;
+    `endif
+    localparam PIXEL_WIDTH = EXTENDED ? 12 : 10;
+    reg [7:0] act_format;
+    integer sample_depth;
+
+    task automatic write_sample(input integer fd, input [PIXEL_WIDTH-1:0] pel);
+        begin
+            $fwrite(fd, "%c", pel[7:0]);
+            if (sample_depth != 8)
+                $fwrite(fd, "%c", {{(16-PIXEL_WIDTH){1'b0}},pel[PIXEL_WIDTH-1:8]});
+        end
+    endtask
 
     reg clk;
     reg rst_n;
@@ -37,9 +53,9 @@ module tb_b_frame_encoder;
 
     reg         in_valid;
     wire        in_ready;
-    reg  [`PIXEL_WIDTH-1:0] in_pixel_y;
-    reg  [`PIXEL_WIDTH-1:0] in_pixel_u;
-    reg  [`PIXEL_WIDTH-1:0] in_pixel_v;
+    reg  [PIXEL_WIDTH-1:0] in_pixel_y;
+    reg  [PIXEL_WIDTH-1:0] in_pixel_u;
+    reg  [PIXEL_WIDTH-1:0] in_pixel_v;
 
     wire        out_valid;
     reg         out_ready;
@@ -201,11 +217,6 @@ module tb_b_frame_encoder;
     localparam FRAME_PIXELS_C  = (TB_WIDTH / 2) * (TB_HEIGHT / 2);
     localparam CHROMA_WIDTH    = TB_WIDTH / 2;
     localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
-    `ifdef EXTENDED_PROFILE
-    localparam EXTENDED = 1;
-    `else
-    localparam EXTENDED = 0;
-    `endif
     localparam MAX_CTUS = ((TB_WIDTH + 63) / 64) * ((TB_HEIGHT + 63) / 64);
     localparam DRAM_WORDS = (24 * TB_WIDTH * TB_HEIGHT + MAX_CTUS * (EXTENDED ? 589824 : 294912)) / 32;
     wire [32:0] memory_end;
@@ -377,7 +388,7 @@ module tb_b_frame_encoder;
     always @(posedge clk) if (uut.trigger_leaf_cu && tb_cu_mode_wpp!=0)
         $display("P6_CU pcm=%b bypass=%b size=%0d",uut.leaf_pcm,uut.leaf_bypass,uut.cu_size);
     always @(posedge clk) if (uut.ctu_read_limit_error)
-        $fatal(1,"Main10 coding_tree_unit read budget exceeded");
+        $fatal(1,"coding_tree_unit read budget exceeded");
     // Independent byte oracle observes raw arithmetic output before staging.
     always @(posedge clk) if (uut.framed) begin
         if (uut.cabac_out_valid && uut.stage_ready) $display("P6_BYTE %02h",uut.cabac_out_byte);
@@ -480,7 +491,7 @@ module tb_b_frame_encoder;
         .status_vbv_fullness_pct(),
         .cfg_frame_width(act_w),
         .cfg_frame_height(act_h),
-        .cfg_format(8'h05),
+        .cfg_format(act_format),
         .active_memory_end(memory_end),
         .segment_overflow(segment_overflow)
     );
@@ -614,19 +625,19 @@ module tb_b_frame_encoder;
 `endif
 
     // Video Memory
-    reg [`PIXEL_WIDTH-1:0] foreman_mem_y [0:TOTAL_FRAMES*FRAME_PIXELS_Y-1];
-    reg [`PIXEL_WIDTH-1:0] foreman_mem_u [0:TOTAL_FRAMES*FRAME_PIXELS_C-1];
-    reg [`PIXEL_WIDTH-1:0] foreman_mem_v [0:TOTAL_FRAMES*FRAME_PIXELS_C-1];
+    reg [PIXEL_WIDTH-1:0] foreman_mem_y [0:TOTAL_FRAMES*FRAME_PIXELS_Y-1];
+    reg [PIXEL_WIDTH-1:0] foreman_mem_u [0:TOTAL_FRAMES*FRAME_PIXELS_C-1];
+    reg [PIXEL_WIDTH-1:0] foreman_mem_v [0:TOTAL_FRAMES*FRAME_PIXELS_C-1];
 
     // Hardware Reconstructed Frame Capture (Post-Deblock)
-    reg [`PIXEL_WIDTH-1:0] hw_recon_y  [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_Y-1];
-    reg [`PIXEL_WIDTH-1:0] hw_recon_cb [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
-    reg [`PIXEL_WIDTH-1:0] hw_recon_cr [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
+    reg [PIXEL_WIDTH-1:0] hw_recon_y  [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_Y-1];
+    reg [PIXEL_WIDTH-1:0] hw_recon_cb [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
+    reg [PIXEL_WIDTH-1:0] hw_recon_cr [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
 
     // Hardware Reconstructed Frame Capture (Pre-Deblock / Raw Recon)
-    reg [`PIXEL_WIDTH-1:0] hw_pre_recon_y  [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_Y-1];
-    reg [`PIXEL_WIDTH-1:0] hw_pre_recon_cb [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
-    reg [`PIXEL_WIDTH-1:0] hw_pre_recon_cr [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
+    reg [PIXEL_WIDTH-1:0] hw_pre_recon_y  [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_Y-1];
+    reg [PIXEL_WIDTH-1:0] hw_pre_recon_cb [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
+    reg [PIXEL_WIDTH-1:0] hw_pre_recon_cr [0:TOTAL_FRAMES-1][0:FRAME_PIXELS_C-1];
 
     // File Output Stream
     integer fd_out;
@@ -634,6 +645,11 @@ module tb_b_frame_encoder;
     integer lx, ly, fx, fy, cx, cy, fcx, fcy;
     integer hi_init, hf_init, tmp_flag;
     initial begin
+        if (!$value$plusargs("FORMAT=%h", act_format)) act_format = 8'h05;
+        if ((!EXTENDED && act_format != 5) ||
+            (act_format != 1 && act_format != 5 && act_format != 9))
+            $fatal(1, "Unsupported video format %h", act_format);
+        sample_depth = 8 + 2 * act_format[3:2];
         if (!$value$plusargs("ACTIVE_W=%d", act_w)) act_w = TB_WIDTH[11:0];
         if (!$value$plusargs("ACTIVE_H=%d", act_h)) act_h = TB_HEIGHT[11:0];
         if (!$value$plusargs("FRAMES=%d", act_frames)) act_frames = TOTAL_FRAMES[15:0];
@@ -672,14 +688,14 @@ module tb_b_frame_encoder;
 
         for (hf_init = 0; hf_init < act_frames; hf_init = hf_init + 1) begin
             for (hi_init = 0; hi_init < act_pixels_y; hi_init = hi_init + 1) begin
-                hw_recon_y[hf_init][hi_init] = `MID_GRAY_SAMPLE;
-                hw_pre_recon_y[hf_init][hi_init] = `MID_GRAY_SAMPLE;
+                hw_recon_y[hf_init][hi_init] = (1 << (sample_depth-1));
+                hw_pre_recon_y[hf_init][hi_init] = (1 << (sample_depth-1));
             end
             for (hi_init = 0; hi_init < act_pixels_c; hi_init = hi_init + 1) begin
-                hw_recon_cb[hf_init][hi_init] = `MID_GRAY_SAMPLE;
-                hw_recon_cr[hf_init][hi_init] = `MID_GRAY_SAMPLE;
-                hw_pre_recon_cb[hf_init][hi_init] = `MID_GRAY_SAMPLE;
-                hw_pre_recon_cr[hf_init][hi_init] = `MID_GRAY_SAMPLE;
+                hw_recon_cb[hf_init][hi_init] = (1 << (sample_depth-1));
+                hw_recon_cr[hf_init][hi_init] = (1 << (sample_depth-1));
+                hw_pre_recon_cb[hf_init][hi_init] = (1 << (sample_depth-1));
+                hw_pre_recon_cr[hf_init][hi_init] = (1 << (sample_depth-1));
             end
         end
 
@@ -692,8 +708,8 @@ module tb_b_frame_encoder;
         total_frames = act_frames;
         in_valid   = 0;
         in_pixel_y = 0;
-        in_pixel_u = `MID_GRAY_SAMPLE;
-        in_pixel_v = `MID_GRAY_SAMPLE;
+        in_pixel_u = (1 << (sample_depth-1));
+        in_pixel_v = (1 << (sample_depth-1));
         out_ready  = 1;
 
         @(posedge rst_n);
@@ -706,7 +722,7 @@ module tb_b_frame_encoder;
         end
 
         $display("[%0t] Starting B-Frame & Multi-CTU Encoder with Real Video (%0dx%0d %0db, %0d Frames, %0d CTUs/frame)...",
-                 $time, act_w, act_h, `PIXEL_WIDTH, act_frames, act_total_ctus);
+                 $time, act_w, act_h, sample_depth, act_frames, act_total_ctus);
         @(posedge clk);
         encode_start <= 1'b1;
         total_frames <= act_frames;
@@ -1028,13 +1044,13 @@ module tb_b_frame_encoder;
             fd_hw = $fopen(str_out_yuv, "wb");
             for (h_f = 0; h_f < act_frames; h_f = h_f + 1) begin
                 for (h_i = 0; h_i < act_pixels_y; h_i = h_i + 1) begin
-                    $fwrite(fd_hw, "%c%c", hw_recon_y[h_f][h_i][7:0], {6'd0, hw_recon_y[h_f][h_i][9:8]});
+                    write_sample(fd_hw, hw_recon_y[h_f][h_i]);
                 end
                 for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
-                    $fwrite(fd_hw, "%c%c", hw_recon_cb[h_f][h_i][7:0], {6'd0, hw_recon_cb[h_f][h_i][9:8]});
+                    write_sample(fd_hw, hw_recon_cb[h_f][h_i]);
                 end
                 for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
-                    $fwrite(fd_hw, "%c%c", hw_recon_cr[h_f][h_i][7:0], {6'd0, hw_recon_cr[h_f][h_i][9:8]});
+                    write_sample(fd_hw, hw_recon_cr[h_f][h_i]);
                 end
             end
             $fclose(fd_hw);
@@ -1044,13 +1060,13 @@ module tb_b_frame_encoder;
             fd_hw = $fopen(str_out_pre_yuv, "wb");
             for (h_f = 0; h_f < act_frames; h_f = h_f + 1) begin
                 for (h_i = 0; h_i < act_pixels_y; h_i = h_i + 1) begin
-                    $fwrite(fd_hw, "%c%c", hw_pre_recon_y[h_f][h_i][7:0], {6'd0, hw_pre_recon_y[h_f][h_i][9:8]});
+                    write_sample(fd_hw, hw_pre_recon_y[h_f][h_i]);
                 end
                 for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
-                    $fwrite(fd_hw, "%c%c", hw_pre_recon_cb[h_f][h_i][7:0], {6'd0, hw_pre_recon_cb[h_f][h_i][9:8]});
+                    write_sample(fd_hw, hw_pre_recon_cb[h_f][h_i]);
                 end
                 for (h_i = 0; h_i < act_pixels_c; h_i = h_i + 1) begin
-                    $fwrite(fd_hw, "%c%c", hw_pre_recon_cr[h_f][h_i][7:0], {6'd0, hw_pre_recon_cr[h_f][h_i][9:8]});
+                    write_sample(fd_hw, hw_pre_recon_cr[h_f][h_i]);
                 end
             end
             $fclose(fd_hw);

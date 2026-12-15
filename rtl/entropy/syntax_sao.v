@@ -9,6 +9,7 @@ module syntax_sao #(
     parameter CTX_ID_W = 8
 )(
     input  wire        clk,
+    input  wire [1:0] depth_code,
     input  wire        rst_n,
 
     input  wire [5:0]  ctu_x,       // CTU column index
@@ -32,6 +33,9 @@ module syntax_sao #(
     output reg                  bin_is_ep,
     input  wire                 bin_rdy
 );
+    // At 8 bits, 7 is represented by seven ones, without a stop bit.
+    wire short_unary = (depth_code === 2'd0);
+
 
     localparam S_IDLE        = 4'd0;
     localparam S_MERGE_LEFT  = 4'd1;
@@ -198,12 +202,11 @@ module syntax_sao #(
                         // Emit all 4 truncated unary absolute offsets first
                         bin_valid <= 1'b1;
                         bin_is_ep <= 1'b1;
-                        if (tr_count < abs_offset) begin
+                        if (tr_count < abs_offset && !(short_unary && tr_count == 6)) begin
                             bin_value <= 1'b1;
                             tr_count  <= tr_count + 5'd1;
                         end else begin
-                            if (tr_count < 5'd31) bin_value <= 1'b0;
-                            else                  bin_value <= 1'b1; // maxSymbol reached
+                            bin_value <= (tr_count < abs_offset);
                             tr_count  <= 5'd0;
                             if (cur_cat == 3'd3) begin
                                 cur_cat <= 3'd0;

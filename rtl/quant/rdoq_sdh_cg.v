@@ -19,6 +19,7 @@ module rdoq_sdh_cg (
     input  wire         rst_n,
 
     // TU control (pulse tu_start before streaming each TU)
+    input  wire [1:0]   depth_code,
     input  wire         tu_start,
     input  wire [1:0]   slice_type,       // 0=B, 1=P, 2=I
     input  wire [1:0]   tu_comp,          // 0=Y, 1=Cb, 2=Cr
@@ -184,72 +185,19 @@ module rdoq_sdh_cg (
     reg [3:0]  sdh_best_pos;
     reg signed [1:0]  sdh_best_chg;
 
-    wire cb_off_known = (^cb_qp_offset === 1'b0) || (^cb_qp_offset === 1'b1);
-    wire cr_off_known = (^cr_qp_offset === 1'b0) || (^cr_qp_offset === 1'b1);
-    wire signed [5:0] eff_cb_off = cb_off_known ? cb_qp_offset : 6'sd0;
-    wire signed [5:0] eff_cr_off = cr_off_known ? cr_qp_offset : 6'sd0;
-
-    wire       out_stall = out_valid && !out_ready;
-    assign     busy      = (bank_full != 2'b00) || (state != S_PROC_IDLE) || out_valid || (cap_ptr != 3'd0);
-
-    // Table 8-10 Chroma QP map & QP%6 LUT for normalized lambda
-    function automatic [5:0] map_chroma_qp;
-        input [5:0] qp_y;
-        begin
-            if      (qp_y < 6'd30)                    map_chroma_qp = qp_y;
-            else if (qp_y <= 6'd33)                   map_chroma_qp = qp_y - 6'd1;
-            else if (qp_y == 6'd34 || qp_y == 6'd35)  map_chroma_qp = 6'd33;
-            else if (qp_y == 6'd36 || qp_y == 6'd37)  map_chroma_qp = 6'd34;
-            else if (qp_y == 6'd38 || qp_y == 6'd39)  map_chroma_qp = 6'd35;
-            else if (qp_y == 6'd40 || qp_y == 6'd41)  map_chroma_qp = 6'd36;
-            else if (qp_y == 6'd42 || qp_y == 6'd43)  map_chroma_qp = 6'd37;
-            else                                      map_chroma_qp = qp_y - 6'd6;
-        end
-    endfunction
+    wire out_stall = out_valid && !out_ready;
+    assign busy = (bank_full != 2'b00) || (state != S_PROC_IDLE) || out_valid || (cap_ptr != 3'd0);
+    wire [2:0] qp_mod6;
+    quant_parameters u_parameters (
+        .depth_code(depth_code), .tu_comp(tu_comp), .qp(qp),
+        .cb_qp_offset(cb_qp_offset), .cr_qp_offset(cr_qp_offset),
+        .sample_depth(), .qp_prime(), .qp_per(), .qp_rem(qp_mod6)
+    );
 
     function automatic [11:0] get_lambda_q2;
         input [1:0] sl_type;
-        input [5:0] qp_in_f;
-        input [1:0] comp_in_f;
-        input signed [5:0] cb_off_f;
-        input signed [5:0] cr_off_f;
-        reg signed [5:0] ch_off;
-        reg signed [7:0] qpi_r;
-        reg signed [7:0] qpi_c;
-        reg signed [7:0] base_q;
-        reg [5:0] eqp_bd;
-        reg [2:0] qmod6;
+        input [2:0] qmod6;
         begin
-            if (comp_in_f == 2'd0) begin
-                eqp_bd = qp_in_f + 6'd12;
-            end else begin
-                ch_off = (comp_in_f == 2'd1) ? cb_off_f : cr_off_f;
-                qpi_r  = $signed({2'b00, qp_in_f}) + $signed({{2{ch_off[5]}}, ch_off});
-                if      (qpi_r < -8'sd12) qpi_c = -8'sd12;
-                else if (qpi_r > 8'sd57)  qpi_c = 8'sd57;
-                else                      qpi_c = qpi_r;
-
-                if (qpi_c < 8'sd0)
-                    base_q = qpi_c + 8'sd12;
-                else
-                    base_q = $signed({2'b00, map_chroma_qp(qpi_c[5:0])}) + 8'sd12;
-
-                if      (base_q < 8'sd0)  eqp_bd = 6'd0;
-                else if (base_q > 8'sd63) eqp_bd = 6'd63;
-                else                      eqp_bd = base_q[5:0];
-            end
-
-            if      (eqp_bd >= 6'd60) qmod6 = eqp_bd - 6'd60;
-            else if (eqp_bd >= 6'd54) qmod6 = eqp_bd - 6'd54;
-            else if (eqp_bd >= 6'd48) qmod6 = eqp_bd - 6'd48;
-            else if (eqp_bd >= 6'd42) qmod6 = eqp_bd - 6'd42;
-            else if (eqp_bd >= 6'd36) qmod6 = eqp_bd - 6'd36;
-            else if (eqp_bd >= 6'd30) qmod6 = eqp_bd - 6'd30;
-            else if (eqp_bd >= 6'd24) qmod6 = eqp_bd - 6'd24;
-            else if (eqp_bd >= 6'd18) qmod6 = eqp_bd - 6'd18;
-            else if (eqp_bd >= 6'd12) qmod6 = eqp_bd - 6'd12;
-            else if (eqp_bd >= 6'd6)  qmod6 = eqp_bd - 6'd6;
-            else                      qmod6 = eqp_bd[2:0];
             case (sl_type)
                 2'd2: begin // I-slice (c = 0.57)
                     case (qmod6)
@@ -487,7 +435,7 @@ module rdoq_sdh_cg (
             tu_size_log2_r       <= tu_size_log2;
             qp_r                 <= qp;
             is_intra_r           <= is_intra;
-            lambda_q2_r          <= get_lambda_q2(slice_type, qp, tu_comp, eff_cb_off, eff_cr_off);
+            lambda_q2_r          <= get_lambda_q2(slice_type, qp_mod6);
             state                <= S_PROC_IDLE;
             found_last_cg        <= 1'b0;
             cg_has_nz            <= 1'b0;

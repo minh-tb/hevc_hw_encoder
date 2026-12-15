@@ -16,13 +16,14 @@ def metric(text, name):
     return float(fields[0]), int(fields[3])
 
 
-def check(snapshot, reference=False):
+def check(snapshot, reference=False, *, extended=False):
+    top = "hevc_encoder_v2_axi_top" if extended else "hevc_encoder_axi_top"
     reports = snapshot / "synth/vivado_output"
     raw = (snapshot / "console.txt").read_bytes()
     log = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "utf-8-sig", errors="replace")
-    command = "synth_design -top hevc_encoder_axi_top -part xczu7ev-ffvc1156-2-e -mode out_of_context"
+    command = f"synth_design -top {top} -part xczu7ev-ffvc1156-2-e -mode out_of_context"
     if command not in log or "Vivado Synthesis Flow Completed Successfully!" not in log:
-        raise ValueError("Incomplete or incorrect Main10 OOC run")
+        raise ValueError("Incomplete or incorrect wrapper OOC run")
     if re.search(r"(?mi)^\s*(?:ERROR|CRITICAL WARNING):|multi-driven net|\[Device 21-9575\]", log):
         raise ValueError("Synthesis error, critical warning, multiple drivers or license rejection")
     for key, expected in (("WIDTH", 1920), ("HEIGHT", 1080)):
@@ -39,7 +40,7 @@ def check(snapshot, reference=False):
     timing_path = reports / "timing_summary_synth.rpt"
     timing = timing_path.read_text(errors="replace")
     for report in (flat, hier, timing):
-        if not re.search(r"\| Design\s+: hevc_encoder_axi_top\s*\n", report) or "xczu7ev-ffvc1156" not in report:
+        if not re.search(rf"\| Design\s+: {top}\s*\n", report) or "xczu7ev-ffvc1156" not in report:
             raise ValueError("Report for unexpected device or top")
     resources = {}
     for name in ("CLB LUTs", "CLB Registers", "Register as Latch", "Block RAM Tile", "URAM", "DSPs"):
@@ -50,14 +51,19 @@ def check(snapshot, reference=False):
         cells = [field.strip() for field in row.strip().strip("|").split("|")]
         if len(cells) == 11 and cells[9].isdigit() and (int(cells[9]) or "cabac_record_buffer" in cells[1]):
             print(f"{cells[0]} {cells[1]} BRAM36={cells[7]} BRAM18={cells[8]} URAM={cells[9]}")
-    if resources["Register as Latch"]["used"] or any(value["free"] < 0 for value in resources.values()):
-        raise ValueError("Latch inferred or device capacity exceeded")
-    check_setup(timing_path)
+    if resources["Register as Latch"]["used"]:
+        raise ValueError("Latch inferred")
+    if any(value["free"] < 0 for value in resources.values()):
+        if not extended:
+            raise ValueError("Main10 device capacity exceeded")
+        print("v2 exceeds the target device capacity")
+    check_setup(timing_path, extended=extended)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--reference", action="store_true", help="Allow the pre-change RTL archive")
+    parser.add_argument("--extended", action="store_true", help="Characterize the v2 wrapper at 150 MHz")
     args = parser.parse_args()
-    check(args.snapshot, args.reference)
+    check(args.snapshot, args.reference, extended=args.extended)

@@ -19,9 +19,11 @@
 `include "parameter_pkg.vh"
 
 module sao_top #(
-    parameter SINGLE_PORT_BRAM_MODE = 0
+    parameter SINGLE_PORT_BRAM_MODE = 0,
+    parameter PIXEL_WIDTH = 10
 )(
     input  wire         clk,
+    input  wire [1:0] depth_code,
     input  wire         rst_n,
 
     // CTU control
@@ -47,7 +49,7 @@ module sao_top #(
     output reg  [1:0]   pix_rd_comp,
     input  wire         pix_resp_valid,
     output wire         pix_resp_ready,
-    input  wire [`PIXEL_WIDTH-1:0] pix_resp_data,
+    input  wire [PIXEL_WIDTH-1:0] pix_resp_data,
 
     // Neighbour reads (EO only — n0 and n1)
     output reg          n0_rd_valid,
@@ -57,7 +59,7 @@ module sao_top #(
     output reg  [1:0]   n0_rd_comp,
     input  wire         n0_resp_valid,
     output wire         n0_resp_ready,
-    input  wire [`PIXEL_WIDTH-1:0] n0_resp_data,
+    input  wire [PIXEL_WIDTH-1:0] n0_resp_data,
 
     output reg          n1_rd_valid,
     input  wire         n1_rd_ready,
@@ -66,7 +68,7 @@ module sao_top #(
     output reg  [1:0]   n1_rd_comp,
     input  wire         n1_resp_valid,
     output wire         n1_resp_ready,
-    input  wire [`PIXEL_WIDTH-1:0] n1_resp_data,
+    input  wire [PIXEL_WIDTH-1:0] n1_resp_data,
 
     // Pixel write (back to frame buffer)
     output reg          pix_wr_valid,
@@ -74,10 +76,11 @@ module sao_top #(
     output reg  [5:0]   pix_wr_x,
     output reg  [5:0]   pix_wr_y,
     output reg  [1:0]   pix_wr_comp,
-    output wire [`PIXEL_WIDTH-1:0] pix_wr_data,
+    output wire [PIXEL_WIDTH-1:0] pix_wr_data,
 
     output reg          ctu_done
 );
+
 
     //-------------------------------------------------------------------------
     // FSM States
@@ -141,23 +144,24 @@ module sao_top #(
          (cur_abs_x == 12'd0 || cur_abs_y == 12'd0 || cur_abs_x == max_pic_x || cur_abs_y == max_pic_y));
 
     // Internal Row & Neighbor Buffers for 2-Phase Single-Port BRAM (Safeguard 4)
-    reg [9:0] pre_sao_row_buf [0:63];
-    reg [9:0] cur_row_left;
-    reg [9:0] prev_row_left_d;
-    reg [9:0] c_pix;
-    reg [9:0] n0_pix;
-    reg [9:0] n1_pix;
+    reg [PIXEL_WIDTH-1:0] pre_sao_row_buf [0:63];
+    reg [PIXEL_WIDTH-1:0] cur_row_left;
+    reg [PIXEL_WIDTH-1:0] prev_row_left_d;
+    reg [PIXEL_WIDTH-1:0] c_pix;
+    reg [PIXEL_WIDTH-1:0] n0_pix;
+    reg [PIXEL_WIDTH-1:0] n1_pix;
 
     // Sub-module instances
     reg         eo_in_valid;
     wire        eo_in_ready, eo_out_valid;
-    wire [`PIXEL_WIDTH-1:0] eo_pixel_out;
+    wire [PIXEL_WIDTH-1:0] eo_pixel_out;
 
-    wire [`PIXEL_WIDTH-1:0] eo_in_pix_mux = (SINGLE_PORT_BRAM_MODE == 1) ? c_pix : pix_resp_data;
-    wire [`PIXEL_WIDTH-1:0] eo_n0_mux     = eo_pic_boundary ? eo_in_pix_mux : ((SINGLE_PORT_BRAM_MODE == 1) ? n0_pix : n0_resp_data);
-    wire [`PIXEL_WIDTH-1:0] eo_n1_mux     = eo_pic_boundary ? eo_in_pix_mux : n1_resp_data;
+    wire [PIXEL_WIDTH-1:0] eo_in_pix_mux = (SINGLE_PORT_BRAM_MODE == 1) ? c_pix : pix_resp_data;
+    wire [PIXEL_WIDTH-1:0] eo_n0_mux     = eo_pic_boundary ? eo_in_pix_mux : ((SINGLE_PORT_BRAM_MODE == 1) ? n0_pix : n0_resp_data);
+    wire [PIXEL_WIDTH-1:0] eo_n1_mux     = eo_pic_boundary ? eo_in_pix_mux : n1_resp_data;
 
-    sao_edge_offset u_sao_eo (
+    sao_edge_offset #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_sao_eo (
+        .depth_code(depth_code),
         .clk        (clk),
         .rst_n      (rst_n),
         .edge_type  (cur_eo_class),
@@ -176,9 +180,10 @@ module sao_top #(
 
     reg         bo_in_valid;
     wire        bo_in_ready, bo_out_valid;
-    wire [`PIXEL_WIDTH-1:0] bo_pixel_out;
+    wire [PIXEL_WIDTH-1:0] bo_pixel_out;
 
-    sao_band_offset u_sao_bo (
+    sao_band_offset #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_sao_bo (
+        .depth_code(depth_code),
         .clk        (clk),
         .rst_n      (rst_n),
         .band_position(cur_band_pos),
@@ -195,10 +200,10 @@ module sao_top #(
 
 
 
-    reg [`PIXEL_WIDTH-1:0] pix_wr_data_r;
+    reg [PIXEL_WIDTH-1:0] pix_wr_data_r;
     wire [1:0] wr_sao_type = (p_comp_q1 == 2'd0) ? sao_type[1:0] :
                              (p_comp_q1 == 2'd1) ? sao_type[3:2] : sao_type[5:4];
-    wire [`PIXEL_WIDTH-1:0] pix_wr_data_fast = (wr_sao_type == 2'd1) ? eo_pixel_out :
+    wire [PIXEL_WIDTH-1:0] pix_wr_data_fast = (wr_sao_type == 2'd1) ? eo_pixel_out :
                                                (wr_sao_type == 2'd2) ? bo_pixel_out : c_pix;
     assign pix_wr_data = (SINGLE_PORT_BRAM_MODE == 1) ? pix_wr_data_fast : pix_wr_data_r;
 
@@ -213,7 +218,7 @@ module sao_top #(
             n0_rd_valid   <= 1'b0;
             n1_rd_valid   <= 1'b0;
             pix_wr_valid  <= 1'b0;
-            pix_wr_data_r <= {`PIXEL_WIDTH{1'b0}};
+            pix_wr_data_r <= {PIXEL_WIDTH{1'b0}};
             eo_in_valid  <= 1'b0;
             bo_in_valid  <= 1'b0;
             p_x_q1       <= 6'd0;

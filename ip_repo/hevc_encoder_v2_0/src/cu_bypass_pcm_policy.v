@@ -9,16 +9,17 @@
 // coefficient coding.
 //=============================================================================
 
-module cu_bypass_pcm_policy (
+module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
+    input  wire [1:0]  depth_code,
     input  wire        clk,
     input  wire        rst_n,
     input  wire        load,
     input  wire        wr_bank,
     input  wire        rd_bank,
     input  wire [11:0] wr_addr,
-    input  wire [9:0]  y_in,
-    input  wire [9:0]  u_in,
-    input  wire [9:0]  v_in,
+    input  wire [PIXEL_WIDTH-1:0]  y_in,
+    input  wire [PIXEL_WIDTH-1:0]  u_in,
+    input  wire [PIXEL_WIDTH-1:0]  v_in,
     input  wire        request,
     input  wire        accept,
     input  wire        exact,
@@ -34,15 +35,15 @@ module cu_bypass_pcm_policy (
     output reg         use_bypass,
     output wire        valid,
     output wire        last,
-    output wire [9:0]  pel,
+    output wire [PIXEL_WIDTH-1:0]  pel,
     output reg  [5:0]  x,
     output reg  [5:0]  y,
     output reg  [1:0]  comp
 );
 
-    (* ram_style = "block" *) reg [9:0] lum [0:8191];
-    (* ram_style = "block" *) reg [9:0] cb  [0:2047];
-    (* ram_style = "block" *) reg [9:0] cr  [0:2047];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] lum [0:8191];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cb  [0:2047];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cr  [0:2047];
 
     localparam [3:0]
         IDLE     = 4'd0,
@@ -59,7 +60,7 @@ module cu_bypass_pcm_policy (
     reg [5:0] sx, sy, xx, yy, side;
     reg       bank;
     reg [1:0] plane;
-    reg [9:0] ly, lu, lv, prev;
+    reg [PIXEL_WIDTH-1:0] ly, lu, lv, prev;
     reg       vld, first, eoc;
 
     wire       scanning = (state == SCAN) || (state == RAW);
@@ -90,11 +91,14 @@ module cu_bypass_pcm_policy (
     assign last    = valid && eoc;
     assign decided = (state == HOLD);
 
-    wire [9:0] predictor = first ? 10'd512 : prev;
-    wire [9:0] mag       = (pel > predictor) ? (pel - predictor) : (predictor - pel);
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [PIXEL_WIDTH-1:0] midpoint = 1'b1 << (sample_depth-1'b1);
+    wire [PIXEL_WIDTH-1:0] predictor = first ? midpoint : prev;
+    wire [PIXEL_WIDTH-1:0] mag       = (pel > predictor) ? (pel - predictor) : (predictor - pel);
 
     function automatic [4:0] rate;
-        input [9:0] z;
+        input [PIXEL_WIDTH-1:0] z;
         // Signed residual estimate including significance and sign.
         begin
             if      (z == 0)   rate = 5'd1;
@@ -107,29 +111,31 @@ module cu_bypass_pcm_policy (
             else if (z < 128)  rate = 5'd11;
             else if (z < 256)  rate = 5'd13;
             else if (z < 512)  rate = 5'd15;
-            else               rate = 5'd17;
+            else if (z < 1024) rate = 5'd17;
+            else if (z < 2048) rate = 5'd19;
+            else               rate = 5'd21;
         end
     endfunction
 
     reg  [3:0]        shift;
     reg  [27:0]       lam;
     reg  [15:0]       raw_bits, normal_bits, exact_bits;
-    reg  [31:0]       distortion;
+    reg  [35:0]       distortion;
     reg  [47:0]       normal_cost, exact_cost, pcm_cost;
 
     // Keep BRAM read, magnitude, quantization and the DSP multiply on
     // separate cycles. Only the cost scan enters this pipeline.
     reg  [2:0]        cost_valid, cost_last;
-    reg  [9:0]        magnitude, delayed_mag;
-    reg  [10:0]       rounded;
-    reg signed [10:0] error;
-    reg  [21:0]       square;
+    reg  [PIXEL_WIDTH-1:0]        magnitude, delayed_mag;
+    reg  [PIXEL_WIDTH:0]       rounded;
+    reg signed [PIXEL_WIDTH:0] error;
+    reg  [2*PIXEL_WIDTH+1:0]       square;
     reg  [4:0]        normal_rate, exact_rate;
     reg  [47:0]       normal_product;
 
-    wire [10:0] step      = 11'd1 << shift;
-    wire [10:0] half_step = step >> 1;
-    wire [10:0] biased    = {1'b0, magnitude} + half_step;
+    wire [PIXEL_WIDTH:0] step      = 11'd1 << shift;
+    wire [PIXEL_WIDTH:0] half_step = step >> 1;
+    wire [PIXEL_WIDTH:0] biased    = {1'b0, magnitude} + half_step;
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -144,7 +150,7 @@ module cu_bypass_pcm_policy (
         rounded     <= biased >> shift;
         // Centered remainder equals the negative of reconstruction error.
         error       <= $signed(biased & (step - 1'b1)) - $signed(half_step);
-        normal_rate <= rate(rounded[9:0]);
+        normal_rate <= rate(rounded[PIXEL_WIDTH-1:0]);
         exact_rate  <= rate(delayed_mag);
         square      <= error * error;
     end
@@ -193,10 +199,10 @@ module cu_bypass_pcm_policy (
                         shift <= qp / 6 + 1;
                         lam  <= lambda;
                         // Include flag, termination and alignment budget.
-                        raw_bits    <= ((size == 7'd32) ? 16'd15360 : (size == 7'd16) ? 16'd3840 : 16'd960) + 16'd16;
+                        raw_bits    <= ((size == 7'd32) ? 16'd1536 : (size == 7'd16) ? 16'd384 : 16'd96) * sample_depth + 16'd16;
                         normal_bits <= 16'd12;
                         exact_bits  <= 16'd13;
-                        distortion  <= 32'd0;
+                        distortion  <= 36'd0;
                         state       <= SCAN;
                     end
                 end
@@ -213,7 +219,7 @@ module cu_bypass_pcm_policy (
                     state          <= ADD_COST;
                 end
                 ADD_COST: begin
-                    normal_cost <= ({16'd0, distortion} << 8) + normal_product;
+                    normal_cost <= ({12'd0, distortion} << 8) + normal_product;
                     state       <= SELECT;
                 end
                 SELECT: begin

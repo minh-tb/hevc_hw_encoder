@@ -54,6 +54,7 @@ module fwd_quant #(
 
     // QP input — fixed at QP_DEFAULT=32 when MaxDeltaQP=0
     // Accept as port for future delta-QP extension
+    input  wire [1:0]   depth_code,
     input  wire         tq_bypass,
     input  wire [5:0]   qp,                     // 0..51
     input  wire [1:0]   tu_comp,                // 0=Y, 1=Cb, 2=Cr
@@ -101,86 +102,18 @@ module fwd_quant #(
         endcase
     endfunction
 
-    //-------------------------------------------------------------------------
-    // HEVC Table 8-10 Extended Chroma QP Mapping & Main10 QpParam
-    //-------------------------------------------------------------------------
-    function automatic [5:0] chroma_qp_map;
-        input [5:0] qp_y;
-        begin
-            if      (qp_y < 30)  chroma_qp_map = qp_y;
-            else if (qp_y == 30) chroma_qp_map = 29;
-            else if (qp_y == 31) chroma_qp_map = 30;
-            else if (qp_y == 32) chroma_qp_map = 31;
-            else if (qp_y == 33) chroma_qp_map = 32;
-            else if (qp_y == 34) chroma_qp_map = 33;
-            else if (qp_y == 35) chroma_qp_map = 33;
-            else if (qp_y == 36) chroma_qp_map = 34;
-            else if (qp_y == 37) chroma_qp_map = 34;
-            else if (qp_y == 38) chroma_qp_map = 35;
-            else if (qp_y == 39) chroma_qp_map = 35;
-            else if (qp_y == 40) chroma_qp_map = 36;
-            else if (qp_y == 41) chroma_qp_map = 36;
-            else if (qp_y == 42) chroma_qp_map = 37;
-            else if (qp_y == 43) chroma_qp_map = 37;
-            // HEVC Table 8-10: for qPi 44..57, QpC = qPi - 6
-            else                 chroma_qp_map = qp_y - 6'd6;
-        end
-    endfunction
-
     localparam QUANT_SHIFT          = 14;
     localparam MAX_TR_DYNAMIC_RANGE = 15;
-    localparam BIT_DEPTH_ADJ        = (`BIT_DEPTH > 8) ? (`BIT_DEPTH - 8) : 0;
-    localparam integer QP_BD_OFF_C  = 6 * BIT_DEPTH_ADJ;
-
-    wire cb_off_known = (^cb_qp_offset === 1'b0) || (^cb_qp_offset === 1'b1);
-    wire cr_off_known = (^cr_qp_offset === 1'b0) || (^cr_qp_offset === 1'b1);
-    wire signed [5:0] eff_cb_off = cb_off_known ? cb_qp_offset : 6'sd0;
-    wire signed [5:0] eff_cr_off = cr_off_known ? cr_qp_offset : 6'sd0;
-    wire signed [5:0] act_ch_off = (tu_comp == 2'd1) ? eff_cb_off :
-                                   (tu_comp == 2'd2) ? eff_cr_off : 6'sd0;
-
-    reg signed [7:0] qpi_raw_s;
-    reg signed [7:0] qpi_clip_s;
-    reg signed [7:0] base_qp_s;
-    reg        [5:0] qp_bd_eff;
-    reg        [4:0] cQP_per;
-    reg        [2:0] qp_mod6;
-
-    always @(*) begin
-        if (tu_comp == 2'd0) begin
-            qpi_raw_s  = 8'sd0;
-            qpi_clip_s = 8'sd0;
-            base_qp_s  = $signed({2'b00, qp}) + $signed(QP_BD_OFF_C);
-        end else begin
-            qpi_raw_s  = $signed({2'b00, qp}) + $signed({{2{act_ch_off[5]}}, act_ch_off});
-            if      (qpi_raw_s < -$signed(QP_BD_OFF_C)) qpi_clip_s = -$signed(QP_BD_OFF_C);
-            else if (qpi_raw_s > 8'sd57)                qpi_clip_s = 8'sd57;
-            else                                        qpi_clip_s = qpi_raw_s;
-
-            if (qpi_clip_s < 8'sd0)
-                base_qp_s = qpi_clip_s + $signed(QP_BD_OFF_C);
-            else
-                base_qp_s = $signed({2'b00, chroma_qp_map(qpi_clip_s[5:0])}) + $signed(QP_BD_OFF_C);
-        end
-
-        if      (base_qp_s < 8'sd0)  qp_bd_eff = 6'd0;
-        else if (base_qp_s > 8'sd63) qp_bd_eff = 6'd63;
-        else                         qp_bd_eff = base_qp_s[5:0];
-
-        if      (qp_bd_eff >= 6'd60) begin cQP_per = 5'd10; qp_mod6 = qp_bd_eff - 6'd60; end
-        else if (qp_bd_eff >= 6'd54) begin cQP_per = 5'd9;  qp_mod6 = qp_bd_eff - 6'd54; end
-        else if (qp_bd_eff >= 6'd48) begin cQP_per = 5'd8;  qp_mod6 = qp_bd_eff - 6'd48; end
-        else if (qp_bd_eff >= 6'd42) begin cQP_per = 5'd7;  qp_mod6 = qp_bd_eff - 6'd42; end
-        else if (qp_bd_eff >= 6'd36) begin cQP_per = 5'd6;  qp_mod6 = qp_bd_eff - 6'd36; end
-        else if (qp_bd_eff >= 6'd30) begin cQP_per = 5'd5;  qp_mod6 = qp_bd_eff - 6'd30; end
-        else if (qp_bd_eff >= 6'd24) begin cQP_per = 5'd4;  qp_mod6 = qp_bd_eff - 6'd24; end
-        else if (qp_bd_eff >= 6'd18) begin cQP_per = 5'd3;  qp_mod6 = qp_bd_eff - 6'd18; end
-        else if (qp_bd_eff >= 6'd12) begin cQP_per = 5'd2;  qp_mod6 = qp_bd_eff - 6'd12; end
-        else if (qp_bd_eff >= 6'd6)  begin cQP_per = 5'd1;  qp_mod6 = qp_bd_eff - 6'd6;  end
-        else                         begin cQP_per = 5'd0;  qp_mod6 = qp_bd_eff[2:0];    end
-    end
-
-    wire signed [6:0] iTransformShift = MAX_TR_DYNAMIC_RANGE - `BIT_DEPTH - {4'b0, tu_size_log2};
+    wire [3:0] sample_depth;
+    wire [4:0] cQP_per;
+    wire [2:0] qp_mod6;
+    quant_parameters u_parameters (
+        .depth_code(depth_code), .sample_depth(sample_depth), .tu_comp(tu_comp), .qp(qp),
+        .cb_qp_offset(cb_qp_offset), .cr_qp_offset(cr_qp_offset),
+        .qp_prime(), .qp_per(cQP_per), .qp_rem(qp_mod6)
+    );
+    wire signed [6:0] iTransformShift = MAX_TR_DYNAMIC_RANGE -
+        $signed({3'd0,sample_depth}) - $signed({4'd0,tu_size_log2});
     wire signed [6:0] qbits_full      = $signed(QUANT_SHIFT) + $signed({2'b0, cQP_per}) + iTransformShift;
     wire [4:0] qbits = qbits_full[4:0];
 

@@ -54,7 +54,7 @@
 
 `include "parameter_pkg.vh"
 
-module intra_planar (
+module intra_planar #(parameter PIXEL_WIDTH = 10) (
     input  wire         clk,
     input  wire         rst_n,
 
@@ -64,14 +64,14 @@ module intra_planar (
     // Reference samples from ref_sample_filter (serial, ref[0..4N])
     input  wire         in_valid,
     output wire         in_ready,
-    input  wire [`PIXEL_WIDTH-1:0] in_sample,
+    input  wire [PIXEL_WIDTH-1:0] in_sample,
     input  wire [7:0]   in_idx,
     input  wire         in_last,
 
     // Predicted pixel output (row-major, N×N)
     output reg          out_valid,
     input  wire         out_ready,
-    output reg  [`PIXEL_WIDTH-1:0] out_pixel,
+    output reg  [PIXEL_WIDTH-1:0] out_pixel,
     output reg  [5:0]   out_x,
     output reg  [5:0]   out_y,
     output reg          out_last
@@ -89,8 +89,8 @@ module intra_planar (
     // refT[0..N]: top row + top-right corner (N+1 samples)
     // refL[0..N]: left col + bottom-left corner (N+1 samples)
     //-------------------------------------------------------------------------
-    reg [`PIXEL_WIDTH-1:0] refT [0:32];  // max N+1 = 33
-    reg [`PIXEL_WIDTH-1:0] refL [0:32];
+    reg [PIXEL_WIDTH-1:0] refT [0:32];  // max N+1 = 33
+    reg [PIXEL_WIDTH-1:0] refL [0:32];
 
     //-------------------------------------------------------------------------
     // State machine
@@ -101,8 +101,8 @@ module intra_planar (
     reg [1:0] state;
     reg [5:0] N_r;
     reg [4:0] shift_r;
-    reg [`PIXEL_WIDTH-1:0] refT_N_r;
-    reg [`PIXEL_WIDTH-1:0] refL_N_r;
+    reg [PIXEL_WIDTH-1:0] refT_N_r;
+    reg [PIXEL_WIDTH-1:0] refL_N_r;
 
     //-------------------------------------------------------------------------
     // Input buffer FSM
@@ -116,8 +116,8 @@ module intra_planar (
     integer init_i;
     initial begin
         for (init_i = 0; init_i <= 32; init_i = init_i + 1) begin
-            refT[init_i] = {`PIXEL_WIDTH{1'b0}};
-            refL[init_i] = {`PIXEL_WIDTH{1'b0}};
+            refT[init_i] = {PIXEL_WIDTH{1'b0}};
+            refL[init_i] = {PIXEL_WIDTH{1'b0}};
         end
     end
 `endif
@@ -126,8 +126,8 @@ module intra_planar (
             state    <= S_REF_BUF;
             N_r      <= 6'd4;
             shift_r  <= 5'd3;
-            refT_N_r <= {`PIXEL_WIDTH{1'b0}};
-            refL_N_r <= {`PIXEL_WIDTH{1'b0}};
+            refT_N_r <= {PIXEL_WIDTH{1'b0}};
+            refL_N_r <= {PIXEL_WIDTH{1'b0}};
         end else begin
             case (state)
                 S_REF_BUF: begin
@@ -177,31 +177,31 @@ module intra_planar (
     wire [5:0] coef_ver_b  = (py + 6'd1);         // y+1
 
     // Reference samples for current (px, py)
-    wire [`PIXEL_WIDTH-1:0] sL_y  = refL[py];       // refL[y]
-    wire [`PIXEL_WIDTH-1:0] sT_x  = refT[px];       // refT[x]
+    wire [PIXEL_WIDTH-1:0] sL_y  = refL[py];       // refL[y]
+    wire [PIXEL_WIDTH-1:0] sT_x  = refT[px];       // refT[x]
 
     // Four products (16-bit each)
-    wire [15:0] prod_hl  = coef_hor_l * sL_y;
-    wire [15:0] prod_hr  = coef_hor_r * refT_N_r;
-    wire [15:0] prod_vt  = coef_ver_t * sT_x;
-    wire [15:0] prod_vb  = coef_ver_b * refL_N_r;
+    wire [PIXEL_WIDTH+5:0] prod_hl  = coef_hor_l * sL_y;
+    wire [PIXEL_WIDTH+5:0] prod_hr  = coef_hor_r * refT_N_r;
+    wire [PIXEL_WIDTH+5:0] prod_vt  = coef_ver_t * sT_x;
+    wire [PIXEL_WIDTH+5:0] prod_vb  = coef_ver_b * refL_N_r;
 
     // Stage 1 -> Stage 2 Pipeline Registers
     reg        s1_valid;
-    reg [15:0] s1_prod_hl;
-    reg [15:0] s1_prod_hr;
-    reg [15:0] s1_prod_vt;
-    reg [15:0] s1_prod_vb;
+    reg [PIXEL_WIDTH+5:0] s1_prod_hl;
+    reg [PIXEL_WIDTH+5:0] s1_prod_hr;
+    reg [PIXEL_WIDTH+5:0] s1_prod_vt;
+    reg [PIXEL_WIDTH+5:0] s1_prod_vb;
     reg [5:0]  s1_x;
     reg [5:0]  s1_y;
     reg        s1_last;
 
     // Stage 2: Sum + rounding + shift
-    wire [16:0] psum_s2  = s1_prod_hl + s1_prod_hr
+    wire [PIXEL_WIDTH+6:0] psum_s2  = s1_prod_hl + s1_prod_hr
                          + s1_prod_vt + s1_prod_vb
                          + {11'b0, N_r};
 
-    wire [`PIXEL_WIDTH-1:0] pred_pixel_s2 = psum_s2 >> shift_r;
+    wire [PIXEL_WIDTH-1:0] pred_pixel_s2 = psum_s2 >> shift_r;
     wire pipe_en = out_ready || !out_valid;
 
     //-------------------------------------------------------------------------
@@ -210,7 +210,7 @@ module intra_planar (
     always @(posedge clk) begin
         if (!rst_n) begin
             out_valid  <= 1'b0;
-            out_pixel  <= {`PIXEL_WIDTH{1'b0}};
+            out_pixel  <= {PIXEL_WIDTH{1'b0}};
             out_x      <= 6'd0;
             out_y      <= 6'd0;
             out_last   <= 1'b0;

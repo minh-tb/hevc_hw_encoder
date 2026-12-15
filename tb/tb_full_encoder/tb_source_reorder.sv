@@ -1,5 +1,7 @@
 module tb_source_reorder;
     parameter EXTENDED=1;
+    localparam W=EXTENDED ? 12 : 10;
+    localparam [W-1:0] MID = 1 << (W-1);
     localparam LANES=EXTENDED ? 4 : 8;
     localparam BEATS=8192/LANES;
     reg clk=0,rst_n=0,start=0,enable=1,request=0,play=0,in_valid=0,out_ready=0;
@@ -11,15 +13,15 @@ module tb_source_reorder;
     wire ready,in_ready,out_valid,capturing,awvalid,wvalid,bready,arvalid,rready;
     wire [32:0] awaddr,araddr;
     wire [255:0] wdata;
-    wire [29:0] mean,sample;
+    wire [3*W-1:0] mean,sample;
     reg awready=0,wready=0,bvalid=0,arready=0,rvalid=0;
     reg [255:0] rdata,mem[0:BEATS-1];
     reg got_a=0,got_d=0;
     integer sent=0,received=0,writes=0,reads=0;
-    function automatic [29:0] vector(input integer i);
-        vector={i[9:0], ~i[9:0], i[12:3]};
+    function automatic [3*W-1:0] vector(input integer i);
+        vector={i[W-1:0], ~i[W-1:0], i[12 -: W]};
     endfunction
-    wire [29:0] pixel=vector(sent);
+    wire [3*W-1:0] pixel=vector(sent);
     source_reorder #(.EXTENDED_PROFILE_EN(EXTENDED)) dut(.*);
     always #1 clk=~clk;
     always @(negedge clk) begin
@@ -35,7 +37,7 @@ module tb_source_reorder;
         end
         if(wvalid && wready) begin
             if(got_d || writes>=BEATS) $fatal(1,"data");
-            if(EXTENDED && |(wdata & {4{64'hffff_fc00_fc00_fc00}})) $fatal(1,"reserved");
+            if(EXTENDED && |(wdata & {4{64'hffff_f000_f000_f000}})) $fatal(1,"reserved");
             got_d<=1; mem[writes]<=wdata;
         end
         if(got_a && got_d) bvalid<=1;
@@ -57,7 +59,7 @@ module tb_source_reorder;
         @(negedge clk);start=0; request=1;
         @(negedge clk);request=0;
         wait(ready);@(negedge clk);
-        if(sent!=8192 || writes!=BEATS || mean!={3{10'd512}}) $fatal(1,"mean or count");
+        if(sent!=8192 || writes!=BEATS || mean!={3{MID}}) $fatal(1,"mean or count");
         play=1; @(negedge clk);play=0;
         wait(received==8192);@(negedge clk);
         if(reads!=BEATS) $fatal(1,"read beats");

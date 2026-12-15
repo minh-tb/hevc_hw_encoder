@@ -291,15 +291,15 @@ module ref_search_cache #(
     // =========================================================================
     // True Dual-Port Block RAM: 1024 x 160 bits (16 pixels x 10-bit)
     // =========================================================================
-    (* ram_style = "block" *) reg [159:0] cache_ram [0:1023];
-    reg [159:0] ram_rdata_a;
-    reg [159:0] ram_rdata_b;
+    (* ram_style = "block" *) reg [16*PIXEL_WIDTH-1:0] cache_ram [0:1023];
+    reg [16*PIXEL_WIDTH-1:0] ram_rdata_a;
+    reg [16*PIXEL_WIDTH-1:0] ram_rdata_b;
 
-    wire [159:0] axi_pixels_160;
+    wire [16*PIXEL_WIDTH-1:0] axi_pixels;
     genvar pk;
     generate
         for (pk = 0; pk < 16; pk = pk + 1) begin : gen_axi_pack
-            assign axi_pixels_160[pk*10 +: 10] = axi_rdata[pk*16 +: 10];
+            assign axi_pixels[pk*PIXEL_WIDTH +: PIXEL_WIDTH] = axi_rdata[pk*16 +: PIXEL_WIDTH];
         end
     endgenerate
 
@@ -308,7 +308,7 @@ module ref_search_cache #(
 
     always @(posedge clk) begin
         if (ram_we_a) begin
-            cache_ram[ram_addr_a] <= axi_pixels_160;
+            cache_ram[ram_addr_a] <= axi_pixels;
         end
         ram_rdata_a <= cache_ram[ram_addr_a];
         ram_rdata_b <= cache_ram[rd_addr_b];
@@ -317,16 +317,16 @@ module ref_search_cache #(
     // =========================================================================
     // Row Pixel Extraction from 2x16-Pixel Cache Words
     // =========================================================================
-    wire [319:0]           pair_320 = {ram_rdata_b, ram_rdata_a};
+    wire [32*PIXEL_WIDTH-1:0]           word_pair = {ram_rdata_b, ram_rdata_a};
     wire [PIXEL_WIDTH-1:0] extr_a [0:BLK_EXT_Y-1];
     wire [PIXEL_WIDTH-1:0] extr_b [0:3];
 
     generate
         for (gc = 0; gc < BLK_EXT_Y; gc = gc + 1) begin : gen_extr_a
-            assign extr_a[gc] = pair_320[off_c_r[gc]*10 +: PIXEL_WIDTH];
+            assign extr_a[gc] = word_pair[off_c_r[gc]*PIXEL_WIDTH +: PIXEL_WIDTH];
         end
         for (gc = 0; gc < 4; gc = gc + 1) begin : gen_extr_b
-            assign extr_b[gc] = ram_rdata_b[off_c_r[gc][3:0]*10 +: PIXEL_WIDTH];
+            assign extr_b[gc] = ram_rdata_b[off_c_r[gc][3:0]*PIXEL_WIDTH +: PIXEL_WIDTH];
         end
     endgenerate
 

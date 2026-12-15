@@ -1,7 +1,7 @@
 // H.265 D.3.19 checksum, type 2. Walk the committed, uncropped DDR slot
 // in 64-sample runs. frame_store arbitrates this port with final MC.
 module pic_hash_calc #(
-    parameter FRAME_WIDTH = 128, FRAME_HEIGHT = 128
+    parameter FRAME_WIDTH = 128, FRAME_HEIGHT = 128, PIXEL_WIDTH = 10
 )(
     input wire clk, rst_n, frame_clear, start,
     output reg active, output reg hash_valid,
@@ -10,7 +10,8 @@ module pic_hash_calc #(
     output reg [11:0] x, y,
     output wire [6:0] count,
     output wire request, input wire ready, valid, last,
-    input wire [9:0] pixel,
+    input wire [PIXEL_WIDTH-1:0] pixel,
+    input wire [1:0] depth_code,
     input wire [11:0] active_width,
     input wire [11:0] active_height
 );
@@ -30,7 +31,11 @@ module pic_hash_calc #(
     assign count = remaining > 64 ? 7'd64 : remaining[6:0];
     assign request = active && !streaming;
     wire [7:0] mask = x[7:0] ^ y[7:0] ^ {4'd0,x[11:8]} ^ {4'd0,y[11:8]};
-    wire [8:0] addend = {1'b0,pixel[7:0]^mask} + {1'b0,{6'b0,pixel[9:8]}^mask};
+    // HM checksums each byte separately. An 8-bit sample has no high byte.
+    wire [7:0] high_byte = pixel >> 8;
+    wire omit_high = (PIXEL_WIDTH > 10) && (depth_code == 2'd0);
+    wire [8:0] addend = {1'b0,pixel[7:0]^mask} +
+                        (omit_high ? 9'd0 : {1'b0,high_byte^mask});
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             active<=0; streaming<=0; hash_valid<=0;

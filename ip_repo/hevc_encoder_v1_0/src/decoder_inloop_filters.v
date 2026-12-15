@@ -14,9 +14,11 @@
 
 module decoder_inloop_filters #(
     parameter FRAME_WIDTH  = `DEFAULT_FRAME_WIDTH,
-    parameter FRAME_HEIGHT = `DEFAULT_FRAME_HEIGHT
+    parameter FRAME_HEIGHT = `DEFAULT_FRAME_HEIGHT,
+    parameter PIXEL_WIDTH = 10
 )(
     input  wire         clk,
+    input  wire [1:0] depth_code,
     input  wire         rst_n,
 
     // CTU position
@@ -29,16 +31,16 @@ module decoder_inloop_filters #(
 
     // Reconstructed pixel input (from recon_unit)
     input  wire         in_valid,
-    input  wire [9:0]   in_pixel,
+    input  wire [PIXEL_WIDTH-1:0]   in_pixel,
     input  wire [5:0]   in_x,
     input  wire [5:0]   in_y,
     input  wire [1:0]   in_comp,
 
     // Original pixel input (for SAO stats RDO)
     input  wire         orig_in_valid,
-    input  wire [9:0]   orig_in_y,
-    input  wire [9:0]   orig_in_u,
-    input  wire [9:0]   orig_in_v,
+    input  wire [PIXEL_WIDTH-1:0]   orig_in_y,
+    input  wire [PIXEL_WIDTH-1:0]   orig_in_u,
+    input  wire [PIXEL_WIDTH-1:0]   orig_in_v,
 
     // CU map update (for deblock boundary strength)
     input  wire         map_protected,
@@ -73,7 +75,7 @@ module decoder_inloop_filters #(
     // Output to DPB (Frame Store)
     output wire         out_valid,
     input  wire         out_ready,    // backpressure from frame_store
-    output wire [9:0]   out_pixel,
+    output wire [PIXEL_WIDTH-1:0]   out_pixel,
     output wire [1:0]   out_comp,
     output wire [11:0]  out_abs_x,
     output wire [11:0]  out_abs_y,
@@ -101,6 +103,10 @@ module decoder_inloop_filters #(
     input  wire [5:0]   active_ctu_rows,
     input  wire         seq_clear
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire signed [PIXEL_WIDTH+1:0] max_pel = (1 << sample_depth) - 1'b1;
+
 
     //=========================================================================
     // FSM
@@ -128,20 +134,20 @@ module decoder_inloop_filters #(
     //=========================================================================
     // SRAM Buffers — 2-bank CTU Ping-Pong reconstructed pixels (Block RAM)
     //=========================================================================
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] luma_ram_0 [0:4095]; // 64x64 bank 0
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] luma_ram_1 [0:4095]; // 64x64 bank 1
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] cb_ram_0   [0:1023]; // 32x32 bank 0
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] cb_ram_1   [0:1023]; // 32x32 bank 1
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] cr_ram_0   [0:1023]; // 32x32 bank 0
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] cr_ram_1   [0:1023]; // 32x32 bank 1
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] luma_ram_0 [0:4095]; // 64x64 bank 0
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] luma_ram_1 [0:4095]; // 64x64 bank 1
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cb_ram_0   [0:1023]; // 32x32 bank 0
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cb_ram_1   [0:1023]; // 32x32 bank 1
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cr_ram_0   [0:1023]; // 32x32 bank 0
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cr_ram_1   [0:1023]; // 32x32 bank 1
 
     // Original pixel SRAMs (2-bank CTU Ping-Pong for SAO stats)
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_y_ram_0 [0:4095];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_y_ram_1 [0:4095];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_u_ram_0 [0:1023];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_u_ram_1 [0:1023];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_v_ram_0 [0:1023];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [9:0] orig_v_ram_1 [0:1023];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_y_ram_0 [0:4095];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_y_ram_1 [0:4095];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_u_ram_0 [0:1023];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_u_ram_1 [0:1023];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_v_ram_0 [0:1023];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_v_ram_1 [0:1023];
 
     localparam integer CTU_COLS   = (FRAME_WIDTH + `CTU_SIZE - 1) >> `CTU_SIZE_LOG2;
     localparam integer LINE_BUF_W_Y = CTU_COLS * 64;
@@ -153,37 +159,37 @@ module decoder_inloop_filters #(
     //=========================================================================
     localparam integer LINE_Y_BITS = $clog2(LINE_BUF_W_Y);
     localparam integer LINE_C_BITS = $clog2(LINE_BUF_W_C);
-    (* ram_style = "block" *) reg [9:0] line_buf_y_r0  [0:LINE_BUF_W_Y-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_y_r1  [0:LINE_BUF_W_Y-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_y_r2  [0:LINE_BUF_W_Y-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_y_r3  [0:LINE_BUF_W_Y-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_y_r4  [0:LINE_BUF_W_Y-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_cb_r0 [0:LINE_BUF_W_C-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_cb_r1 [0:LINE_BUF_W_C-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_cb_r2 [0:LINE_BUF_W_C-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_cr_r0 [0:LINE_BUF_W_C-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_cr_r1 [0:LINE_BUF_W_C-1];
-    (* ram_style = "block" *) reg [9:0] line_buf_cr_r2 [0:LINE_BUF_W_C-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_y_r0  [0:LINE_BUF_W_Y-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_y_r1  [0:LINE_BUF_W_Y-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_y_r2  [0:LINE_BUF_W_Y-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_y_r3  [0:LINE_BUF_W_Y-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_y_r4  [0:LINE_BUF_W_Y-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_cb_r0 [0:LINE_BUF_W_C-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_cb_r1 [0:LINE_BUF_W_C-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_cb_r2 [0:LINE_BUF_W_C-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_cr_r0 [0:LINE_BUF_W_C-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_cr_r1 [0:LINE_BUF_W_C-1];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] line_buf_cr_r2 [0:LINE_BUF_W_C-1];
 
     // 1-CTU local strip cache (constant size, <= 3 read ports + 1 write port)
-    (* ram_style = "distributed" *) reg [9:0] cur_line_y0  [0:63];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_y1  [0:63];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_y2  [0:63];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_y3  [0:63];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_y4  [0:63];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_cb0 [0:31];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_cb1 [0:31];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_cb2 [0:31];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_cr0 [0:31];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_cr1 [0:31];
-    (* ram_style = "distributed" *) reg [9:0] cur_line_cr2 [0:31];
-    reg [9:0] cur_line_y_r4_p1;
-    reg [9:0] cur_line_cb_r2_p1;
-    reg [9:0] cur_line_cr_r2_p1;
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_y0  [0:63];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_y1  [0:63];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_y2  [0:63];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_y3  [0:63];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_y4  [0:63];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_cb0 [0:31];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_cb1 [0:31];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_cb2 [0:31];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_cr0 [0:31];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_cr1 [0:31];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] cur_line_cr2 [0:31];
+    reg [PIXEL_WIDTH-1:0] cur_line_y_r4_p1;
+    reg [PIXEL_WIDTH-1:0] cur_line_cb_r2_p1;
+    reg [PIXEL_WIDTH-1:0] cur_line_cr_r2_p1;
 
-    (* ram_style = "distributed" *) reg [9:0] col_buf_luma  [0:1023];
-    (* ram_style = "distributed" *) reg [9:0] col_buf_cb    [0:511];
-    (* ram_style = "distributed" *) reg [9:0] col_buf_cr    [0:511];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_luma  [0:1023];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_cb    [0:511];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_cr    [0:511];
 
     function automatic [9:0] col_y_addr;
         input bank;
@@ -229,9 +235,9 @@ module decoder_inloop_filters #(
     reg [95:0]   cur_top_map_qp;
 
     // 5x6 (Y) / 3x6 (C) Corner Buffer (holds bottom-right of above-left CTU)
-    reg [9:0] corner_buf_luma [0:4][0:5];
-    reg [9:0] corner_buf_cb   [0:2][0:5];
-    reg [9:0] corner_buf_cr   [0:2][0:5];
+    reg [PIXEL_WIDTH-1:0] corner_buf_luma [0:4][0:5];
+    reg [PIXEL_WIDTH-1:0] corner_buf_cb   [0:2][0:5];
+    reg [PIXEL_WIDTH-1:0] corner_buf_cr   [0:2][0:5];
     reg        corner_pred_mode;
     reg [5:0]  corner_qp;
     reg        corner_cbf_luma;
@@ -317,19 +323,19 @@ module decoder_inloop_filters #(
 
     // 2-slot registered output skid buffer (decouples db/SAO/dump combinational timing)
     reg        pre_out_valid;
-    reg [9:0]  pre_out_pixel;
+    reg [PIXEL_WIDTH-1:0]  pre_out_pixel;
     reg [1:0]  pre_out_comp;
     reg [11:0] pre_out_abs_x;
     reg [11:0] pre_out_abs_y;
 
     reg        out_valid_r;
-    reg [9:0]  out_pixel_r;
+    reg [PIXEL_WIDTH-1:0]  out_pixel_r;
     reg [1:0]  out_comp_r;
     reg [11:0] out_abs_x_r;
     reg [11:0] out_abs_y_r;
 
     reg        skid_valid_r;
-    reg [9:0]  skid_pixel_r;
+    reg [PIXEL_WIDTH-1:0]  skid_pixel_r;
     reg [1:0]  skid_comp_r;
     reg [11:0] skid_abs_x_r;
     reg [11:0] skid_abs_y_r;
@@ -752,7 +758,7 @@ module decoder_inloop_filters #(
     reg         db_pix_resp_valid_q;
     wire [5:0]  db_pix_rd_x, db_pix_rd_y;
     wire [1:0]  db_pix_rd_comp;
-    reg  [9:0]  db_pix_resp_data;
+    reg  [PIXEL_WIDTH-1:0]  db_pix_resp_data;
     // Protect 8x8 CU owners. Deblock decisions still see the original samples
     // and both sides' bS, QP, gradients and deltas. Gate only destination writes.
     reg [63:0] protect_map[0:1];
@@ -766,7 +772,7 @@ module decoder_inloop_filters #(
     wire db_protected,neo_protected;
     wire [5:0]  db_pix_wr_x, db_pix_wr_y;
     wire [1:0]  db_pix_wr_comp;
-    wire [9:0]  db_pix_wr_data;
+    wire [PIXEL_WIDTH-1:0]  db_pix_wr_data;
 
     wire        db_pix_rd_neighbor;
     wire        db_pix_rd_is_vert;
@@ -778,7 +784,8 @@ module decoder_inloop_filters #(
     wire db_nbr_emit;
     wire db_pix_wr_ready = db_pix_wr_neighbor ? (db_nbr_emit ? pre_out_ready : 1'b1) : 1'b1;
 
-    deblock_top #(.INDEXED_MOTION(1)) u_deblock (
+    deblock_top #(.INDEXED_MOTION(1), .PIXEL_WIDTH(PIXEL_WIDTH)) u_deblock (
+        .depth_code(depth_code),
         .motion_p_idx(motion_p_idx), .motion_q_idx(motion_q_idx),
         .motion_p(motion_p), .motion_q(motion_q),
         .clk(clk), .rst_n(rst_n),
@@ -892,19 +899,21 @@ module decoder_inloop_filters #(
     wire        stats_rec_rd_valid;
     wire [5:0]  stats_rec_rd_x, stats_rec_rd_y;
     wire [1:0]  stats_rec_rd_comp;
-    reg  [9:0]  stats_rec_resp_data;
+    reg  [PIXEL_WIDTH-1:0]  stats_rec_resp_data;
     wire        stats_org_rd_valid;
     wire [5:0]  stats_org_rd_x, stats_org_rd_y;
     wire [1:0]  stats_org_rd_comp;
-    reg  [9:0]  stats_org_resp_data;
-    wire [9:0]  luma_rd_q, cb_rd_q, cr_rd_q;
-    wire [9:0]  orig_y_rd_q, orig_u_rd_q, orig_v_rd_q;
+    reg  [PIXEL_WIDTH-1:0]  stats_org_resp_data;
+    wire [PIXEL_WIDTH-1:0]  luma_rd_q, cb_rd_q, cr_rd_q;
+    wire [PIXEL_WIDTH-1:0]  orig_y_rd_q, orig_u_rd_q, orig_v_rd_q;
 
     sao_stats #(
+        .PIXEL_WIDTH(PIXEL_WIDTH),
         .SINGLE_PASS_CAUSAL_SYNC(0),
         .PARALLEL_YCBCR_MODE(1),
         .FULL_FRAME_EO_EN(1)
     ) u_sao_stats (
+        .depth_code(depth_code),
         .protect_map(protect_cur),
         .clk(clk), .rst_n(rst_n),
         .start            (filter_state == S_STATS && !stats_ctu_done),
@@ -1076,8 +1085,8 @@ module decoder_inloop_filters #(
     wire signed [7:0] neo_tx_b = $signed({2'b00, neo_x}) + neo_dx1;
     wire signed [7:0] neo_ty_b = $signed({2'b00, neo_y}) + neo_dy1;
 
-    reg [9:0]  neo_c_buf_pix;
-    reg [9:0]  neo_n0_buf_pix, neo_n1_buf_pix;
+    reg [PIXEL_WIDTH-1:0]  neo_c_buf_pix;
+    reg [PIXEL_WIDTH-1:0]  neo_n0_buf_pix, neo_n1_buf_pix;
     reg        neo_tap0_ram, neo_tap1_ram;
     reg [5:0]  neo_tap0_rx, neo_tap0_ry, neo_tap1_rx, neo_tap1_ry;
     reg        neo_tap0_oob, neo_tap1_oob;
@@ -1086,7 +1095,7 @@ module decoder_inloop_filters #(
     wire [5:0] cl_ra_y, cl_rb_y, cl_rc_y;
     wire [4:0] cl_ra_c, cl_rb_c, cl_rc_c;
 
-    function automatic [9:0] read_cur_line;
+    function automatic [PIXEL_WIDTH-1:0] read_cur_line;
         input [1:0] comp;
         input [2:0] row;
         input [1:0] port_sel; // 0:A, 1:B, 2:C
@@ -1125,7 +1134,7 @@ module decoder_inloop_filters #(
         reg signed [7:0] ttx, tty;
         reg        oob, fram;
         reg [5:0]  rx, ry;
-        reg [9:0]  bval;
+        reg [PIXEL_WIDTH-1:0]  bval;
         reg [2:0]  cy_off, ty_off;
 
         pw_c     = (neo_comp == 2'd0) ? filter_x_end_r : (filter_x_end_r >> 1);
@@ -1232,23 +1241,23 @@ module decoder_inloop_filters #(
     reg        n1_last;
     reg [1:0]  n1_comp;
     reg [11:0] n1_abs_x, n1_abs_y;
-    reg [9:0]  n1_c_pix, n1_n0_buf, n1_n1_buf;
+    reg [PIXEL_WIDTH-1:0]  n1_c_pix, n1_n0_buf, n1_n1_buf;
     reg        n1_a_from_ram, n1_b_from_ram, n1_pic_bnd;
     reg [24:0] n1_eo_off;
 
     wire       neo_stall = (filter_state == S_NBR_EO) && n1_valid && !pre_out_ready;
 
-    wire [9:0]        n1_ram_pix = (n1_comp == 2'd0) ? luma_rd_q : ((n1_comp == 2'd1) ? cb_rd_q : cr_rd_q);
-    wire [9:0]        n1_n0      = n1_a_from_ram ? n1_ram_pix : n1_n0_buf;
-    wire [9:0]        n1_n1      = n1_b_from_ram ? n1_ram_pix : n1_n1_buf;
+    wire [PIXEL_WIDTH-1:0]        n1_ram_pix = (n1_comp == 2'd0) ? luma_rd_q : ((n1_comp == 2'd1) ? cb_rd_q : cr_rd_q);
+    wire [PIXEL_WIDTH-1:0]        n1_n0      = n1_a_from_ram ? n1_ram_pix : n1_n0_buf;
+    wire [PIXEL_WIDTH-1:0]        n1_n1      = n1_b_from_ram ? n1_ram_pix : n1_n1_buf;
     wire signed [1:0] n1_eo_s0   = (n1_c_pix > n1_n0) ? 2'sd1 : ((n1_c_pix < n1_n0) ? -2'sd1 : 2'sd0);
     wire signed [1:0] n1_eo_s1   = (n1_c_pix > n1_n1) ? 2'sd1 : ((n1_c_pix < n1_n1) ? -2'sd1 : 2'sd0);
     wire signed [2:0] n1_eo_idx  = $signed({n1_eo_s0[1], n1_eo_s0}) + $signed({n1_eo_s1[1], n1_eo_s1});
     wire [2:0]        n1_eo_cat  = n1_eo_idx[2:0] + 3'd2;
 
     reg signed [4:0]  n1_sel_off;
-    reg signed [11:0] n1_sao_sum;
-    reg [9:0]         n1_sao_pix;
+    reg signed [PIXEL_WIDTH+1:0] n1_sao_sum;
+    reg [PIXEL_WIDTH-1:0]         n1_sao_pix;
     always @(*) begin
         n1_sel_off = 5'sd0;
         if (!n1_pic_bnd) begin
@@ -1260,13 +1269,13 @@ module decoder_inloop_filters #(
                 default: n1_sel_off = 5'sd0;
             endcase
         end
-        n1_sao_sum = $signed({2'b00, n1_c_pix}) + $signed({{7{n1_sel_off[4]}}, n1_sel_off});
+        n1_sao_sum = $signed({2'b00, n1_c_pix}) + $signed({{(PIXEL_WIDTH-3){n1_sel_off[4]}}, n1_sel_off});
         if (n1_sao_sum < 12'sd0)
             n1_sao_pix = 10'd0;
-        else if (n1_sao_sum > 12'sd1023)
-            n1_sao_pix = 10'd1023;
+        else if (n1_sao_sum > max_pel)
+            n1_sao_pix = max_pel[PIXEL_WIDTH-1:0];
         else
-            n1_sao_pix = n1_sao_sum[9:0];
+            n1_sao_pix = n1_sao_sum[PIXEL_WIDTH-1:0];
     end
 
     //=========================================================================
@@ -1316,21 +1325,21 @@ module decoder_inloop_filters #(
     wire [9:0]  syn_cb_rd_addr   = (filter_state == S_DUMP) ? d_rd_step[9:0]  : {rd_y[4:0], rd_x[4:0]};
     wire [9:0]  syn_cr_rd_addr   = (filter_state == S_DUMP) ? d_rd_step[9:0]  : {rd_y[4:0], rd_x[4:0]};
 
-    reg [9:0] luma_rd_0_q, luma_rd_1_q;
-    reg [9:0] cb_rd_0_q,   cb_rd_1_q;
-    reg [9:0] cr_rd_0_q,   cr_rd_1_q;
+    reg [PIXEL_WIDTH-1:0] luma_rd_0_q, luma_rd_1_q;
+    reg [PIXEL_WIDTH-1:0] cb_rd_0_q,   cb_rd_1_q;
+    reg [PIXEL_WIDTH-1:0] cr_rd_0_q,   cr_rd_1_q;
     reg       proc_bank_rd_q;
     assign luma_rd_q = proc_bank_rd_q ? luma_rd_1_q : luma_rd_0_q;
     assign cb_rd_q   = proc_bank_rd_q ? cb_rd_1_q   : cb_rd_0_q;
     assign cr_rd_q   = proc_bank_rd_q ? cr_rd_1_q   : cr_rd_0_q;
     reg [1:0] rd_comp_q;
-    reg [9:0] db_nbr_rd_q;
+    reg [PIXEL_WIDTH-1:0] db_nbr_rd_q;
     reg       db_rd_neighbor_q;
 
     // SAO stats original pixel synchronous read registers
-    reg [9:0] orig_y_rd_0_q, orig_y_rd_1_q;
-    reg [9:0] orig_u_rd_0_q, orig_u_rd_1_q;
-    reg [9:0] orig_v_rd_0_q, orig_v_rd_1_q;
+    reg [PIXEL_WIDTH-1:0] orig_y_rd_0_q, orig_y_rd_1_q;
+    reg [PIXEL_WIDTH-1:0] orig_u_rd_0_q, orig_u_rd_1_q;
+    reg [PIXEL_WIDTH-1:0] orig_v_rd_0_q, orig_v_rd_1_q;
     reg       proc_bank_orig_q;
     assign orig_y_rd_q = proc_bank_orig_q ? orig_y_rd_1_q : orig_y_rd_0_q;
     assign orig_u_rd_q = proc_bank_orig_q ? orig_u_rd_1_q : orig_u_rd_0_q;
@@ -1342,19 +1351,19 @@ module decoder_inloop_filters #(
     reg [1:0]  p1_comp;
     reg [12:0] p1_step;
 
-    reg [9:0] eo_rbuf0 [0:63];
-    reg [9:0] eo_rbuf1 [0:63];
-    reg [9:0] win_t0, win_t1;
-    reg [9:0] win_m0, win_m1;
-    reg [9:0] win_b0, win_b1;
+    reg [PIXEL_WIDTH-1:0] eo_rbuf0 [0:63];
+    reg [PIXEL_WIDTH-1:0] eo_rbuf1 [0:63];
+    reg [PIXEL_WIDTH-1:0] win_t0, win_t1;
+    reg [PIXEL_WIDTH-1:0] win_m0, win_m1;
+    reg [PIXEL_WIDTH-1:0] win_b0, win_b1;
 
     reg        s2_valid;
     reg        s2_last;
     reg [1:0]  s2_comp;
     reg [1:0]  s2_st;
-    reg [9:0]  s2_c_pix;
-    reg [9:0]  s2_n0;
-    reg [9:0]  s2_n1;
+    reg [PIXEL_WIDTH-1:0]  s2_c_pix;
+    reg [PIXEL_WIDTH-1:0]  s2_n0;
+    reg [PIXEL_WIDTH-1:0]  s2_n1;
     reg        s2_pic_bnd;
     reg [11:0] s2_abs_x;
     reg [11:0] s2_abs_y;
@@ -1362,7 +1371,7 @@ module decoder_inloop_filters #(
     reg        s3_valid;
     reg        s3_last;
     reg [1:0]  s3_comp;
-    reg [9:0]  s3_pixel;
+    reg [PIXEL_WIDTH-1:0]  s3_pixel;
     reg [11:0] s3_abs_x;
     reg [11:0] s3_abs_y;
 
@@ -1458,14 +1467,14 @@ module decoder_inloop_filters #(
     wire        p1_is_eo  = (p1_st == 2'd1);
     wire [1:0]  p1_ec     = (p1_comp == 2'd0) ? out_eo_class[1:0] :
                             (p1_comp == 2'd1) ? out_eo_class[3:2] : out_eo_class[5:4];
-    wire [9:0]  p1_pix    = (p1_comp == 2'd0) ? luma_rd_q :
+    wire [PIXEL_WIDTH-1:0]  p1_pix    = (p1_comp == 2'd0) ? luma_rd_q :
                             (p1_comp == 2'd1) ? cb_rd_q   : cr_rd_q;
     wire [5:0]  p1_wx     = (p1_comp == 2'd0) ? p1_step[5:0] : {1'b0, p1_step[4:0]};
-    wire [9:0]  p1_pix_in = (p1_step < ((p1_comp == 2'd0) ? 13'd4096 : 13'd1024)) ? p1_pix : 10'd0;
+    wire [PIXEL_WIDTH-1:0]  p1_pix_in = (p1_step < ((p1_comp == 2'd0) ? 13'd4096 : 13'd1024)) ? p1_pix : 10'd0;
 
-    wire [9:0]  p1_eo_win_t2 = eo_rbuf1[p1_wx];
-    wire [9:0]  p1_eo_win_m2 = eo_rbuf0[p1_wx];
-    wire [9:0]  p1_eo_win_b2 = p1_pix_in;
+    wire [PIXEL_WIDTH-1:0]  p1_eo_win_t2 = eo_rbuf1[p1_wx];
+    wire [PIXEL_WIDTH-1:0]  p1_eo_win_m2 = eo_rbuf0[p1_wx];
+    wire [PIXEL_WIDTH-1:0]  p1_eo_win_b2 = p1_pix_in;
 
     wire        em_valid  = p1_valid && (!p1_is_eo || (p1_step >= ((p1_comp == 2'd0) ? 13'd65 : 13'd33)));
     wire [12:0] em_idx    = p1_is_eo ? (p1_step - ((p1_comp == 2'd0) ? 13'd65 : 13'd33)) : p1_step;
@@ -1490,33 +1499,33 @@ module decoder_inloop_filters #(
 
     wire [11:0] nbr_top_idx_y = ({6'd0, cur_ctu_x} << 6) + {6'd0, em_x};
     wire [10:0] nbr_top_idx_c = ({6'd0, cur_ctu_x} << 5) + {6'd0, em_x[4:0]};
-    wire [9:0] nbr_left_y_m1 = (em_y == 6'd0) ? 10'd0 :
+    wire [PIXEL_WIDTH-1:0] nbr_left_y_m1 = (em_y == 6'd0) ? 10'd0 :
                                ((p1_comp == 2'd0) ? col_buf_luma[col_y_addr(proc_bank,em_y - 6'd1,5)] :
                                 (p1_comp == 2'd1) ? col_buf_cb[col_c_addr(proc_bank,em_y[4:0] - 5'd1,5)] :
                                                     col_buf_cr[col_c_addr(proc_bank,em_y[4:0] - 5'd1,5)]);
-    wire [9:0] nbr_left_y_0  = (p1_comp == 2'd0) ? col_buf_luma[col_y_addr(proc_bank,em_y,5)] :
+    wire [PIXEL_WIDTH-1:0] nbr_left_y_0  = (p1_comp == 2'd0) ? col_buf_luma[col_y_addr(proc_bank,em_y,5)] :
                                (p1_comp == 2'd1) ? col_buf_cb[col_c_addr(proc_bank,em_y[4:0],5)] :
                                                    col_buf_cr[col_c_addr(proc_bank,em_y[4:0],5)];
-    wire [9:0] nbr_left_y_p1 = (em_y >= em_max_dim) ? 10'd0 :
+    wire [PIXEL_WIDTH-1:0] nbr_left_y_p1 = (em_y >= em_max_dim) ? 10'd0 :
                                ((p1_comp == 2'd0) ? col_buf_luma[col_y_addr(proc_bank,em_y + 6'd1,5)] :
                                 (p1_comp == 2'd1) ? col_buf_cb[col_c_addr(proc_bank,em_y[4:0] + 5'd1,5)] :
                                                     col_buf_cr[col_c_addr(proc_bank,em_y[4:0] + 5'd1,5)]);
-    wire [9:0] nbr_top_x_m1  = (em_x == 6'd0) ? ((!col_start_r && !row_start_r) ? corner_buf_luma[4][5] : 10'd0) :
+    wire [PIXEL_WIDTH-1:0] nbr_top_x_m1  = (em_x == 6'd0) ? ((!col_start_r && !row_start_r) ? corner_buf_luma[4][5] : 10'd0) :
                                ((p1_comp == 2'd0) ? cur_line_y4[cl_rb_y] :
                                 (p1_comp == 2'd1) ? cur_line_cb2[cl_rb_c] : cur_line_cr2[cl_rb_c]);
-    wire [9:0] nbr_top_x_0   = (p1_comp == 2'd0) ? cur_line_y4[cl_ra_y] :
+    wire [PIXEL_WIDTH-1:0] nbr_top_x_0   = (p1_comp == 2'd0) ? cur_line_y4[cl_ra_y] :
                                (p1_comp == 2'd1) ? cur_line_cb2[cl_ra_c] : cur_line_cr2[cl_ra_c];
-    wire [9:0] nbr_top_x_p1  = (p1_comp == 2'd0) ? ((em_x == 6'd63) ? (has_right_ctu_r ? cur_line_y_r4_p1 : 10'd0) :
+    wire [PIXEL_WIDTH-1:0] nbr_top_x_p1  = (p1_comp == 2'd0) ? ((em_x == 6'd63) ? (has_right_ctu_r ? cur_line_y_r4_p1 : 10'd0) :
                                                     (((nbr_top_idx_y + 12'd1) < eff_pic_w) ? cur_line_y4[cl_rc_y] : 10'd0)) :
                                (p1_comp == 2'd1) ? ((em_x[4:0] == 5'd31) ? (has_right_ctu_r ? cur_line_cb_r2_p1 : 10'd0) :
                                                     (((nbr_top_idx_c + 11'd1) < (eff_pic_w >> 1)) ? cur_line_cb2[cl_rc_c] : 10'd0)) :
                                                    ((em_x[4:0] == 5'd31) ? (has_right_ctu_r ? cur_line_cr_r2_p1 : 10'd0) :
                                                     (((nbr_top_idx_c + 11'd1) < (eff_pic_w >> 1)) ? cur_line_cr2[cl_rc_c] : 10'd0));
-    wire [9:0] nbr_tl_val    = (p1_comp == 2'd0) ? corner_buf_luma[4][5] :
+    wire [PIXEL_WIDTH-1:0] nbr_tl_val    = (p1_comp == 2'd0) ? corner_buf_luma[4][5] :
                                (p1_comp == 2'd1) ? corner_buf_cb[2][5] :
                                                    corner_buf_cr[2][5];
 
-    reg [9:0] em_n0_comb, em_n1_comb;
+    reg [PIXEL_WIDTH-1:0] em_n0_comb, em_n1_comb;
     always @(*) begin
         em_n0_comb = 10'd0;
         em_n1_comb = 10'd0;
@@ -1566,7 +1575,7 @@ module decoder_inloop_filters #(
     wire [24:0] s2_eo_off_vec = (s2_comp == 2'd0) ? out_eo_offset[24:0] :
                                 (s2_comp == 2'd1) ? out_eo_offset[49:25] : out_eo_offset[74:50];
 
-    wire [4:0]        s2_band_diff = s2_c_pix[9:5] - s2_bo_bp;
+    wire [4:0]        s2_band_diff = (s2_c_pix >> (sample_depth-5)) - s2_bo_bp;
     wire              s2_bo_match  = (s2_band_diff < 5'd4);
     wire signed [1:0] s2_eo_s0     = (s2_c_pix > s2_n0) ? 2'sd1 : ((s2_c_pix < s2_n0) ? -2'sd1 : 2'sd0);
     wire signed [1:0] s2_eo_s1     = (s2_c_pix > s2_n1) ? 2'sd1 : ((s2_c_pix < s2_n1) ? -2'sd1 : 2'sd0);
@@ -1574,8 +1583,8 @@ module decoder_inloop_filters #(
     wire [2:0]        s2_eo_cat    = s2_eo_idx[2:0] + 3'd2;
 
     reg signed [4:0]  s2_sel_off;
-    reg signed [11:0] s2_sao_sum;
-    reg [9:0]         s2_sao_pix;
+    reg signed [PIXEL_WIDTH+1:0] s2_sao_sum;
+    reg [PIXEL_WIDTH-1:0]         s2_sao_pix;
     always @(*) begin
         s2_sel_off = 5'sd0;
         if (s2_st == 2'd2) begin
@@ -1596,13 +1605,13 @@ module decoder_inloop_filters #(
                 default: s2_sel_off = 5'sd0;
             endcase
         end
-        s2_sao_sum = $signed({2'b00, s2_c_pix}) + $signed({{7{s2_sel_off[4]}}, s2_sel_off});
+        s2_sao_sum = $signed({2'b00, s2_c_pix}) + $signed({{(PIXEL_WIDTH-3){s2_sel_off[4]}}, s2_sel_off});
         if (s2_sao_sum < 12'sd0)
             s2_sao_pix = 10'd0;
-        else if (s2_sao_sum > 12'sd1023)
-            s2_sao_pix = 10'd1023;
+        else if (s2_sao_sum > max_pel)
+            s2_sao_pix = max_pel[PIXEL_WIDTH-1:0];
         else
-            s2_sao_pix = s2_sao_sum[9:0];
+            s2_sao_pix = s2_sao_sum[PIXEL_WIDTH-1:0];
     end
 
     integer eo_r_i;
@@ -1764,7 +1773,7 @@ module decoder_inloop_filters #(
     wire dump_border = filter_state==S_DUMP && p1_valid && p1_in_active_dump &&
                        !dump_stall && !dump_wait_drain;
     wire [1:0] border_plane = dumping ? p1_comp : db_pix_wr_comp;
-    wire [9:0] border_data = dumping ? p1_pix : db_pix_wr_data;
+    wire [PIXEL_WIDTH-1:0] border_data = dumping ? p1_pix : db_pix_wr_data;
     wire is_y_border = border_plane == 0;
     wire [5:0] border_x = dumping ? p1_wx : db_pix_wr_x;
     wire [5:0] border_y = dumping ?
@@ -1816,9 +1825,9 @@ module decoder_inloop_filters #(
     wire [LINE_Y_BITS-1:0] lby_addr = loading_top ? load_y_addr : {line_ctu_x, border_x};
     wire [LINE_C_BITS-1:0] lbc_addr = loading_top ? load_c_addr : {line_ctu_x, border_x[4:0]};
 
-    reg [9:0] line_buf_y_r0_q,  line_buf_y_r1_q,  line_buf_y_r2_q,  line_buf_y_r3_q,  line_buf_y_r4_q;
-    reg [9:0] line_buf_cb_r0_q, line_buf_cb_r1_q, line_buf_cb_r2_q;
-    reg [9:0] line_buf_cr_r0_q, line_buf_cr_r1_q, line_buf_cr_r2_q;
+    reg [PIXEL_WIDTH-1:0] line_buf_y_r0_q,  line_buf_y_r1_q,  line_buf_y_r2_q,  line_buf_y_r3_q,  line_buf_y_r4_q;
+    reg [PIXEL_WIDTH-1:0] line_buf_cb_r0_q, line_buf_cb_r1_q, line_buf_cb_r2_q;
+    reg [PIXEL_WIDTH-1:0] line_buf_cr_r0_q, line_buf_cr_r1_q, line_buf_cr_r2_q;
 
     always @(posedge clk) begin
         if (line_bram_write && border_plane==0 && border_row==3'd0) line_buf_y_r0[lby_addr] <= border_data;
@@ -2340,11 +2349,11 @@ module decoder_inloop_filters #(
     wire [19:0] db_nbr_comp_bo    = (db_pix_wr_comp == 2'd0) ? db_nbr_bo_off_w[19:0] :
                                     (db_pix_wr_comp == 2'd1) ? db_nbr_bo_off_w[39:20] : db_nbr_bo_off_w[59:40];
 
-    wire [4:0]  db_nbr_band_diff  = db_pix_wr_data[9:5] - db_nbr_comp_bp;
+    wire [4:0]  db_nbr_band_diff  = (db_pix_wr_data >> (sample_depth-5)) - db_nbr_comp_bp;
     wire        db_nbr_bo_match   = sao_enable && (db_nbr_comp_type == 2'd2) && (db_nbr_band_diff < 5'd4);
     reg signed [4:0]  db_nbr_sel_off;
-    reg signed [11:0] db_nbr_sao_sum;
-    reg [9:0]         db_nbr_sao_pixel;
+    reg signed [PIXEL_WIDTH+1:0] db_nbr_sao_sum;
+    reg [PIXEL_WIDTH-1:0]         db_nbr_sao_pixel;
 
     always @(*) begin
         case (db_nbr_band_diff[1:0])
@@ -2354,13 +2363,13 @@ module decoder_inloop_filters #(
             2'd3: db_nbr_sel_off = db_nbr_comp_bo[19:15];
         endcase
         if (db_nbr_bo_match) begin
-            db_nbr_sao_sum = $signed({2'b00, db_pix_wr_data}) + $signed({{7{db_nbr_sel_off[4]}}, db_nbr_sel_off});
+            db_nbr_sao_sum = $signed({2'b00, db_pix_wr_data}) + $signed({{(PIXEL_WIDTH-3){db_nbr_sel_off[4]}}, db_nbr_sel_off});
             if (db_nbr_sao_sum < 12'sd0)
                 db_nbr_sao_pixel = 10'd0;
-            else if (db_nbr_sao_sum > 12'sd1023)
-                db_nbr_sao_pixel = 10'd1023;
+            else if (db_nbr_sao_sum > max_pel)
+                db_nbr_sao_pixel = max_pel[PIXEL_WIDTH-1:0];
             else
-                db_nbr_sao_pixel = db_nbr_sao_sum[9:0];
+                db_nbr_sao_pixel = db_nbr_sao_sum[PIXEL_WIDTH-1:0];
         end else begin
             db_nbr_sao_sum   = $signed({2'b00, db_pix_wr_data});
             db_nbr_sao_pixel = db_pix_wr_data;

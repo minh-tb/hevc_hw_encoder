@@ -234,7 +234,7 @@ module ref_frame_buffer #(
         reg   [31:0] word32;
         begin
             word32            = beat >> ({px_off[3:1], 5'd0});
-            extract_pixel_off = px_off[0] ? word32[25:16] : word32[9:0];
+            extract_pixel_off = px_off[0] ? word32[16 +: PIXEL_WIDTH] : word32[0 +: PIXEL_WIDTH];
         end
     endfunction
 

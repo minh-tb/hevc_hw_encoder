@@ -38,7 +38,7 @@
 
 `include "parameter_pkg.vh"
 
-module intra_dc (
+module intra_dc #(parameter PIXEL_WIDTH = 10) (
     input  wire         clk,
     input  wire         rst_n,
 
@@ -49,14 +49,14 @@ module intra_dc (
     // Reference samples from ref_sample_filter (serial, ref[0..4N])
     input  wire         in_valid,
     output wire         in_ready,
-    input  wire [`PIXEL_WIDTH-1:0] in_sample,
+    input  wire [PIXEL_WIDTH-1:0] in_sample,
     input  wire [7:0]   in_idx,
     input  wire         in_last,
 
     // Predicted pixel output (row-major, N×N)
     output reg          out_valid,
     input  wire         out_ready,
-    output reg  [`PIXEL_WIDTH-1:0] out_pixel,
+    output reg  [PIXEL_WIDTH-1:0] out_pixel,
     output reg  [5:0]   out_x,          // pixel x within PU (0..N-1)
     output reg  [5:0]   out_y,          // pixel y within PU (0..N-1)
     output reg          out_last        // last pixel of PU
@@ -87,18 +87,18 @@ module intra_dc (
     //-------------------------------------------------------------------------
     // Max sum: N * (2^10 - 1) = 32 * 1023 = 32736 → 15-bit
     // With N=32: 32*1023=32736, fits in 16-bit unsigned
-    reg [15:0] sum_top;
-    reg [15:0] sum_left;
+    reg [PIXEL_WIDTH+5:0] sum_top;
+    reg [PIXEL_WIDTH+5:0] sum_left;
 
     // Store first N top and first N left samples for DC filter
     // top[0..N-1] = ref[1..N], left[0..N-1] = ref[2N+1..3N]
-    reg [`PIXEL_WIDTH-1:0] ref_top  [0:31];
-    reg [`PIXEL_WIDTH-1:0] ref_left [0:31];
+    reg [PIXEL_WIDTH-1:0] ref_top  [0:31];
+    reg [PIXEL_WIDTH-1:0] ref_left [0:31];
 
     //-------------------------------------------------------------------------
     // DC value register
     //-------------------------------------------------------------------------
-    reg [`PIXEL_WIDTH-1:0] dc_val;
+    reg [PIXEL_WIDTH-1:0] dc_val;
 
     //-------------------------------------------------------------------------
     // Input acceptance
@@ -117,10 +117,10 @@ module intra_dc (
             state    <= S_REF_ACC;
             sum_top  <= 16'd0;
             sum_left <= 16'd0;
-            dc_val   <= {`PIXEL_WIDTH{1'b0}};
+            dc_val   <= {PIXEL_WIDTH{1'b0}};
             for (i = 0; i < 32; i = i + 1) begin
-                ref_top[i]  <= {`PIXEL_WIDTH{1'b0}};
-                ref_left[i] <= {`PIXEL_WIDTH{1'b0}};
+                ref_top[i]  <= {PIXEL_WIDTH{1'b0}};
+                ref_left[i] <= {PIXEL_WIDTH{1'b0}};
             end
         end else begin
             case (state)
@@ -187,29 +187,29 @@ module intra_dc (
     wire apply_dc_filter = is_luma && (pu_size_log2 < 3'd5);  // N<32 per HM (4, 8, 16)
 
     // Corner pixel (0,0)
-    wire [11:0] dc_corner = {2'b0, ref_top[0]} + {2'b0, ref_left[0]} +
+    wire [PIXEL_WIDTH+1:0] dc_corner = {2'b0, ref_top[0]} + {2'b0, ref_left[0]} +
                              {1'b0, dc_val, 1'b0} + 12'd2;  // *2 + 2
 
     // Top border (y=0, x>0)
-    wire [11:0] dc_top_x  = {2'b0, ref_top[px]} +
+    wire [PIXEL_WIDTH+1:0] dc_top_x  = {2'b0, ref_top[px]} +
                              {dc_val, 1'b0} + {1'b0, dc_val} + 12'd2; // 3*dc+2
 
     // Left border (x=0, y>0)
-    wire [11:0] dc_left_y = {2'b0, ref_left[py]} +
+    wire [PIXEL_WIDTH+1:0] dc_left_y = {2'b0, ref_left[py]} +
                              {dc_val, 1'b0} + {1'b0, dc_val} + 12'd2;
 
     // Select pixel value
-    wire [`PIXEL_WIDTH-1:0] pred_pixel =
+    wire [PIXEL_WIDTH-1:0] pred_pixel =
         !apply_dc_filter                  ? dc_val :
-        (px == 6'd0 && py == 6'd0)        ? dc_corner[11:2] :
-        (py == 6'd0)                       ? dc_top_x[11:2]  :
-        (px == 6'd0)                       ? dc_left_y[11:2] :
+        (px == 6'd0 && py == 6'd0)        ? dc_corner[PIXEL_WIDTH+1:2] :
+        (py == 6'd0)                       ? dc_top_x[PIXEL_WIDTH+1:2]  :
+        (px == 6'd0)                       ? dc_left_y[PIXEL_WIDTH+1:2] :
         dc_val;
 
     always @(posedge clk) begin
         if (!rst_n) begin
             out_valid <= 1'b0;
-            out_pixel <= {`PIXEL_WIDTH{1'b0}};
+            out_pixel <= {PIXEL_WIDTH{1'b0}};
             out_x     <= 6'd0;
             out_y     <= 6'd0;
             out_last  <= 1'b0;

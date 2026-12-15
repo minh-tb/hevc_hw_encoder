@@ -11,7 +11,15 @@
 //   - Random out_ready backpressure during S_DB, S_NBR_EO, and S_DUMP
 //   - Black-box 2-pass bit-exact golden verification (0 diffs across every pixel)
 //=============================================================================
-module tb_inloop_full_eo_merge;
+module tb_inloop_full_eo_merge #(parameter W=10);
+    localparam integer PW = W==10 ? 10 : 12;
+    localparam integer PEAK = (1<<W)-1;
+    // Scale contrast with the deblocking thresholds. Preserve the original
+    // 10-bit fixture and avoid excessive quantization of the 8-bit EO stimulus.
+    function automatic integer stimulus(input integer v);
+        stimulus = W==12 ? v*4 : W==8 ? v-384 : v;
+    endfunction
+    localparam [1:0] DEPTH_CODE=(W-8)/2;
 
     localparam int MAX_W = 192;
     localparam int MAX_H = 192;
@@ -30,11 +38,11 @@ module tb_inloop_full_eo_merge;
     logic [12:0] dut_ctu_addr;
     logic [11:0] dut_frame_w, dut_frame_h;
     logic        dut_in_valid;
-    logic [9:0]  dut_in_pixel;
+    logic [PW-1:0]  dut_in_pixel;
     logic [5:0]  dut_in_x, dut_in_y;
     logic [1:0]  dut_in_comp;
     logic        dut_orig_in_valid;
-    logic [9:0]  dut_orig_in_y, dut_orig_in_u, dut_orig_in_v;
+    logic [PW-1:0]  dut_orig_in_y, dut_orig_in_u, dut_orig_in_v;
     logic        dut_map_update_valid, dut_map_update_cbf_only;
     logic [5:0]  dut_map_update_x, dut_map_update_y;
     logic [2:0]  dut_map_update_size_log2;
@@ -46,7 +54,7 @@ module tb_inloop_full_eo_merge;
     logic        dut_map_update_bi_pred;
     wire         dut_out_valid;
     logic        dut_out_ready;
-    wire  [9:0]  dut_out_pixel;
+    wire  [PW-1:0]  dut_out_pixel;
     wire  [1:0]  dut_out_comp;
     wire  [11:0] dut_out_abs_x, dut_out_abs_y;
     wire  [5:0]  dut_out_sao_type, dut_out_eo_class;
@@ -59,9 +67,18 @@ module tb_inloop_full_eo_merge;
     wire         dut_sao_stats_done, dut_inloop_ctu_done, dut_inloop_ready;
 
     decoder_inloop_filters #(
+        .PIXEL_WIDTH(PW),
         .FRAME_WIDTH  (MAX_W),
         .FRAME_HEIGHT (MAX_H)
     ) u_dut (
+        .depth_code(DEPTH_CODE), .seq_clear(1'b0),
+        .slice_heads(64'd1),.xheads(64'd1),.yheads(64'd1),
+        .active_ctu_cols((dut_frame_w+63)>>6),.active_ctu_rows((dut_frame_h+63)>>6),
+        .map_protected(1'b0),.map_update_mvx_l1(16'd0),.map_update_mvy_l1(16'd0),
+        .beta_offset_div2(4'sd0),.tc_offset_div2(4'sd0),
+        .pps_cb_qp_offset(5'sd0),.pps_cr_qp_offset(5'sd0),
+        .map_update_rect_en(1'b0),.map_update_no_tu_ver(1'b0),.map_update_no_tu_hor(1'b0),
+        .map_update_w_4x4(5'd0),.map_update_h_4x4(5'd0),
         .clk                  (clk),
         .rst_n                (rst_n),
         .ctu_x                (dut_ctu_x),
@@ -113,20 +130,20 @@ module tb_inloop_full_eo_merge;
     );
 
     // Frame buffers
-    logic [9:0] rec_in_y  [0:MAX_H-1][0:MAX_W-1];
-    logic [9:0] rec_in_cb [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [9:0] rec_in_cr [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [9:0] org_in_y  [0:MAX_H-1][0:MAX_W-1];
-    logic [9:0] org_in_cb [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [9:0] org_in_cr [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] rec_in_y  [0:MAX_H-1][0:MAX_W-1];
+    logic [PW-1:0] rec_in_cb [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] rec_in_cr [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] org_in_y  [0:MAX_H-1][0:MAX_W-1];
+    logic [PW-1:0] org_in_cb [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] org_in_cr [0:MAX_H/2-1][0:MAX_W/2-1];
 
-    logic [9:0] postdb_y  [0:MAX_H-1][0:MAX_W-1];
-    logic [9:0] postdb_cb [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [9:0] postdb_cr [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] postdb_y  [0:MAX_H-1][0:MAX_W-1];
+    logic [PW-1:0] postdb_cb [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] postdb_cr [0:MAX_H/2-1][0:MAX_W/2-1];
 
-    logic [9:0] dpb_y     [0:MAX_H-1][0:MAX_W-1];
-    logic [9:0] dpb_cb    [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [9:0] dpb_cr    [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] dpb_y     [0:MAX_H-1][0:MAX_W-1];
+    logic [PW-1:0] dpb_cb    [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] dpb_cr    [0:MAX_H/2-1][0:MAX_W/2-1];
     bit         dpb_wr_y  [0:MAX_H-1][0:MAX_W-1];
     bit         dpb_wr_cb [0:MAX_H/2-1][0:MAX_W/2-1];
     bit         dpb_wr_cr [0:MAX_H/2-1][0:MAX_W/2-1];
@@ -210,9 +227,9 @@ module tb_inloop_full_eo_merge;
     end
 
     // Helper functions for normative HEVC SAO golden reference
-    function automatic int clip10(input int v);
+    function automatic int clip_pixel(input int v);
         if (v < 0) return 0;
-        else if (v > 1023) return 1023;
+        else if (v > PEAK) return PEAK;
         else return v;
     endfunction
 
@@ -222,14 +239,14 @@ module tb_inloop_full_eo_merge;
         else return 0;
     endfunction
 
-    function automatic logic [9:0] apply_bo(
-        input logic [9:0]  pix,
+    function automatic logic [PW-1:0] apply_bo(
+        input logic [PW-1:0]  pix,
         input logic [4:0]  bp,
         input logic [19:0] bo_vec
     );
         logic [4:0] bdiff;
         logic signed [4:0] off;
-        bdiff = pix[9:5] - bp;
+        bdiff = pix[W-1 -: 5] - bp;
         if (bdiff < 5'd4) begin
             case (bdiff[1:0])
                 2'd0: off = bo_vec[4:0];
@@ -237,16 +254,16 @@ module tb_inloop_full_eo_merge;
                 2'd2: off = bo_vec[14:10];
                 2'd3: off = bo_vec[19:15];
             endcase
-            return clip10($signed({1'b0, pix}) + $signed(off));
+            return clip_pixel($signed({1'b0, pix}) + $signed(off));
         end else begin
             return pix;
         end
     endfunction
 
-    function automatic logic [9:0] apply_eo(
-        input logic [9:0]  pix,
-        input logic [9:0]  n0,
-        input logic [9:0]  n1,
+    function automatic logic [PW-1:0] apply_eo(
+        input logic [PW-1:0]  pix,
+        input logic [PW-1:0]  n0,
+        input logic [PW-1:0]  n1,
         input logic [24:0] eo_vec
     );
         int cat;
@@ -259,7 +276,7 @@ module tb_inloop_full_eo_merge;
             4: off = eo_vec[24:20];
             default: off = 5'sd0;
         endcase
-        return clip10($signed({1'b0, pix}) + $signed(off));
+        return clip_pixel($signed({1'b0, pix}) + $signed(off));
     endfunction
 
     // Pattern generator for a given CTU region:
@@ -293,8 +310,8 @@ module tb_inloop_full_eo_merge;
                         rv = base_val;
                         ov = base_val + 10;
                     end
-                    rec_in_y[ay][ax] = rv[9:0];
-                    org_in_y[ay][ax] = ov[9:0];
+                    rec_in_y[ay][ax] = stimulus(rv);
+                    org_in_y[ay][ax] = stimulus(ov);
                 end
             end
         end
@@ -323,10 +340,10 @@ module tb_inloop_full_eo_merge;
                         rv = base_val;
                         ov = base_val + 10;
                     end
-                    rec_in_cb[ay][ax] = rv[9:0];
-                    org_in_cb[ay][ax] = ov[9:0];
-                    rec_in_cr[ay][ax] = rv[9:0];
-                    org_in_cr[ay][ax] = ov[9:0];
+                    rec_in_cb[ay][ax] = stimulus(rv);
+                    org_in_cb[ay][ax] = stimulus(ov);
+                    rec_in_cr[ay][ax] = stimulus(rv);
+                    org_in_cr[ay][ax] = stimulus(ov);
                 end
             end
         end
@@ -531,8 +548,8 @@ module tb_inloop_full_eo_merge;
                 logic [24:0] ev = ctu_eo_offset[ctu_i][24:0];
                 logic [4:0]  bp = ctu_band_pos[ctu_i][4:0];
                 logic [19:0] bv = ctu_bo_offset[ctu_i][19:0];
-                logic [9:0]  c_pix = postdb_y[ay][ax];
-                logic [9:0]  exp_p;
+                logic [PW-1:0]  c_pix = postdb_y[ay][ax];
+                logic [PW-1:0]  exp_p;
 
                 if (!dpb_wr_y[ay][ax]) begin
                     if (diff_y < 10)
@@ -552,7 +569,7 @@ module tb_inloop_full_eo_merge;
                     if (pic_bnd) begin
                         exp_p = c_pix;
                     end else begin
-                        logic [9:0] n0, n1;
+                        logic [PW-1:0] n0, n1;
                         if      (ec == 2'd0) begin n0 = postdb_y[ay][ax-1];   n1 = postdb_y[ay][ax+1];   end
                         else if (ec == 2'd1) begin n0 = postdb_y[ay-1][ax];   n1 = postdb_y[ay+1][ax];   end
                         else if (ec == 2'd2) begin n0 = postdb_y[ay-1][ax-1]; n1 = postdb_y[ay+1][ax+1]; end
@@ -582,10 +599,10 @@ module tb_inloop_full_eo_merge;
                     logic [24:0] ev = ctu_eo_offset[ctu_i][comp*25 +: 25];
                     logic [4:0]  bp = ctu_band_pos[ctu_i][comp*5 +: 5];
                     logic [19:0] bv = ctu_bo_offset[ctu_i][comp*20 +: 20];
-                    logic [9:0]  c_pix = (comp == 1) ? postdb_cb[ay][ax] : postdb_cr[ay][ax];
-                    logic [9:0]  dut_p = (comp == 1) ? dpb_cb[ay][ax]    : dpb_cr[ay][ax];
+                    logic [PW-1:0]  c_pix = (comp == 1) ? postdb_cb[ay][ax] : postdb_cr[ay][ax];
+                    logic [PW-1:0]  dut_p = (comp == 1) ? dpb_cb[ay][ax]    : dpb_cr[ay][ax];
                     bit          wr_ok = (comp == 1) ? dpb_wr_cb[ay][ax] : dpb_wr_cr[ay][ax];
-                    logic [9:0]  exp_p;
+                    logic [PW-1:0]  exp_p;
 
                     if (!wr_ok) begin
                         if (comp == 1) diff_cb++; else diff_cr++;
@@ -604,7 +621,7 @@ module tb_inloop_full_eo_merge;
                         if (pic_bnd) begin
                             exp_p = c_pix;
                         end else begin
-                            logic [9:0] n0, n1;
+                            logic [PW-1:0] n0, n1;
                             if (comp == 1) begin
                                 if      (ec == 2'd0) begin n0 = postdb_cb[ay][ax-1];   n1 = postdb_cb[ay][ax+1];   end
                                 else if (ec == 2'd1) begin n0 = postdb_cb[ay-1][ax];   n1 = postdb_cb[ay+1][ax];   end
@@ -783,7 +800,7 @@ module tb_inloop_full_eo_merge;
 
         $display("=== Full-Frame EO + Merge Verification Completed ===");
         if (total_errors == 0)
-            $display(">> SUCCESS: All decoder_inloop_filters G-24 + G-25 tests passed with 0 errors!");
+            $display("PASS full-frame deblocking, EO and merge with backpressure");
         else
             $display(">> FAILURE: %0d errors detected.", total_errors);
         $finish(total_errors != 0);

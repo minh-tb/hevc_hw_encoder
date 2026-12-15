@@ -54,6 +54,7 @@
 module frame_store #(
     parameter FRAME_WIDTH  = 3840,
     parameter FRAME_HEIGHT = 2160,
+    parameter PIXEL_WIDTH  = `PIXEL_WIDTH,
     parameter AXI_DW       = 256    // AXI data bus width (bits)
 )(
     input  wire         clk,
@@ -65,7 +66,7 @@ module frame_store #(
     // Control
     input  wire         wr_valid,
     output wire         wr_ready,
-    input  wire [`PIXEL_WIDTH-1:0] wr_pixel,
+    input  wire [PIXEL_WIDTH-1:0] wr_pixel,
     input  wire [11:0]  wr_x,           // pixel x in frame (0..3839)
     input  wire [11:0]  wr_y,           // pixel y in frame (0..2159)
     input  wire [1:0]   wr_comp,        // 0=Y, 1=Cb, 2=Cr
@@ -90,7 +91,7 @@ module frame_store #(
     // Response — pixel stream
     output wire         rd_resp_valid,
     input  wire         rd_resp_ready,
-    output wire [`PIXEL_WIDTH-1:0] rd_resp_pixel,
+    output wire [PIXEL_WIDTH-1:0] rd_resp_pixel,
     output wire         rd_resp_last,
 
     //=========================================================================
@@ -153,7 +154,7 @@ module frame_store #(
     // CTU LINE CACHE output (for deblocking/SAO neighbor access)
     //=========================================================================
     output wire         cache_valid,
-    output wire [`PIXEL_WIDTH-1:0] cache_pixel,
+    output wire [PIXEL_WIDTH-1:0] cache_pixel,
     input  wire [11:0]  cache_x,
     input  wire [11:0]  cache_y,
     input  wire [1:0]   cache_comp,
@@ -358,7 +359,7 @@ module frame_store #(
                 temp_strb = next_beat_strb;
                 for (i = 0; i < 16; i = i + 1) begin
                     if (i == pixel_idx) begin
-                        temp_data[i*16 +: 16] = {6'd0, wr_pixel};
+                        temp_data[i*16 +: 16] = {{(16-PIXEL_WIDTH){1'b0}}, wr_pixel};
                         temp_strb[i*2 +: 2]   = 2'b11;
                     end
                 end
@@ -507,7 +508,7 @@ module frame_store #(
     // Keep the row-stride multiply out of the sample-to-checksum path.
     reg [3:0] rd_lane;
     wire [31:0] rd_word = rd_data_buf >> {rd_lane[3:1], 5'd0};
-    wire [9:0] rd_pixel_out = rd_lane[0] ? rd_word[25:16] : rd_word[9:0];
+    wire [PIXEL_WIDTH-1:0] rd_pixel_out = rd_lane[0] ? rd_word[16 +: PIXEL_WIDTH] : rd_word[0 +: PIXEL_WIDTH];
 
     assign rd_req_ready  = (rd_state == RD_IDLE);
     assign rd_resp_valid = (rd_state == RD_OUT) && rd_buf_valid;
@@ -603,7 +604,7 @@ module frame_store #(
     localparam CACHE_CR_OFF  = CACHE_DEPTH + CACHE_DEPTH/4;
 
     (* ram_style = "block" *)
-    reg [`PIXEL_WIDTH-1:0] line_cache [0:CACHE_DEPTH + CACHE_DEPTH/2 - 1];
+    reg [PIXEL_WIDTH-1:0] line_cache [0:CACHE_DEPTH + CACHE_DEPTH/2 - 1];
 
     // Cache write from recon_unit (for luma: x,y direct; chroma: x/2, y/2)
     wire [18:0] cache_wr_addr =
@@ -623,7 +624,7 @@ module frame_store #(
         (cache_comp == 2'd1) ? (CACHE_CB_OFF + {13'b0, cache_y[5:0]} * (CACHE_WIDTH/2) + {7'b0, cache_x}) :
                                (CACHE_CR_OFF + {13'b0, cache_y[5:0]} * (CACHE_WIDTH/2) + {7'b0, cache_x});
 
-    reg [`PIXEL_WIDTH-1:0] cache_pixel_r;
+    reg [PIXEL_WIDTH-1:0] cache_pixel_r;
     always @(posedge clk)
         cache_pixel_r <= line_cache[cache_rd_addr];
 

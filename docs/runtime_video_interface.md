@@ -5,17 +5,23 @@ The two catalog cores use one RTL tree. Version 1.0 uses `hevc_encoder_axi_top` 
 ## Programming sequence
 
 1. Read the ceiling at `0x20`. Set the active resolution at `0x4C` while idle. Both use width in bits 31–16 and height in bits 15–0. Zero in either half selects that half's configured maximum. Dimensions must be multiples of eight and at least 16.
-2. On v2, check `0x54` before programming `0x50`. The initial release of the interface enables only 10-bit 4:2:0. Write the low byte while idle. The upper bytes are reserved.
+2. On v2, check `0x54` before programming `0x50`. The current hardware supports 4:2:0 at 8, 10 and 12 bits. Use `0x01`, `0x05` or `0x09` respectively. Write the low byte while idle. The upper bytes are reserved.
 3. Issue START. A rejected request sets `0x48[0]`. On v2, inspect `0x58` for sticky diagnostics. Write ones to clear individual bits. A simultaneous fault takes precedence over clearing.
 4. Supply the input only on accepted AXI-Stream transfers. Check the status again at completion. An out-of-space segment stops accepting bytes before issuing a write past its reservation. Abort and reset the core if this occurs.
 
 | v2 address | Reset | Meaning |
 | --- | --- | --- |
 | `0x50` | `0x05` | Bits 1–0 select monochrome, 4:2:0, 4:2:2 or 4:4:4. Bits 3–2 select 8, 10, 12 or invalid. Tool bits 7–4 are disabled at this stage. |
-| `0x54` | `0x0010` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
+| `0x54` | `0x0038` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
 | `0x58` | `0` | Bits 0–7 indicate unsupported format, unsupported tools, framing or padding, DDR address bounds, read response, write response, capacity overflow, and a format write while busy. |
 
 Version 1.0 reads zero at the three extension addresses and ignores their writes. The existing registers through `0x4C` retain their original layout.
+
+## Runtime bit depth
+
+The v2 wrapper uses one 12-bit sample path. Set the depth before START and keep it fixed for the sequence. The encoder signals Main for 8 bits, Main 10 for 10 bits and Main 12 (profile 4) for 12 bits. Extended precision processing stays off. RDPCM and cross-component prediction remain disabled.
+
+The luma QP register accepts 0 through 51. The transform uses a seven-bit internal QP after adding 0, 12 or 24 according to bit depth. Chroma offsets and the 4:2:0 chroma mapping apply before this bias. All DPB samples occupy 16 bits, even at 8 bits. For planar verification files only, use one byte per 8-bit sample or two little-endian bytes per 10- or 12-bit sample.
 
 ## Input transfers
 
@@ -58,6 +64,8 @@ python -B uvm/run_extended_ral.py
 if ($LASTEXITCODE) { throw 'Extended register audit failed' }
 python -B scripts/extended_checks.py --build-dir $build
 if ($LASTEXITCODE) { throw 'Directed checks failed' }
+python -B scripts/depth_checks.py --build-dir $build
+if ($LASTEXITCODE) { throw 'Depth checks failed' }
 foreach ($version in 'v1','v2') {
     $flags = @()
     if ($version -eq 'v2') { $flags += '--extended' }

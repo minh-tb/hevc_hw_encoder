@@ -8,10 +8,12 @@
 module sao_stats #(
     parameter SINGLE_PASS_CAUSAL_SYNC = 0,
     parameter PARALLEL_YCBCR_MODE     = 0,
-    parameter FULL_FRAME_EO_EN        = 1
+    parameter FULL_FRAME_EO_EN        = 1,
+    parameter PIXEL_WIDTH = 10
 )(
     input  wire [63:0]  protect_map,
     input  wire         clk,
+    input  wire [1:0] depth_code,
     input  wire         rst_n,
 
     input  wire         start,
@@ -31,19 +33,19 @@ module sao_stats #(
     output reg  [5:0]   rec_rd_x,
     output reg  [5:0]   rec_rd_y,
     output reg  [1:0]   rec_rd_comp,
-    input  wire [9:0]   rec_resp_data,
+    input  wire [PIXEL_WIDTH-1:0]   rec_resp_data,
 
     output reg          org_rd_valid,
     output reg  [5:0]   org_rd_x,
     output reg  [5:0]   org_rd_y,
     output reg  [1:0]   org_rd_comp,
-    input  wire [9:0]   org_resp_data,
+    input  wire [PIXEL_WIDTH-1:0]   org_resp_data,
 
     // Parallel Chroma SRAM Response Feeds (used when PARALLEL_YCBCR_MODE != 0)
-    input  wire [9:0]   rec_cb_resp_data,
-    input  wire [9:0]   rec_cr_resp_data,
-    input  wire [9:0]   org_u_resp_data,
-    input  wire [9:0]   org_v_resp_data,
+    input  wire [PIXEL_WIDTH-1:0]   rec_cb_resp_data,
+    input  wire [PIXEL_WIDTH-1:0]   rec_cr_resp_data,
+    input  wire [PIXEL_WIDTH-1:0]   org_u_resp_data,
+    input  wire [PIXEL_WIDTH-1:0]   org_v_resp_data,
 
     // Neighbor CTU SAO Parameters for G-24 Merge Left/Up RDO (X/Z-safe)
     input  wire         left_sao_valid,
@@ -68,6 +70,13 @@ module sao_stats #(
     output reg          sao_merge_left,
     output reg          sao_merge_up
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    // The existing signed five-bit offset records support +/-15. The
+    // 8-bit truncated-unary maximum is seven (no terminating zero).
+    wire [3:0] max_offset = sample_depth == 8 ? 4'd7 : 4'd15;
+    localparam SUM_W = PIXEL_WIDTH + 14; // 4096 signed differences plus guard
+
 
     localparam [3:0]
         S_IDLE         = 4'd0,
@@ -226,8 +235,8 @@ module sao_stats #(
     endfunction
 
     function automatic signed [1:0] cmp_sign;
-        input [9:0] a;
-        input [9:0] b;
+        input [PIXEL_WIDTH-1:0] a;
+        input [PIXEL_WIDTH-1:0] b;
         begin
             if      (a > b) cmp_sign =  2'sd1;
             else if (a < b) cmp_sign = -2'sd1;
@@ -236,9 +245,9 @@ module sao_stats #(
     endfunction
 
     function automatic [2:0] calc_eo_cat;
-        input [9:0] p;
-        input [9:0] n0;
-        input [9:0] n1;
+        input [PIXEL_WIDTH-1:0] p;
+        input [PIXEL_WIDTH-1:0] n0;
+        input [PIXEL_WIDTH-1:0] n1;
         reg signed [1:0] s0;
         reg signed [1:0] s1;
         reg signed [2:0] sum_s;
@@ -297,74 +306,74 @@ module sao_stats #(
     wire eo_skip_c=protect_map[{center_y[4:2],center_x[4:2]}]===1'b1;
     reg [1:0] flush_cnt;
 
-    wire signed [10:0] pix_diff    = $signed({1'b0, org_resp_data}) - $signed({1'b0, rec_resp_data});
-    wire [4:0]         pix_band    = rec_resp_data[9:5];
-    wire signed [10:0] pix_diff_cb = $signed({1'b0, org_u_resp_data}) - $signed({1'b0, rec_cb_resp_data});
-    wire [4:0]         pix_band_cb = rec_cb_resp_data[9:5];
-    wire signed [10:0] pix_diff_cr = $signed({1'b0, org_v_resp_data}) - $signed({1'b0, rec_cr_resp_data});
-    wire [4:0]         pix_band_cr = rec_cr_resp_data[9:5];
+    wire signed [PIXEL_WIDTH:0] pix_diff    = $signed({1'b0, org_resp_data}) - $signed({1'b0, rec_resp_data});
+    wire [4:0]         pix_band    = rec_resp_data >> (sample_depth-5);
+    wire signed [PIXEL_WIDTH:0] pix_diff_cb = $signed({1'b0, org_u_resp_data}) - $signed({1'b0, rec_cb_resp_data});
+    wire [4:0]         pix_band_cb = rec_cb_resp_data >> (sample_depth-5);
+    wire signed [PIXEL_WIDTH:0] pix_diff_cr = $signed({1'b0, org_v_resp_data}) - $signed({1'b0, rec_cr_resp_data});
+    wire [4:0]         pix_band_cr = rec_cr_resp_data >> (sample_depth-5);
 
     // Shared 32-band BO statistics (Luma + parallel Chroma)
     reg [12:0]        bo_cnt  [0:31];
-    reg signed [23:0] bo_diff [0:31];
+    reg signed [SUM_W-1:0] bo_diff [0:31];
     reg [12:0]        bo_cnt_cb  [0:31];
-    reg signed [23:0] bo_diff_cb [0:31];
+    reg signed [SUM_W-1:0] bo_diff_cb [0:31];
     reg [12:0]        bo_cnt_cr  [0:31];
-    reg signed [23:0] bo_diff_cr [0:31];
+    reg signed [SUM_W-1:0] bo_diff_cr [0:31];
 
     // Internal 64-entry line buffers & 3x3 sliding window for last-CTU EO
-    reg [9:0]         row_m1_rec  [0:63];
-    reg [9:0]         row_m2_rec  [0:63];
-    reg signed [10:0] row_m1_diff [0:63];
+    reg [PIXEL_WIDTH-1:0]         row_m1_rec  [0:63];
+    reg [PIXEL_WIDTH-1:0]         row_m2_rec  [0:63];
+    reg signed [PIXEL_WIDTH:0] row_m1_diff [0:63];
 
-    reg [9:0]         w_t_m2, w_t_m1;
-    reg [9:0]         w_m_m2, w_m_m1;
-    reg [9:0]         w_b_m2, w_b_m1;
-    reg signed [10:0] w_c_diff;
+    reg [PIXEL_WIDTH-1:0]         w_t_m2, w_t_m1;
+    reg [PIXEL_WIDTH-1:0]         w_m_m2, w_m_m1;
+    reg [PIXEL_WIDTH-1:0]         w_b_m2, w_b_m1;
+    reg signed [PIXEL_WIDTH:0] w_c_diff;
 
     reg               eo_win_valid_q;
-    reg signed [10:0] eo_win_diff_q;
+    reg signed [PIXEL_WIDTH:0] eo_win_diff_q;
     reg [2:0]         eo_win_cat_q0, eo_win_cat_q1, eo_win_cat_q2, eo_win_cat_q3;
 
     // Parallel Chroma line buffers & 3x3 EO windows (when PARALLEL_YCBCR_MODE != 0)
-    reg [9:0]         row_m1_rec_cb  [0:31];
-    reg [9:0]         row_m2_rec_cb  [0:31];
-    reg signed [10:0] row_m1_diff_cb [0:31];
-    reg [9:0]         row_m1_rec_cr  [0:31];
-    reg [9:0]         row_m2_rec_cr  [0:31];
-    reg signed [10:0] row_m1_diff_cr [0:31];
+    reg [PIXEL_WIDTH-1:0]         row_m1_rec_cb  [0:31];
+    reg [PIXEL_WIDTH-1:0]         row_m2_rec_cb  [0:31];
+    reg signed [PIXEL_WIDTH:0] row_m1_diff_cb [0:31];
+    reg [PIXEL_WIDTH-1:0]         row_m1_rec_cr  [0:31];
+    reg [PIXEL_WIDTH-1:0]         row_m2_rec_cr  [0:31];
+    reg signed [PIXEL_WIDTH:0] row_m1_diff_cr [0:31];
 
-    reg [9:0]         w_t_m2_cb, w_t_m1_cb;
-    reg [9:0]         w_m_m2_cb, w_m_m1_cb;
-    reg [9:0]         w_b_m2_cb, w_b_m1_cb;
-    reg signed [10:0] w_c_diff_cb;
-    reg [9:0]         w_t_m2_cr, w_t_m1_cr;
-    reg [9:0]         w_m_m2_cr, w_m_m1_cr;
-    reg [9:0]         w_b_m2_cr, w_b_m1_cr;
-    reg signed [10:0] w_c_diff_cr;
+    reg [PIXEL_WIDTH-1:0]         w_t_m2_cb, w_t_m1_cb;
+    reg [PIXEL_WIDTH-1:0]         w_m_m2_cb, w_m_m1_cb;
+    reg [PIXEL_WIDTH-1:0]         w_b_m2_cb, w_b_m1_cb;
+    reg signed [PIXEL_WIDTH:0] w_c_diff_cb;
+    reg [PIXEL_WIDTH-1:0]         w_t_m2_cr, w_t_m1_cr;
+    reg [PIXEL_WIDTH-1:0]         w_m_m2_cr, w_m_m1_cr;
+    reg [PIXEL_WIDTH-1:0]         w_b_m2_cr, w_b_m1_cr;
+    reg signed [PIXEL_WIDTH:0] w_c_diff_cr;
 
     reg               eo_win_valid_c_q;
-    reg signed [10:0] eo_win_diff_cb_q, eo_win_diff_cr_q;
+    reg signed [PIXEL_WIDTH:0] eo_win_diff_cb_q, eo_win_diff_cr_q;
     reg [2:0]         eo_win_cat_cb_q0, eo_win_cat_cb_q1, eo_win_cat_cb_q2, eo_win_cat_cb_q3;
     reg [2:0]         eo_win_cat_cr_q0, eo_win_cat_cr_q1, eo_win_cat_cr_q2, eo_win_cat_cr_q3;
 
     // EO accumulators: [class 0..3][slot 0..3] for categories {0, 1, 3, 4}
     reg [12:0]        eo_cnt  [0:3][0:3];
-    reg signed [23:0] eo_diff [0:3][0:3];
+    reg signed [SUM_W-1:0] eo_diff [0:3][0:3];
     reg [12:0]        eo_cnt_cb  [0:3][0:3];
-    reg signed [23:0] eo_diff_cb [0:3][0:3];
+    reg signed [SUM_W-1:0] eo_diff_cb [0:3][0:3];
     reg [12:0]        eo_cnt_cr  [0:3][0:3];
-    reg signed [23:0] eo_diff_cr [0:3][0:3];
+    reg signed [SUM_W-1:0] eo_diff_cr [0:3][0:3];
 
     // Divider & estIterOffset shared optimizer registers
     reg        opt_is_eo;
     reg [4:0]  opt_idx;
 
     reg [12:0] opt_cnt;
-    reg [22:0] opt_diff_abs;
+    reg [SUM_W-2:0] opt_diff_abs;
     reg        opt_neg;
 
-    reg [24:0] div_rem;
+    reg [SUM_W:0] div_rem;
     reg [13:0] div_den;
     reg [3:0]  div_q;
     reg [2:0]  div_step;
@@ -376,7 +385,7 @@ module sao_stats #(
     reg signed [43:0] iter_best_cost;
     reg [3:0]         pipe_m;
     reg [20:0]        pipe_term1; // cnt (13b) * m^2 (8b)
-    reg [27:0]        pipe_term2; // 2*diff_abs (24b) * m (4b)
+    reg [SUM_W+3:0]        pipe_term2;
     reg [29:0]        pipe_rate_cost; // rate (5b) * lambda (25b)
 
     // Per-component derived BO/EO results
@@ -404,45 +413,45 @@ module sao_stats #(
     reg signed [43:0] cb_eo_cost  [0:3];
 
     // Combinational helpers for EO window reads
-    wire [9:0]         cur_t_in      = row_m2_rec[rd_x_d2];
-    wire [9:0]         cur_m_in      = row_m1_rec[rd_x_d2];
-    wire [9:0]         cur_b_in      = rec_resp_data;
-    wire signed [10:0] cur_m_diff_in = row_m1_diff[rd_x_d2];
+    wire [PIXEL_WIDTH-1:0]         cur_t_in      = row_m2_rec[rd_x_d2];
+    wire [PIXEL_WIDTH-1:0]         cur_m_in      = row_m1_rec[rd_x_d2];
+    wire [PIXEL_WIDTH-1:0]         cur_b_in      = rec_resp_data;
+    wire signed [PIXEL_WIDTH:0] cur_m_diff_in = row_m1_diff[rd_x_d2];
 
-    wire [9:0]         cur_t_in_cb      = row_m2_rec_cb[rd_x_d2[4:0]];
-    wire [9:0]         cur_m_in_cb      = row_m1_rec_cb[rd_x_d2[4:0]];
-    wire [9:0]         cur_b_in_cb      = rec_cb_resp_data;
-    wire signed [10:0] cur_m_diff_in_cb = row_m1_diff_cb[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_t_in_cb      = row_m2_rec_cb[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_m_in_cb      = row_m1_rec_cb[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_b_in_cb      = rec_cb_resp_data;
+    wire signed [PIXEL_WIDTH:0] cur_m_diff_in_cb = row_m1_diff_cb[rd_x_d2[4:0]];
 
-    wire [9:0]         cur_t_in_cr      = row_m2_rec_cr[rd_x_d2[4:0]];
-    wire [9:0]         cur_m_in_cr      = row_m1_rec_cr[rd_x_d2[4:0]];
-    wire [9:0]         cur_b_in_cr      = rec_cr_resp_data;
-    wire signed [10:0] cur_m_diff_in_cr = row_m1_diff_cr[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_t_in_cr      = row_m2_rec_cr[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_m_in_cr      = row_m1_rec_cr[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_b_in_cr      = rec_cr_resp_data;
+    wire signed [PIXEL_WIDTH:0] cur_m_diff_in_cr = row_m1_diff_cr[rd_x_d2[4:0]];
 
     wire               chroma_in_bounds = ({1'b0, rd_x_d2} < active_w_c) && ({1'b0, rd_y_d2} < active_h_c);
 
     wire [1:0]         load_plane_sel = (PARALLEL_YCBCR_MODE != 0) ? comp : 2'd0;
     wire [12:0]        load_cnt_y   = opt_is_eo ? eo_cnt[opt_idx[3:2]][opt_idx[1:0]]     : bo_cnt[opt_idx];
-    wire signed [23:0] load_diff_y  = opt_is_eo ? eo_diff[opt_idx[3:2]][opt_idx[1:0]]    : bo_diff[opt_idx];
+    wire signed [SUM_W-1:0] load_diff_y  = opt_is_eo ? eo_diff[opt_idx[3:2]][opt_idx[1:0]]    : bo_diff[opt_idx];
     wire [12:0]        load_cnt_cb  = opt_is_eo ? eo_cnt_cb[opt_idx[3:2]][opt_idx[1:0]]  : bo_cnt_cb[opt_idx];
-    wire signed [23:0] load_diff_cb = opt_is_eo ? eo_diff_cb[opt_idx[3:2]][opt_idx[1:0]] : bo_diff_cb[opt_idx];
+    wire signed [SUM_W-1:0] load_diff_cb = opt_is_eo ? eo_diff_cb[opt_idx[3:2]][opt_idx[1:0]] : bo_diff_cb[opt_idx];
     wire [12:0]        load_cnt_cr  = opt_is_eo ? eo_cnt_cr[opt_idx[3:2]][opt_idx[1:0]]  : bo_cnt_cr[opt_idx];
-    wire signed [23:0] load_diff_cr = opt_is_eo ? eo_diff_cr[opt_idx[3:2]][opt_idx[1:0]] : bo_diff_cr[opt_idx];
+    wire signed [SUM_W-1:0] load_diff_cr = opt_is_eo ? eo_diff_cr[opt_idx[3:2]][opt_idx[1:0]] : bo_diff_cr[opt_idx];
 
     wire [12:0]        load_cnt_w  = (load_plane_sel == 2'd0) ? load_cnt_y  :
                                      (load_plane_sel == 2'd1) ? load_cnt_cb : load_cnt_cr;
-    wire signed [23:0] load_diff_w = (load_plane_sel == 2'd0) ? load_diff_y  :
+    wire signed [SUM_W-1:0] load_diff_w = (load_plane_sel == 2'd0) ? load_diff_y  :
                                      (load_plane_sel == 2'd1) ? load_diff_cb : load_diff_cr;
-    wire               load_neg_w  = load_diff_w[23];
-    wire [23:0]        load_abs_w  = load_neg_w ? -load_diff_w : load_diff_w;
+    wire               load_neg_w  = load_diff_w[SUM_W-1];
+    wire [SUM_W-1:0]        load_abs_w  = load_neg_w ? -load_diff_w : load_diff_w;
     wire               eo_sign_ok  = (opt_idx[1:0] < 2'd2) ? (!load_neg_w && (load_abs_w != 24'd0))
                                                          : (load_neg_w  && (load_abs_w != 24'd0));
     wire               load_skip   = (load_cnt_w == 13'd0) || (load_abs_w == 24'd0) || (opt_is_eo && !eo_sign_ok);
 
-    wire [24:0] div_rem_init = {load_abs_w[22:0], 1'b0} + {12'd0, load_cnt_w};
+    wire [SUM_W:0] div_rem_init = {load_abs_w[SUM_W-2:0], 1'b0} + {12'd0, load_cnt_w};
     wire [13:0] div_den_init = {load_cnt_w, 1'b0};
     wire [17:0] div_den_x15  = {div_den, 4'b0} - {4'd0, div_den};
-    wire [24:0] div_sub_term = ({11'd0, div_den} << div_step[1:0]);
+    wire [SUM_W:0] div_sub_term = ({11'd0, div_den} << div_step[1:0]);
     wire        div_sub_ge   = (div_rem >= div_sub_term);
     wire [3:0]  div_q_step   = div_q | (div_sub_ge ? (4'd1 << div_step[1:0]) : 4'd0);
 
@@ -471,8 +480,9 @@ module sao_stats #(
         end
     endfunction
 
-    wire [4:0]  cur_iter_rate = opt_is_eo ? ({1'b0, iter_m} + 5'd1) : ({1'b0, iter_m} + 5'd2);
-    wire signed [34:0] pipe_delta_ssd = $signed({14'd0, pipe_term1}) - $signed({7'd0, pipe_term2});
+    wire [4:0]  cur_iter_rate = {1'b0, iter_m} + (opt_is_eo ? 5'd1 : 5'd2)
+                                 - ((sample_depth == 8 && iter_m == 7) ? 5'd1 : 5'd0);
+    wire signed [34:0] pipe_delta_ssd = $signed({14'd0, pipe_term1}) - $signed({{(31-SUM_W){1'b0}}, pipe_term2});
     wire signed [43:0] pipe_cand_cost = $signed({pipe_delta_ssd[34], pipe_delta_ssd, 8'd0}) + $signed({14'd0, pipe_rate_cost});
 
     wire [4:0] bp0 = bo_bp;
@@ -512,7 +522,7 @@ module sao_stats #(
     reg               mrg_dec_step;  // 0..1 in S_MERGE_DECIDE
     reg signed [4:0]  mrg_off_q;
     reg signed [21:0] mrg_t1_q;
-    reg signed [29:0] mrg_t2_q;
+    reg signed [SUM_W+5:0] mrg_t2_q;
     reg signed [34:0] mrg_delta_d_y [0:1];
     reg signed [34:0] mrg_delta_d_c [0:1];
     reg signed [43:0] y_best_new_cost;
@@ -719,7 +729,7 @@ module sao_stats #(
 
             if (rd_req_d2) begin
                 if(!bo_skip_y) bo_cnt[pix_band]  <= bo_cnt[pix_band] + 13'd1;
-                if(!bo_skip_y) bo_diff[pix_band] <= bo_diff[pix_band] + $signed({{13{pix_diff[10]}}, pix_diff});
+                if(!bo_skip_y) bo_diff[pix_band] <= bo_diff[pix_band] + $signed({{13{pix_diff[PIXEL_WIDTH]}}, pix_diff});
 
                 if (allow_eo) begin
                     // 3x3 sliding window update for last-CTU EO evaluation
@@ -749,9 +759,9 @@ module sao_stats #(
                 // Parallel Chroma (Cb + Cr) BO/EO statistics during single Luma scan
                 if ((PARALLEL_YCBCR_MODE != 0) && (comp == 2'd0) && chroma_in_bounds) begin
                     if(!bo_skip_c) bo_cnt_cb[pix_band_cb]  <= bo_cnt_cb[pix_band_cb] + 13'd1;
-                    if(!bo_skip_c) bo_diff_cb[pix_band_cb] <= bo_diff_cb[pix_band_cb] + $signed({{13{pix_diff_cb[10]}}, pix_diff_cb});
+                    if(!bo_skip_c) bo_diff_cb[pix_band_cb] <= bo_diff_cb[pix_band_cb] + $signed({{13{pix_diff_cb[PIXEL_WIDTH]}}, pix_diff_cb});
                     if(!bo_skip_c) bo_cnt_cr[pix_band_cr]  <= bo_cnt_cr[pix_band_cr] + 13'd1;
-                    if(!bo_skip_c) bo_diff_cr[pix_band_cr] <= bo_diff_cr[pix_band_cr] + $signed({{13{pix_diff_cr[10]}}, pix_diff_cr});
+                    if(!bo_skip_c) bo_diff_cr[pix_band_cr] <= bo_diff_cr[pix_band_cr] + $signed({{13{pix_diff_cr[PIXEL_WIDTH]}}, pix_diff_cr});
 
                     if (allow_eo) begin
                         w_t_m2_cb   <= w_t_m1_cb;
@@ -798,37 +808,37 @@ module sao_stats #(
                 if (eo_win_cat_q0 != 3'd2) begin
                     if (eo_win_cat_q0 < 3'd2) begin
                         eo_cnt[0][eo_win_cat_q0[1:0]]  <= eo_cnt[0][eo_win_cat_q0[1:0]] + 13'd1;
-                        eo_diff[0][eo_win_cat_q0[1:0]] <= eo_diff[0][eo_win_cat_q0[1:0]] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[0][eo_win_cat_q0[1:0]] <= eo_diff[0][eo_win_cat_q0[1:0]] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end else begin
                         eo_cnt[0][eo_hi_idx(eo_win_cat_q0)]  <= eo_cnt[0][eo_hi_idx(eo_win_cat_q0)] + 13'd1;
-                        eo_diff[0][eo_hi_idx(eo_win_cat_q0)] <= eo_diff[0][eo_hi_idx(eo_win_cat_q0)] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[0][eo_hi_idx(eo_win_cat_q0)] <= eo_diff[0][eo_hi_idx(eo_win_cat_q0)] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end
                 end
                 if (eo_win_cat_q1 != 3'd2) begin
                     if (eo_win_cat_q1 < 3'd2) begin
                         eo_cnt[1][eo_win_cat_q1[1:0]]  <= eo_cnt[1][eo_win_cat_q1[1:0]] + 13'd1;
-                        eo_diff[1][eo_win_cat_q1[1:0]] <= eo_diff[1][eo_win_cat_q1[1:0]] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[1][eo_win_cat_q1[1:0]] <= eo_diff[1][eo_win_cat_q1[1:0]] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end else begin
                         eo_cnt[1][eo_hi_idx(eo_win_cat_q1)]  <= eo_cnt[1][eo_hi_idx(eo_win_cat_q1)] + 13'd1;
-                        eo_diff[1][eo_hi_idx(eo_win_cat_q1)] <= eo_diff[1][eo_hi_idx(eo_win_cat_q1)] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[1][eo_hi_idx(eo_win_cat_q1)] <= eo_diff[1][eo_hi_idx(eo_win_cat_q1)] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end
                 end
                 if (eo_win_cat_q2 != 3'd2) begin
                     if (eo_win_cat_q2 < 3'd2) begin
                         eo_cnt[2][eo_win_cat_q2[1:0]]  <= eo_cnt[2][eo_win_cat_q2[1:0]] + 13'd1;
-                        eo_diff[2][eo_win_cat_q2[1:0]] <= eo_diff[2][eo_win_cat_q2[1:0]] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[2][eo_win_cat_q2[1:0]] <= eo_diff[2][eo_win_cat_q2[1:0]] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end else begin
                         eo_cnt[2][eo_hi_idx(eo_win_cat_q2)]  <= eo_cnt[2][eo_hi_idx(eo_win_cat_q2)] + 13'd1;
-                        eo_diff[2][eo_hi_idx(eo_win_cat_q2)] <= eo_diff[2][eo_hi_idx(eo_win_cat_q2)] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[2][eo_hi_idx(eo_win_cat_q2)] <= eo_diff[2][eo_hi_idx(eo_win_cat_q2)] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end
                 end
                 if (eo_win_cat_q3 != 3'd2) begin
                     if (eo_win_cat_q3 < 3'd2) begin
                         eo_cnt[3][eo_win_cat_q3[1:0]]  <= eo_cnt[3][eo_win_cat_q3[1:0]] + 13'd1;
-                        eo_diff[3][eo_win_cat_q3[1:0]] <= eo_diff[3][eo_win_cat_q3[1:0]] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[3][eo_win_cat_q3[1:0]] <= eo_diff[3][eo_win_cat_q3[1:0]] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end else begin
                         eo_cnt[3][eo_hi_idx(eo_win_cat_q3)]  <= eo_cnt[3][eo_hi_idx(eo_win_cat_q3)] + 13'd1;
-                        eo_diff[3][eo_hi_idx(eo_win_cat_q3)] <= eo_diff[3][eo_hi_idx(eo_win_cat_q3)] + $signed({{13{eo_win_diff_q[10]}}, eo_win_diff_q});
+                        eo_diff[3][eo_hi_idx(eo_win_cat_q3)] <= eo_diff[3][eo_hi_idx(eo_win_cat_q3)] + $signed({{13{eo_win_diff_q[PIXEL_WIDTH]}}, eo_win_diff_q});
                     end
                 end
             end
@@ -837,74 +847,74 @@ module sao_stats #(
                 if (eo_win_cat_cb_q0 != 3'd2) begin
                     if (eo_win_cat_cb_q0 < 3'd2) begin
                         eo_cnt_cb[0][eo_win_cat_cb_q0[1:0]]  <= eo_cnt_cb[0][eo_win_cat_cb_q0[1:0]] + 13'd1;
-                        eo_diff_cb[0][eo_win_cat_cb_q0[1:0]] <= eo_diff_cb[0][eo_win_cat_cb_q0[1:0]] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[0][eo_win_cat_cb_q0[1:0]] <= eo_diff_cb[0][eo_win_cat_cb_q0[1:0]] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end else begin
                         eo_cnt_cb[0][eo_hi_idx(eo_win_cat_cb_q0)]  <= eo_cnt_cb[0][eo_hi_idx(eo_win_cat_cb_q0)] + 13'd1;
-                        eo_diff_cb[0][eo_hi_idx(eo_win_cat_cb_q0)] <= eo_diff_cb[0][eo_hi_idx(eo_win_cat_cb_q0)] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[0][eo_hi_idx(eo_win_cat_cb_q0)] <= eo_diff_cb[0][eo_hi_idx(eo_win_cat_cb_q0)] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end
                 end
                 if (eo_win_cat_cb_q1 != 3'd2) begin
                     if (eo_win_cat_cb_q1 < 3'd2) begin
                         eo_cnt_cb[1][eo_win_cat_cb_q1[1:0]]  <= eo_cnt_cb[1][eo_win_cat_cb_q1[1:0]] + 13'd1;
-                        eo_diff_cb[1][eo_win_cat_cb_q1[1:0]] <= eo_diff_cb[1][eo_win_cat_cb_q1[1:0]] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[1][eo_win_cat_cb_q1[1:0]] <= eo_diff_cb[1][eo_win_cat_cb_q1[1:0]] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end else begin
                         eo_cnt_cb[1][eo_hi_idx(eo_win_cat_cb_q1)]  <= eo_cnt_cb[1][eo_hi_idx(eo_win_cat_cb_q1)] + 13'd1;
-                        eo_diff_cb[1][eo_hi_idx(eo_win_cat_cb_q1)] <= eo_diff_cb[1][eo_hi_idx(eo_win_cat_cb_q1)] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[1][eo_hi_idx(eo_win_cat_cb_q1)] <= eo_diff_cb[1][eo_hi_idx(eo_win_cat_cb_q1)] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end
                 end
                 if (eo_win_cat_cb_q2 != 3'd2) begin
                     if (eo_win_cat_cb_q2 < 3'd2) begin
                         eo_cnt_cb[2][eo_win_cat_cb_q2[1:0]]  <= eo_cnt_cb[2][eo_win_cat_cb_q2[1:0]] + 13'd1;
-                        eo_diff_cb[2][eo_win_cat_cb_q2[1:0]] <= eo_diff_cb[2][eo_win_cat_cb_q2[1:0]] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[2][eo_win_cat_cb_q2[1:0]] <= eo_diff_cb[2][eo_win_cat_cb_q2[1:0]] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end else begin
                         eo_cnt_cb[2][eo_hi_idx(eo_win_cat_cb_q2)]  <= eo_cnt_cb[2][eo_hi_idx(eo_win_cat_cb_q2)] + 13'd1;
-                        eo_diff_cb[2][eo_hi_idx(eo_win_cat_cb_q2)] <= eo_diff_cb[2][eo_hi_idx(eo_win_cat_cb_q2)] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[2][eo_hi_idx(eo_win_cat_cb_q2)] <= eo_diff_cb[2][eo_hi_idx(eo_win_cat_cb_q2)] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end
                 end
                 if (eo_win_cat_cb_q3 != 3'd2) begin
                     if (eo_win_cat_cb_q3 < 3'd2) begin
                         eo_cnt_cb[3][eo_win_cat_cb_q3[1:0]]  <= eo_cnt_cb[3][eo_win_cat_cb_q3[1:0]] + 13'd1;
-                        eo_diff_cb[3][eo_win_cat_cb_q3[1:0]] <= eo_diff_cb[3][eo_win_cat_cb_q3[1:0]] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[3][eo_win_cat_cb_q3[1:0]] <= eo_diff_cb[3][eo_win_cat_cb_q3[1:0]] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end else begin
                         eo_cnt_cb[3][eo_hi_idx(eo_win_cat_cb_q3)]  <= eo_cnt_cb[3][eo_hi_idx(eo_win_cat_cb_q3)] + 13'd1;
-                        eo_diff_cb[3][eo_hi_idx(eo_win_cat_cb_q3)] <= eo_diff_cb[3][eo_hi_idx(eo_win_cat_cb_q3)] + $signed({{13{eo_win_diff_cb_q[10]}}, eo_win_diff_cb_q});
+                        eo_diff_cb[3][eo_hi_idx(eo_win_cat_cb_q3)] <= eo_diff_cb[3][eo_hi_idx(eo_win_cat_cb_q3)] + $signed({{13{eo_win_diff_cb_q[PIXEL_WIDTH]}}, eo_win_diff_cb_q});
                     end
                 end
 
                 if (eo_win_cat_cr_q0 != 3'd2) begin
                     if (eo_win_cat_cr_q0 < 3'd2) begin
                         eo_cnt_cr[0][eo_win_cat_cr_q0[1:0]]  <= eo_cnt_cr[0][eo_win_cat_cr_q0[1:0]] + 13'd1;
-                        eo_diff_cr[0][eo_win_cat_cr_q0[1:0]] <= eo_diff_cr[0][eo_win_cat_cr_q0[1:0]] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[0][eo_win_cat_cr_q0[1:0]] <= eo_diff_cr[0][eo_win_cat_cr_q0[1:0]] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end else begin
                         eo_cnt_cr[0][eo_hi_idx(eo_win_cat_cr_q0)]  <= eo_cnt_cr[0][eo_hi_idx(eo_win_cat_cr_q0)] + 13'd1;
-                        eo_diff_cr[0][eo_hi_idx(eo_win_cat_cr_q0)] <= eo_diff_cr[0][eo_hi_idx(eo_win_cat_cr_q0)] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[0][eo_hi_idx(eo_win_cat_cr_q0)] <= eo_diff_cr[0][eo_hi_idx(eo_win_cat_cr_q0)] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end
                 end
                 if (eo_win_cat_cr_q1 != 3'd2) begin
                     if (eo_win_cat_cr_q1 < 3'd2) begin
                         eo_cnt_cr[1][eo_win_cat_cr_q1[1:0]]  <= eo_cnt_cr[1][eo_win_cat_cr_q1[1:0]] + 13'd1;
-                        eo_diff_cr[1][eo_win_cat_cr_q1[1:0]] <= eo_diff_cr[1][eo_win_cat_cr_q1[1:0]] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[1][eo_win_cat_cr_q1[1:0]] <= eo_diff_cr[1][eo_win_cat_cr_q1[1:0]] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end else begin
                         eo_cnt_cr[1][eo_hi_idx(eo_win_cat_cr_q1)]  <= eo_cnt_cr[1][eo_hi_idx(eo_win_cat_cr_q1)] + 13'd1;
-                        eo_diff_cr[1][eo_hi_idx(eo_win_cat_cr_q1)] <= eo_diff_cr[1][eo_hi_idx(eo_win_cat_cr_q1)] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[1][eo_hi_idx(eo_win_cat_cr_q1)] <= eo_diff_cr[1][eo_hi_idx(eo_win_cat_cr_q1)] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end
                 end
                 if (eo_win_cat_cr_q2 != 3'd2) begin
                     if (eo_win_cat_cr_q2 < 3'd2) begin
                         eo_cnt_cr[2][eo_win_cat_cr_q2[1:0]]  <= eo_cnt_cr[2][eo_win_cat_cr_q2[1:0]] + 13'd1;
-                        eo_diff_cr[2][eo_win_cat_cr_q2[1:0]] <= eo_diff_cr[2][eo_win_cat_cr_q2[1:0]] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[2][eo_win_cat_cr_q2[1:0]] <= eo_diff_cr[2][eo_win_cat_cr_q2[1:0]] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end else begin
                         eo_cnt_cr[2][eo_hi_idx(eo_win_cat_cr_q2)]  <= eo_cnt_cr[2][eo_hi_idx(eo_win_cat_cr_q2)] + 13'd1;
-                        eo_diff_cr[2][eo_hi_idx(eo_win_cat_cr_q2)] <= eo_diff_cr[2][eo_hi_idx(eo_win_cat_cr_q2)] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[2][eo_hi_idx(eo_win_cat_cr_q2)] <= eo_diff_cr[2][eo_hi_idx(eo_win_cat_cr_q2)] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end
                 end
                 if (eo_win_cat_cr_q3 != 3'd2) begin
                     if (eo_win_cat_cr_q3 < 3'd2) begin
                         eo_cnt_cr[3][eo_win_cat_cr_q3[1:0]]  <= eo_cnt_cr[3][eo_win_cat_cr_q3[1:0]] + 13'd1;
-                        eo_diff_cr[3][eo_win_cat_cr_q3[1:0]] <= eo_diff_cr[3][eo_win_cat_cr_q3[1:0]] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[3][eo_win_cat_cr_q3[1:0]] <= eo_diff_cr[3][eo_win_cat_cr_q3[1:0]] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end else begin
                         eo_cnt_cr[3][eo_hi_idx(eo_win_cat_cr_q3)]  <= eo_cnt_cr[3][eo_hi_idx(eo_win_cat_cr_q3)] + 13'd1;
-                        eo_diff_cr[3][eo_hi_idx(eo_win_cat_cr_q3)] <= eo_diff_cr[3][eo_hi_idx(eo_win_cat_cr_q3)] + $signed({{13{eo_win_diff_cr_q[10]}}, eo_win_diff_cr_q});
+                        eo_diff_cr[3][eo_hi_idx(eo_win_cat_cr_q3)] <= eo_diff_cr[3][eo_hi_idx(eo_win_cat_cr_q3)] + $signed({{13{eo_win_diff_cr_q[PIXEL_WIDTH]}}, eo_win_diff_cr_q});
                     end
                 end
             end
@@ -1020,7 +1030,7 @@ module sao_stats #(
                         state          <= S_OPT_NEXT;
                     end else begin
                         opt_cnt      <= load_cnt_w;
-                        opt_diff_abs <= load_abs_w[22:0];
+                        opt_diff_abs <= load_abs_w[SUM_W-2:0];
                         opt_neg      <= load_neg_w;
                         div_rem      <= div_rem_init;
                         div_den      <= div_den_init;
@@ -1035,7 +1045,7 @@ module sao_stats #(
                 S_OPT_DIV: begin
                     if (div_step == 3'd4) begin
                         if ({1'b0, div_rem} >= {8'd0, div_den_x15}) begin
-                            iter_m          <= 4'd15;
+                            iter_m          <= max_offset;
                             iter_issue_en   <= 1'b1;
                             iter_pipe_valid <= 1'b0;
                             state           <= S_OPT_ITER_A;
@@ -1050,7 +1060,7 @@ module sao_stats #(
                             if (div_q_step == 4'd0) begin
                                 state <= S_OPT_NEXT;
                             end else begin
-                                iter_m          <= div_q_step;
+                                iter_m          <= div_q_step > max_offset ? max_offset : div_q_step;
                                 iter_issue_en   <= 1'b1;
                                 iter_pipe_valid <= 1'b0;
                                 state           <= S_OPT_ITER_A;
@@ -1358,10 +1368,10 @@ module sao_stats #(
                         default: begin
                             if (comp == 2'd0)
                                 mrg_delta_d_y[mrg_dir] <= mrg_delta_d_y[mrg_dir] +
-                                    $signed({{13{mrg_t1_q[21]}}, mrg_t1_q}) - $signed({{5{mrg_t2_q[29]}}, mrg_t2_q});
+                                    $signed({{13{mrg_t1_q[21]}}, mrg_t1_q}) - $signed({{(29-SUM_W){mrg_t2_q[SUM_W+5]}}, mrg_t2_q});
                             else
                                 mrg_delta_d_c[mrg_dir] <= mrg_delta_d_c[mrg_dir] +
-                                    $signed({{13{mrg_t1_q[21]}}, mrg_t1_q}) - $signed({{5{mrg_t2_q[29]}}, mrg_t2_q});
+                                    $signed({{13{mrg_t1_q[21]}}, mrg_t1_q}) - $signed({{(29-SUM_W){mrg_t2_q[SUM_W+5]}}, mrg_t2_q});
 
                             mrg_sub <= 2'd0;
                             if (mrg_cat < 2'd3) begin

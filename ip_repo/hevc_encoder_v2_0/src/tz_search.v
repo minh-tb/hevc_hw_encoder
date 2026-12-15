@@ -38,6 +38,7 @@ module tz_search #(
     input wire weighted,
     input wire [15:0] tap_current,
     input  wire                        clk,
+    input  wire [1:0] depth_code,
     input  wire                        rst_n,
 
     // Search request handshake
@@ -85,6 +86,10 @@ module tz_search #(
     input  wire                        pu_stride_8,
     input  wire                        fast_prepass_en
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [2:0] headroom = 14 - sample_depth;
+
 
     // COST_W parameterized above (20 default; 22 for 64x64 Inter)
 
@@ -310,17 +315,19 @@ module tz_search #(
     wire                      sad_valid_out;
     wire [SAD_W-1:0]          sad_out;
 
-    wire [159:0] integer_weighted;
+    wire [16*PIXEL_WIDTH-1:0] integer_weighted;
     genvar wpi;
     generate for (wpi=0;wpi<16;wpi=wpi+1) begin : wp_integer
-        wp_blend unit_wp(.pred0({2'b0,sad_ref_flat[10*wpi +: 10],4'b0}),.pred1(16'd0),
-            .tap0(tap_current),.tap1(16'd0),.bi(1'b0),.pixel(integer_weighted[10*wpi +: 10]));
+        wp_blend #(.PIXEL_WIDTH(PIXEL_WIDTH)) unit_wp(.depth_code(depth_code),
+                .pred0(({{(16-PIXEL_WIDTH){1'b0}},sad_ref_flat[PIXEL_WIDTH*wpi +: PIXEL_WIDTH]} << headroom)),.pred1(16'd0),
+            .tap0(tap_current),.tap1(16'd0),.bi(1'b0),.pixel(integer_weighted[PIXEL_WIDTH*wpi +: PIXEL_WIDTH]));
     end endgenerate
 
     sad_4x4 #(
         .PIXEL_WIDTH (PIXEL_WIDTH),
         .PIPELINED   (1)
     ) u_sad (
+        .depth_code(depth_code),
         .clk       (clk),
         .rst_n     (rst_n),
         .valid_in  (sad_valid_in),

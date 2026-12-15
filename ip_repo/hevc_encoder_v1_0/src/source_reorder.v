@@ -5,7 +5,7 @@
 //
 // Captures incoming CTU-raster YUV 4:2:0 pictures into external DRAM slots
 // (sixteen original picture slots following the eight compact reconstruction
-// slots, 32 or 64 bits per input beat) and computes per-component 10-bit frame means
+// slots, 32 or 64 bits per input beat) and computes per-component frame means
 // for weighted prediction. Replays pictures in tile-raster / WPP-compatible
 // order using runtime geometry inputs.
 //=============================================================================
@@ -15,7 +15,7 @@ module source_reorder #(
     parameter HEIGHT = 128,
     parameter EXTENDED_PROFILE_EN = 0
 )(
-    output wire [29:0]  mean,
+    output wire [(EXTENDED_PROFILE_EN ? 36 : 30)-1:0]  mean,
     input  wire         clk,
     input  wire         rst_n,
     input  wire         start,
@@ -30,8 +30,8 @@ module source_reorder #(
     input  wire         out_ready,
     output wire         in_ready,
     output wire         out_valid,
-    input  wire [29:0]  pixel,
-    output wire [29:0]  sample,
+    input  wire [(EXTENDED_PROFILE_EN ? 36 : 30)-1:0]  pixel,
+    output wire [(EXTENDED_PROFILE_EN ? 36 : 30)-1:0]  sample,
     output wire         capturing,
     output wire         awvalid,
     output wire         wvalid,
@@ -52,6 +52,7 @@ module source_reorder #(
     input  wire [11:0]  active_total_ctus,
     input  wire [32:0]  active_orig_base
 );
+    localparam PIXEL_WIDTH = EXTENDED_PROFILE_EN ? 12 : 10;
 
     localparam COLS   = (WIDTH  + 63) / 64;
     localparam ROWS   = (HEIGHT + 63) / 64;
@@ -95,7 +96,7 @@ module source_reorder #(
     reg [21:0]  beat;
     reg [255:0] pixels;
     reg         aw_sent, w_sent;
-    reg [29:0]  means [0:15];
+    reg [3*PIXEL_WIDTH-1:0]  means [0:15];
 
     assign mean = means[poc[3:0]];
 
@@ -104,7 +105,7 @@ module source_reorder #(
     reg [4:0]   div_cnt;
     reg [23:0]  div_dvd;
     reg [12:0]  div_rem;
-    reg [9:0]   div_quo;
+    reg [PIXEL_WIDTH-1:0] div_quo;
 
     wire [34:0] div_round_bias = {12'd0, eff_total_ctus, 11'd0};
 
@@ -120,7 +121,7 @@ module source_reorder #(
 
     wire [12:0] div_next_rem = {div_rem[11:0], div_dvd[23]};
     wire        div_sub_ok   = (div_next_rem >= {1'b0, eff_total_ctus});
-    wire [9:0]  div_next_quo = {div_quo[8:0], div_sub_ok};
+    wire [PIXEL_WIDTH-1:0] div_next_quo = {div_quo[PIXEL_WIDTH-2:0], div_sub_ok};
 
     integer ch;
     always @(posedge clk) begin
@@ -128,7 +129,7 @@ module source_reorder #(
             if (start || (state == IDLE && request && !ready))
                 sum[ch] <= 35'd0;
             else if (state == FILL && in_valid)
-                sum[ch] <= sum[ch] + pixel[10*ch +: 10];
+                sum[ch] <= sum[ch] + pixel[PIXEL_WIDTH*ch +: PIXEL_WIDTH];
         end
     end
 
@@ -137,14 +138,14 @@ module source_reorder #(
     assign in_ready  = enable ? (state == FILL)       : out_ready;
     assign out_valid = enable ? (state == OUTPUT_PIX) : in_valid;
     wire [LANE_BITS-1:0] stored_pixel;
-    wire [29:0] replay_pixel;
+    wire [3*PIXEL_WIDTH-1:0] replay_pixel;
     generate
         if (EXTENDED_PROFILE_EN) begin : g_wide
-            assign stored_pixel = {22'd0, pixel[29:20], 6'd0, pixel[19:10], 6'd0, pixel[9:0]};
-            assign replay_pixel = {pixels[41:32], pixels[25:16], pixels[9:0]};
+            assign stored_pixel = {20'd0, pixel[35:24], 4'd0, pixel[23:12], 4'd0, pixel[11:0]};
+            assign replay_pixel = {pixels[43:32], pixels[27:16], pixels[11:0]};
         end else begin : g_compact
             assign stored_pixel = {2'b0, pixel};
-            assign replay_pixel = pixels[29:0];
+            assign replay_pixel = pixels[3*PIXEL_WIDTH-1:0];
         end
     endgenerate
     assign sample = enable ? replay_pixel : pixel;
@@ -234,7 +235,7 @@ module source_reorder #(
                     div_quo <= div_next_quo;
                     div_dvd <= {div_dvd[22:0], 1'b0};
                     if (div_cnt == 5'd0) begin
-                        means[captured[3:0]][10*div_ch +: 10] <= div_next_quo;
+                        means[captured[3:0]][PIXEL_WIDTH*div_ch +: PIXEL_WIDTH] <= div_next_quo;
                         if (div_ch == 2'd2) begin
                             beat     <= 22'd0;
                             captured <= captured + 16'd1;

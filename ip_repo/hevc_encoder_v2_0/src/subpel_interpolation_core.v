@@ -1,6 +1,6 @@
 //=============================================================================
 // subpel_interpolation_core.v
-// HEVC Fractional Sample Interpolation Core (Main10 Profile)
+// HEVC Fractional Sample Interpolation Core
 //
 // Normative References:
 //   - ITU-T H.265 Clause 8.5.3.3.3 (Fractional sample interpolation)
@@ -17,6 +17,7 @@ module subpel_interpolation_core #(
     parameter INTERM_WIDTH = 16              // 16-bit intermediate signed
 )(
     input  wire                           clk,
+    input  wire [1:0] depth_code,
     input  wire                           rst_n,
     input  wire                           valid_in,
     input  wire                           is_chroma,
@@ -27,6 +28,11 @@ module subpel_interpolation_core #(
     output reg                            valid_out,
     output reg  signed [INTERM_WIDTH-1:0] interm_val
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [2:0] shift1 = sample_depth - 8;
+    wire [2:0] headroom = 14 - sample_depth;
+
 
     //-------------------------------------------------------------------------
     // Pixel Extraction Helpers
@@ -50,44 +56,44 @@ module subpel_interpolation_core #(
     //-------------------------------------------------------------------------
     // ITU-T H.265 Table 8-8: 8-tap Luma Interpolation Filter Coefficients
     //-------------------------------------------------------------------------
-    function automatic signed [6:0] coeff_luma;
+    function automatic signed [7:0] coeff_luma;
         input [1:0] frac;
         input integer tap;
         begin
             case (frac)
                 2'd0: case (tap)
-                    3: coeff_luma = 7'sd64;
-                    default: coeff_luma = 7'sd0;
+                    3: coeff_luma = 8'sd64;
+                    default: coeff_luma = 8'sd0;
                 endcase
                 2'd1: case (tap)
-                    0: coeff_luma = -7'sd1;
-                    1: coeff_luma =  7'sd4;
-                    2: coeff_luma = -7'sd10;
-                    3: coeff_luma =  7'sd58;
-                    4: coeff_luma =  7'sd17;
-                    5: coeff_luma = -7'sd5;
-                    6: coeff_luma =  7'sd1;
-                    default: coeff_luma = 7'sd0;
+                    0: coeff_luma = -8'sd1;
+                    1: coeff_luma =  8'sd4;
+                    2: coeff_luma = -8'sd10;
+                    3: coeff_luma =  8'sd58;
+                    4: coeff_luma =  8'sd17;
+                    5: coeff_luma = -8'sd5;
+                    6: coeff_luma =  8'sd1;
+                    default: coeff_luma = 8'sd0;
                 endcase
                 2'd2: case (tap)
-                    0: coeff_luma = -7'sd1;
-                    1: coeff_luma =  7'sd4;
-                    2: coeff_luma = -7'sd11;
-                    3: coeff_luma =  7'sd40;
-                    4: coeff_luma =  7'sd40;
-                    5: coeff_luma = -7'sd11;
-                    6: coeff_luma =  7'sd4;
-                    default: coeff_luma = -7'sd1;
+                    0: coeff_luma = -8'sd1;
+                    1: coeff_luma =  8'sd4;
+                    2: coeff_luma = -8'sd11;
+                    3: coeff_luma =  8'sd40;
+                    4: coeff_luma =  8'sd40;
+                    5: coeff_luma = -8'sd11;
+                    6: coeff_luma =  8'sd4;
+                    default: coeff_luma = -8'sd1;
                 endcase
                 default: case (tap) // 2'd3
-                    0: coeff_luma =  7'sd0;
-                    1: coeff_luma =  7'sd1;
-                    2: coeff_luma = -7'sd5;
-                    3: coeff_luma =  7'sd17;
-                    4: coeff_luma =  7'sd58;
-                    5: coeff_luma = -7'sd10;
-                    6: coeff_luma =  7'sd4;
-                    default: coeff_luma = -7'sd1;
+                    0: coeff_luma =  8'sd0;
+                    1: coeff_luma =  8'sd1;
+                    2: coeff_luma = -8'sd5;
+                    3: coeff_luma =  8'sd17;
+                    4: coeff_luma =  8'sd58;
+                    5: coeff_luma = -8'sd10;
+                    6: coeff_luma =  8'sd4;
+                    default: coeff_luma = -8'sd1;
                 endcase
             endcase
         end
@@ -96,56 +102,56 @@ module subpel_interpolation_core #(
     //-------------------------------------------------------------------------
     // ITU-T H.265 Table 8-9: 4-tap Chroma Interpolation Filter Coefficients
     //-------------------------------------------------------------------------
-    function automatic signed [6:0] coeff_chroma;
+    function automatic signed [7:0] coeff_chroma;
         input [2:0] frac;
         input integer tap;
         begin
             case (frac)
                 3'd0: case (tap)
-                    1: coeff_chroma = 7'sd64;
-                    default: coeff_chroma = 7'sd0;
+                    1: coeff_chroma = 8'sd64;
+                    default: coeff_chroma = 8'sd0;
                 endcase
                 3'd1: case (tap)
-                    0: coeff_chroma = -7'sd2;
-                    1: coeff_chroma =  7'sd58;
-                    2: coeff_chroma =  7'sd10;
-                    default: coeff_chroma = -7'sd2;
+                    0: coeff_chroma = -8'sd2;
+                    1: coeff_chroma =  8'sd58;
+                    2: coeff_chroma =  8'sd10;
+                    default: coeff_chroma = -8'sd2;
                 endcase
                 3'd2: case (tap)
-                    0: coeff_chroma = -7'sd4;
-                    1: coeff_chroma =  7'sd54;
-                    2: coeff_chroma =  7'sd16;
-                    default: coeff_chroma = -7'sd2;
+                    0: coeff_chroma = -8'sd4;
+                    1: coeff_chroma =  8'sd54;
+                    2: coeff_chroma =  8'sd16;
+                    default: coeff_chroma = -8'sd2;
                 endcase
                 3'd3: case (tap)
-                    0: coeff_chroma = -7'sd6;
-                    1: coeff_chroma =  7'sd46;
-                    2: coeff_chroma =  7'sd28;
-                    default: coeff_chroma = -7'sd4;
+                    0: coeff_chroma = -8'sd6;
+                    1: coeff_chroma =  8'sd46;
+                    2: coeff_chroma =  8'sd28;
+                    default: coeff_chroma = -8'sd4;
                 endcase
                 3'd4: case (tap)
-                    0: coeff_chroma = -7'sd4;
-                    1: coeff_chroma =  7'sd36;
-                    2: coeff_chroma =  7'sd36;
-                    default: coeff_chroma = -7'sd4;
+                    0: coeff_chroma = -8'sd4;
+                    1: coeff_chroma =  8'sd36;
+                    2: coeff_chroma =  8'sd36;
+                    default: coeff_chroma = -8'sd4;
                 endcase
                 3'd5: case (tap)
-                    0: coeff_chroma = -7'sd4;
-                    1: coeff_chroma =  7'sd28;
-                    2: coeff_chroma =  7'sd46;
-                    default: coeff_chroma = -7'sd6;
+                    0: coeff_chroma = -8'sd4;
+                    1: coeff_chroma =  8'sd28;
+                    2: coeff_chroma =  8'sd46;
+                    default: coeff_chroma = -8'sd6;
                 endcase
                 3'd6: case (tap)
-                    0: coeff_chroma = -7'sd2;
-                    1: coeff_chroma =  7'sd16;
-                    2: coeff_chroma =  7'sd54;
-                    default: coeff_chroma = -7'sd4;
+                    0: coeff_chroma = -8'sd2;
+                    1: coeff_chroma =  8'sd16;
+                    2: coeff_chroma =  8'sd54;
+                    default: coeff_chroma = -8'sd4;
                 endcase
                 default: case (tap) // 3'd7
-                    0: coeff_chroma = -7'sd2;
-                    1: coeff_chroma =  7'sd10;
-                    2: coeff_chroma =  7'sd58;
-                    default: coeff_chroma = -7'sd2;
+                    0: coeff_chroma = -8'sd2;
+                    1: coeff_chroma =  8'sd10;
+                    2: coeff_chroma =  8'sd58;
+                    default: coeff_chroma = -8'sd2;
                 endcase
             endcase
         end
@@ -247,15 +253,15 @@ module subpel_interpolation_core #(
                 s1_frac_y     <= frac_y;
 
                 for (r_idx = 0; r_idx < 8; r_idx = r_idx + 1)
-                    s1_h_luma[r_idx] <= fir8_luma_row(frac_x[1:0], win_luma_flat, r_idx) >>> 2;
+                    s1_h_luma[r_idx] <= fir8_luma_row(frac_x[1:0], win_luma_flat, r_idx) >>> shift1;
 
                 for (r_idx = 0; r_idx < 4; r_idx = r_idx + 1)
-                    s1_h_chroma[r_idx] <= fir4_chroma_row(frac_x, win_chroma_flat, r_idx) >>> 2;
+                    s1_h_chroma[r_idx] <= fir4_chroma_row(frac_x, win_chroma_flat, r_idx) >>> shift1;
 
-                s1_v_luma     <= fir8_luma_col(frac_y[1:0], win_luma_flat, 3) >>> 2;
-                s1_v_chroma   <= fir4_chroma_col(frac_y, win_chroma_flat, 1) >>> 2;
-                s1_int_luma   <= $signed({6'd0, get_win_sample(win_luma_flat, 3, 3)}) <<< 4;
-                s1_int_chroma <= $signed({6'd0, get_chroma_sample(win_chroma_flat, 1, 1)}) <<< 4;
+                s1_v_luma     <= fir8_luma_col(frac_y[1:0], win_luma_flat, 3) >>> shift1;
+                s1_v_chroma   <= fir4_chroma_col(frac_y, win_chroma_flat, 1) >>> shift1;
+                s1_int_luma   <= $signed({6'd0, get_win_sample(win_luma_flat, 3, 3)}) <<< headroom;
+                s1_int_chroma <= $signed({6'd0, get_chroma_sample(win_chroma_flat, 1, 1)}) <<< headroom;
             end
         end
     end

@@ -48,16 +48,13 @@
 //            HV sum: V-filter applied to s1_hint columns (V-on-H)
 //            Pass s1_vsum through
 //
-//   Stage 3: Output register — normalize v_out (>>6), hv_out (>>12), pack all
+//   Stage 3: Output register — normalize v_out (>>6), hv_out (>>(6 + headroom)), pack all
 //
 //   Latency: 3 clock cycles
 //
-// Bit-width analysis (PIXEL_WIDTH=10):
-//   Pixel input    : 10-bit unsigned  [0, 1023]
-//   Pair sum (int) : 11-bit unsigned  [0, 2046]
-//   H/V int sum    : 18-bit signed    [-8184, +73656] → after clip(>>6): [0,1023]
-//   HV pair (hint) : 19-bit signed    [-16368, +147312]
-//   HV total sum   : 24-bit signed    [-1178496, +5368704] → after clip(>>12): [0,1023]
+// An intermediate sample retains 14 - BitDepth fractional bits in a signed
+// 16-bit lane. Shift the first FIR result by BitDepth - 8 without rounding.
+// The second FIR uses six coefficient bits in addition to that headroom.
 //
 // Reference layout (ref_ext_flat, row-major):
 //   ref_ext[r][c] = ref_ext_flat[ PW*(BLK_EXT*r + c) +: PW ]
@@ -76,11 +73,12 @@ module hpel_filter_chroma #(
 
     // Derived — do not override
     parameter BLK_EXT     = BLK_SIZE + 3,         //  7: 1 border before + 2 after
-    parameter H_INT_W     = PIXEL_WIDTH + 8,      // 18: H intermediate (16× scale after >>> 2)
+    parameter H_INT_W     = PIXEL_WIDTH + 8,      // 18: H intermediate (16× scale after >>> shift1)
     parameter HV_SUM_W    = PIXEL_WIDTH + 14,     // 24: HV sum (1024× scale)
-    parameter INTERM_WIDTH = PIXEL_WIDTH + 6      // 16: unclipped intermediate representation (matching HM Short)
+    parameter INTERM_WIDTH = 16      // 16: unclipped intermediate representation (matching HM Short)
 )(
     input  wire clk,
+    input  wire [1:0] depth_code,
     input  wire rst_n,
     input  wire valid_in,
     input  wire [2:0] frac_x,
@@ -99,6 +97,14 @@ module hpel_filter_chroma #(
     output reg  [INTERM_WIDTH*BLK_SIZE*BLK_SIZE - 1 : 0] v_interm_flat,
     output reg  [INTERM_WIDTH*BLK_SIZE*BLK_SIZE - 1 : 0] hv_interm_flat
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [2:0] shift1 = sample_depth - 8;
+    wire [2:0] headroom = 14 - sample_depth;
+    wire [PIXEL_WIDTH-1:0] max_pel = (1 << sample_depth) - 1'b1;
+    wire signed [31:0] round_h = 32'sd1 <<< (headroom - 1'b1);
+    wire signed [31:0] round_hv = round_h <<< 6;
+
 
     // =========================================================================
     // Rounding and border constants
@@ -165,8 +171,8 @@ module hpel_filter_chroma #(
         begin
             if (v[HV_SUM_W-1]) // MSB check prevents negative wrapping issues
                 clip_px = {PIXEL_WIDTH{1'b0}};
-            else if (v > $signed({{(HV_SUM_W-PIXEL_WIDTH){1'b0}}, {PIXEL_WIDTH{1'b1}}}))
-                clip_px = {PIXEL_WIDTH{1'b1}};
+            else if (v > $signed({{(HV_SUM_W-PIXEL_WIDTH){1'b0}}, max_pel}))
+                clip_px = max_pel;
             else
                 clip_px = v[PIXEL_WIDTH-1:0];
         end
@@ -191,9 +197,9 @@ module hpel_filter_chroma #(
     reg                        s1_valid;
     reg [2:0]                  s1_frac_y;
 
-    integer i, j;
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk or negedge rst_n) begin : horizontal
+        integer i, j;
         if (!rst_n) begin
             s1_valid <= 1'b0;
             s1_frac_y <= 3'd0;
@@ -210,7 +216,7 @@ module hpel_filter_chroma #(
                             ref_px(ref_ext_flat, i, j+1),
                             ref_px(ref_ext_flat, i, j+2),
                             ref_px(ref_ext_flat, i, j+3)
-                        ) >>> 2; // Plain truncation per ITU-T H.265 Clause 8.5.3.3.3
+                        ) >>> shift1; // Plain truncation per ITU-T H.265 Clause 8.5.3.3.3
                     end
                 end
             end
@@ -234,7 +240,7 @@ module hpel_filter_chroma #(
     // =========================================================================
     // STAGE 2 — Normalize H output, compute HV sums, pass V sum
     //
-    // H output: normalize s1_hint[rb + BLK_BORDER][cb] → (hint + 8) >> 4, clip
+    // H output: normalize s1_hint[rb + BLK_BORDER][cb] → (hint + round_h) >> headroom, clip
     //   BLK_BORDER=1 because the block's first row is at row 1 in extended coords
     //
     // HV sum: 4-tap V filter applied to s1_hint column cb, rows rb..rb+3
@@ -248,7 +254,8 @@ module hpel_filter_chroma #(
     reg signed [H_INT_W-1:0]   s2_hint_hold [0:BLK_SIZE-1][0:BLK_SIZE-1];
     reg                        s2_valid;
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk or negedge rst_n) begin : vertical
+        integer i, j;
         if (!rst_n) begin
             s2_valid <= 1'b0;
         end else begin
@@ -260,7 +267,7 @@ module hpel_filter_chroma #(
                     // ---- H output: normalize h_int at block row i+BLK_BORDER ----
                     begin : s2_h
                         reg signed [HV_SUM_W-1:0] sh;
-                        sh = (s1_hint[i + BLK_BORDER][j] + 32'sd8) >>> 4;
+                        sh = (s1_hint[i + BLK_BORDER][j] + round_h) >>> headroom;
                         s2_hout[i][j] <= clip_px(sh);
                         s2_hint_hold[i][j] <= s1_hint[i + BLK_BORDER][j];
                     end
@@ -286,9 +293,10 @@ module hpel_filter_chroma #(
     // STAGE 3 — Normalize and pack all three outputs
     // H:  s2_hout  → already normalized, pack directly
     // V:  (s2_vsum  + 32)  >> 6,  clip → v_out_flat
-    // HV: (s2_hvsum + 512) >> 10, clip → hv_out_flat
+    // HV: (s2_hvsum + round_hv) >> (6 + headroom), clip → hv_out_flat
     // =========================================================================
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk or negedge rst_n) begin : normalization
+        integer i, j;
         if (!rst_n) begin
             valid_out      <= 1'b0;
             h_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
@@ -316,12 +324,12 @@ module hpel_filter_chroma #(
                         v_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH] <= clip_px(sv);
                     end
                     v_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
-                        <= (s2_vsum[i][j] >>> 2);
+                        <= (s2_vsum[i][j] >>> shift1);
 
                     // HV: normalize
                     begin : s3_hv
                         reg signed [HV_SUM_W-1:0] shv;
-                        shv = (s2_hvsum[i][j] + 32'sd512) >>> 10;
+                        shv = (s2_hvsum[i][j] + round_hv) >>> (headroom + 6);
                         hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH] <= clip_px(shv);
                     end
                     hv_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
@@ -338,7 +346,7 @@ module hpel_filter_chroma #(
             integer ri, ci;
             for (ri = 0; ri < BLK_EXT; ri = ri + 1)
                 for (ci = 0; ci < BLK_EXT; ci = ci + 1)
-                    if (ref_px(ref_ext_flat, ri, ci) > {PIXEL_WIDTH{1'b1}})
+                    if (ref_px(ref_ext_flat, ri, ci) > max_pel)
                         $display("WARN [hpel_chroma] ref[%0d][%0d]=%0d OOR at t=%0t",
                                  ri, ci, ref_px(ref_ext_flat, ri, ci), $time);
         end

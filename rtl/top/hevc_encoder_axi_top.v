@@ -591,9 +591,10 @@ module hevc_encoder_axi_top #(
     //=========================================================================
     // AXI4-Stream Video Input Mapping (YUV 4:2:0)
     //=========================================================================
-    wire [`PIXEL_WIDTH-1:0] core_in_pixel_y;
-    wire [`PIXEL_WIDTH-1:0] core_in_pixel_u;
-    wire [`PIXEL_WIDTH-1:0] core_in_pixel_v;
+    localparam PIXEL_WIDTH = EXTENDED_PROFILE_EN ? 12 : 10;
+    wire [PIXEL_WIDTH-1:0] core_in_pixel_y;
+    wire [PIXEL_WIDTH-1:0] core_in_pixel_u;
+    wire [PIXEL_WIDTH-1:0] core_in_pixel_v;
 
     wire core_in_ready;
     wire video_enabled = !EXTENDED_PROFILE_EN || reg_busy;
@@ -631,9 +632,9 @@ module hevc_encoder_axi_top #(
                 .first(s_axis_video_tuser), .last(s_axis_video_tlast),
                 .y(y), .cb(cb), .cr(cr), .framing_error(framing_error)
             );
-            assign core_in_pixel_y = y[9:0];
-            assign core_in_pixel_u = cb[9:0];
-            assign core_in_pixel_v = cr[9:0];
+            assign core_in_pixel_y = y;
+            assign core_in_pixel_u = cb;
+            assign core_in_pixel_v = cr;
         end else begin : g_main10
             assign reg_format = 8'h05;
             assign format_capabilities = 0;

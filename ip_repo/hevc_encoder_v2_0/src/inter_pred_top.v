@@ -18,6 +18,7 @@ module inter_pred_top #(
     parameter COST_W       = 20
 )(
     input  wire                        clk,
+    input  wire [1:0] depth_code,
     input  wire                        rst_n,
     input  wire                        cache_invalidate,
 
@@ -131,6 +132,7 @@ module inter_pred_top #(
     input  wire [31:0]                 active_slot_stride
 );
 
+
     // =========================================================================
     // Ref Frame Buffer Request Multiplexer
     // =========================================================================
@@ -163,8 +165,8 @@ module inter_pred_top #(
     wire ref_req_is_4x4   = (!mc_ref_req_valid && !fme_ref_req_valid && tz_ref_req_valid);
     wire ref_req_valid_in = mc_ref_req_valid | fme_ref_req_valid | tz_ref_req_valid;
 
-    wire [1439:0] ref_resp_y_flat; // 12x12
-    wire [249:0]  ref_resp_cb_flat, ref_resp_cr_flat;
+    wire [144*PIXEL_WIDTH-1:0] ref_resp_y_flat; // 12x12
+    wire [25*PIXEL_WIDTH-1:0]  ref_resp_cb_flat, ref_resp_cr_flat;
 
     // Bypass & AXI signals between ref_search_cache and ref_frame_buffer
     wire               buf_ref_req_valid;
@@ -175,9 +177,9 @@ module inter_pred_top #(
     wire [11:0]        buf_ref_req_y;
     wire               buf_ref_req_is_4x4;
     wire               buf_ref_resp_valid;
-    wire [1439:0]      buf_ref_resp_y_flat;
-    wire [249:0]       buf_ref_resp_cb_flat;
-    wire [249:0]       buf_ref_resp_cr_flat;
+    wire [144*PIXEL_WIDTH-1:0]      buf_ref_resp_y_flat;
+    wire [25*PIXEL_WIDTH-1:0]       buf_ref_resp_cb_flat;
+    wire [25*PIXEL_WIDTH-1:0]       buf_ref_resp_cr_flat;
 
     wire               cache_axi_active;
     wire               cache_axi_arvalid;
@@ -1109,6 +1111,7 @@ module inter_pred_top #(
     );
 
     ref_frame_buffer #(
+        .PIXEL_WIDTH(PIXEL_WIDTH),
         .FRAME_W_Y(FRAME_W_Y),
         .FRAME_H_Y(FRAME_H_Y),
         .FRAME_W_C(FRAME_W_C),
@@ -1165,6 +1168,7 @@ module inter_pred_top #(
         .COST_W           (COST_W),
         .BEST_SAD_W       (COST_W)
     ) u_tz_search (
+        .depth_code(depth_code),
         .weighted(weighted),.tap_current(tap_current),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -1213,6 +1217,7 @@ module inter_pred_top #(
         .BEST_SAD_W       (COST_W),
         .MV_TOTAL_BITS    (MV_QP_W)
     ) u_fme_search (
+        .depth_code(depth_code),
         .weighted(weighted),.tap_current(tap_current),.tap0(tap0),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -1255,7 +1260,7 @@ module inter_pred_top #(
     // =========================================================================
     // MC Unit (Motion Compensation with Bi-Prediction Support)
     // =========================================================================
-    wire [1209:0] mc_ref_resp_y_flat; // 11x11
+    wire [121*PIXEL_WIDTH-1:0] mc_ref_resp_y_flat; // 11x11
     generate
         for (r = 0; r < 11; r = r + 1) begin : ext_mc
             assign mc_ref_resp_y_flat[PIXEL_WIDTH*11*r +: PIXEL_WIDTH*11] = 
@@ -1289,6 +1294,7 @@ module inter_pred_top #(
         .MV_QP_W          (MV_QP_W),
         .CU_COORD_W       (CU_COORD_W)
     ) u_mc_unit (
+        .depth_code(depth_code),
         .clk              (clk),
         .rst_n            (rst_n),
         .mc_start         (sub_mc_start),

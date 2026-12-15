@@ -2,16 +2,16 @@
 
 // cabac_record_buffer.v
 // One CTU per bank. REG carries {bin,context}, EP packs up to twelve
-// consecutive bits (oldest in bit zero), TRM a value, PCM a 10-bit pel.
+// consecutive bits (oldest in bit zero), TRM a value, PCM a pel of up to 12 bits.
 // The pending word can be extended without consuming another RAM address.
-module cabac_record_buffer (
+module cabac_record_buffer #(parameter PIXEL_WIDTH=10) (
     input wire clk,rst_n,clear,seal,retire,drain,
     input wire valid,ready,
     input wire [1:0] tag_in,
-    input wire [9:0] data_in,
+    input wire [PIXEL_WIDTH-1:0] data_in,
     output wire in_ready,out_valid,done,
     output wire [1:0] tag_out,
-    output wire [9:0] data_out,
+    output wire [PIXEL_WIDTH-1:0] data_out,
     output reg overflow
 );
     localparam EP=2'd1;
@@ -28,7 +28,7 @@ module cabac_record_buffer (
     wire commit=pending_valid && ((!accept && seal) || closing || (accept && !extend_ep));
     wire [17:0] word_out=rb?q1:q0;
     assign tag_out=word_out[17:16];
-    assign data_out=tag_out==EP ? {9'b0,word_out[bit_idx]} : word_out[9:0];
+    assign data_out=tag_out==EP ? {{(PIXEL_WIDTH-1){1'b0}},word_out[bit_idx]} : word_out[PIXEL_WIDTH-1:0];
     assign out_valid=drain && prefetch && full[rb] && rp<length[rb];
     wire next_word=out_valid && ready && (tag_out!=EP || bit_idx==word_out[15:12]);
     wire [16:0] addr=rp+next_word;
@@ -54,7 +54,7 @@ module cabac_record_buffer (
                 if(extend_ep) begin
                     pending[15:12]<=pending[15:12]+1'b1;
                     pending[pending[15:12]+1'b1]<=data_in[0];
-                end else pending<={tag_in,4'd0,2'b0,data_in};
+                end else pending<={tag_in,4'd0,{(12-PIXEL_WIDTH){1'b0}},data_in};
             end
             // Seal coincident with a final input needs one more write cycle.
             closing<=seal && accept;

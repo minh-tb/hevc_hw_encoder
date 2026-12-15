@@ -13,7 +13,10 @@
 `timescale 1ns/1ps
 `include "parameter_pkg.vh"
 
-module tb_intra_rmd_35mode;
+module tb_intra_rmd_35mode #(parameter W=10);
+    localparam [1:0] DEPTH_CODE = (W-8)/2;
+    // Translate all samples together to exercise high bits without changing costs.
+    localparam integer BIAS = W==12 ? 3072 : 0;
 
     logic clk;
     logic rst_n;
@@ -23,13 +26,13 @@ module tb_intra_rmd_35mode;
 
     wire [11:0] orig_rd_addr;
     wire        rmd_active;
-    logic [9:0] orig_rd_data;
+    logic [W-1:0] orig_rd_data;
 
     wire [9:0]  orig_c_rd_addr;
-    logic [9:0] orig_u_rd_data, orig_v_rd_data;
+    logic [W-1:0] orig_u_rd_data, orig_v_rd_data;
 
     logic       ref_valid;
-    logic [9:0] ref_sample, ref_sample_u, ref_sample_v;
+    logic [W-1:0] ref_sample, ref_sample_u, ref_sample_v;
     logic [7:0] ref_idx;
     logic       ref_last;
 
@@ -50,9 +53,9 @@ module tb_intra_rmd_35mode;
         forever #5 clk = ~clk;
     end
 
-    logic [9:0] orig_y_mem [0:63][0:63];
-    logic [9:0] orig_u_mem [0:31][0:31];
-    logic [9:0] orig_v_mem [0:31][0:31];
+    logic [W-1:0] orig_y_mem [0:63][0:63];
+    logic [W-1:0] orig_u_mem [0:31][0:31];
+    logic [W-1:0] orig_v_mem [0:31][0:31];
 
     always @(posedge clk) begin
         if (rmd_active) begin
@@ -66,7 +69,7 @@ module tb_intra_rmd_35mode;
         end
     end
 
-    intra_rmd dut (
+    intra_rmd #(.PIXEL_WIDTH(W)) dut (.depth_code(DEPTH_CODE),
         .clk                   (clk),
         .rst_n                 (rst_n),
         .start                 (start),
@@ -216,7 +219,7 @@ module tb_intra_rmd_35mode;
                 int pv;
                 if (fr == 0) pv = ref_ext[bi];
                 else         pv = ((32 - fr) * ref_ext[bi] + fr * ref_ext[b1] + 16) >> 5;
-                orig_y_mem[py + y][px + x] = pv[9:0];
+                orig_y_mem[py + y][px + x] = pv[W-1:0];
             end
         end
 
@@ -258,8 +261,8 @@ module tb_intra_rmd_35mode;
                 int b1  = (bi + 1 > 32 + 2*N_C) ? (32 + 2*N_C) : (bi + 1);
                 int pu_val = (fr == 0) ? ref_u_ext[bi] : (((32 - fr) * ref_u_ext[bi] + fr * ref_u_ext[b1] + 16) >> 5);
                 int pv_val = (fr == 0) ? ref_v_ext[bi] : (((32 - fr) * ref_v_ext[bi] + fr * ref_v_ext[b1] + 16) >> 5);
-                orig_u_mem[(py>>1) + y][(px>>1) + x] = pu_val[9:0];
-                orig_v_mem[(py>>1) + y][(px>>1) + x] = pv_val[9:0];
+                orig_u_mem[(py>>1) + y][(px>>1) + x] = pu_val[W-1:0];
+                orig_v_mem[(py>>1) + y][(px>>1) + x] = pv_val[W-1:0];
             end
         end
     endtask
@@ -287,9 +290,9 @@ module tb_intra_rmd_35mode;
             ref_valid    = 1'b1;
             ref_idx      = i[7:0];
             ref_last     = (i == 4*N);
-            ref_sample   = ref_raw[i][9:0];
-            ref_sample_u = (i <= 2*N) ? ref_u_raw[i][9:0] : 10'd512;
-            ref_sample_v = (i <= 2*N) ? ref_v_raw[i][9:0] : 10'd512;
+            ref_sample   = ref_raw[i][W-1:0];
+            ref_sample_u = (i <= 2*N) ? ref_u_raw[i][W-1:0] : (BIAS + 512);
+            ref_sample_v = (i <= 2*N) ? ref_v_raw[i][W-1:0] : (BIAS + 512);
         end
         @(negedge clk);
         ref_valid = 1'b0;
@@ -313,9 +316,9 @@ module tb_intra_rmd_35mode;
         ref_valid        = 1'b0;
         ref_last         = 1'b0;
         ref_idx          = 8'd0;
-        ref_sample       = 10'd512;
-        ref_sample_u     = 10'd512;
-        ref_sample_v     = 10'd512;
+        ref_sample       = (BIAS + 512);
+        ref_sample_u     = (BIAS + 512);
+        ref_sample_v     = (BIAS + 512);
         pu_x             = 6'd0;
         pu_y             = 6'd0;
         pu_size_log2     = 3'd3;
@@ -325,10 +328,10 @@ module tb_intra_rmd_35mode;
         lambda_motion_q8 = 18'd0;
         cfg_full_35_en   = 1'b1;
 
-        for (int i = 0; i <= 128; i++) r_y[i] = 512;
-        for (int i = 0; i <= 64; i++) begin r_u[i] = 512; r_v[i] = 512; end
-        for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) orig_y_mem[y][x] = 10'd512;
-        for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) begin orig_u_mem[y][x] = 10'd512; orig_v_mem[y][x] = 10'd512; end
+        for (int i = 0; i <= 128; i++) r_y[i] = BIAS + 512;
+        for (int i = 0; i <= 64; i++) begin r_u[i] = BIAS + 512; r_v[i] = BIAS + 512; end
+        for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) orig_y_mem[y][x] = (BIAS + 512);
+        for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) begin orig_u_mem[y][x] = (BIAS + 512); orig_v_mem[y][x] = (BIAS + 512); end
 
         repeat (4) @(posedge clk);
         rst_n = 1'b1;
@@ -338,9 +341,9 @@ module tb_intra_rmd_35mode;
         // Test 1: 8x8 Fine Negative-Angle Mode 15 + Angular Chroma DM (dir=15)
         // -----------------------------------------------------------------
         for (int i = 0; i <= 32; i++) begin
-            r_y[i] = 120 + ((i * 53) % 700);
-            r_u[i] = 200 + ((i * 41) % 500);
-            r_v[i] = 800 - ((i * 37) % 500);
+            r_y[i] = BIAS + 120 + ((i * 53) % 700);
+            r_u[i] = BIAS + 200 + ((i * 41) % 500);
+            r_v[i] = BIAS + 800 - ((i * 37) % 500);
         end
         synthesize_ang_block(3, 15, 15, r_y, r_u, r_v, 0, 0);
         drive_rmd(3, 0, 0, r_y, r_u, r_v);
@@ -356,10 +359,10 @@ module tb_intra_rmd_35mode;
         // -----------------------------------------------------------------
         // Test 2: 16x16 Fine Negative-Angle Mode 21 + Non-base Chroma DM
         // -----------------------------------------------------------------
-        for (int i = 0; i <= 64; i++) r_y[i] = 100 + ((i * 67) % 800);
+        for (int i = 0; i <= 64; i++) r_y[i] = BIAS + 100 + ((i * 67) % 800);
         for (int i = 0; i <= 32; i++) begin
-            r_u[i] = 150 + ((i * 59) % 600);
-            r_v[i] = 750 - ((i * 47) % 550);
+            r_u[i] = BIAS + 150 + ((i * 59) % 600);
+            r_v[i] = BIAS + 750 - ((i * 47) % 550);
         end
         synthesize_ang_block(4, 21, 21, r_y, r_u, r_v, 16, 16);
         drive_rmd(4, 16, 16, r_y, r_u, r_v);
@@ -375,10 +378,10 @@ module tb_intra_rmd_35mode;
         // -----------------------------------------------------------------
         // Test 3: 32x32 Catch #1 Coarse-Winner Re-Eval (Mode 6, non-strong)
         // -----------------------------------------------------------------
-        for (int i = 0; i <= 128; i++) r_y[i] = 150 + ((i * 97 + ((i & 1) ? 180 : 0)) % 750);
+        for (int i = 0; i <= 128; i++) r_y[i] = BIAS + 150 + ((i * 97 + ((i & 1) ? 180 : 0)) % 750);
         for (int i = 0; i <= 64; i++) begin
-            r_u[i] = 180 + ((i * 43) % 550);
-            r_v[i] = 780 - ((i * 31) % 550);
+            r_u[i] = BIAS + 180 + ((i * 43) % 550);
+            r_v[i] = BIAS + 780 - ((i * 31) % 550);
         end
         synthesize_ang_block(5, 6, 6, r_y, r_u, r_v, 32, 0);
         drive_rmd(5, 32, 0, r_y, r_u, r_v);
@@ -394,10 +397,10 @@ module tb_intra_rmd_35mode;
         // -----------------------------------------------------------------
         // Test 4: MPM Lagrangian Rate Tie-Break (Flat block: mode 0 == MPM0 vs DC=1)
         // -----------------------------------------------------------------
-        for (int i = 0; i <= 32; i++) r_y[i] = 10'd400;
-        for (int i = 0; i <= 16; i++) begin r_u[i] = 10'd400; r_v[i] = 10'd400; end
-        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) orig_y_mem[y][x] = 10'd400;
-        for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) begin orig_u_mem[y][x] = 10'd400; orig_v_mem[y][x] = 10'd400; end
+        for (int i = 0; i <= 32; i++) r_y[i] = BIAS + 400;
+        for (int i = 0; i <= 16; i++) begin r_u[i] = BIAS + 400; r_v[i] = BIAS + 400; end
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) orig_y_mem[y][x] = BIAS + 400;
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) begin orig_u_mem[y][x] = BIAS + 400; orig_v_mem[y][x] = BIAS + 400; end
         // All modes produce SATD=0; MPM0=6'd29 must beat Planar(0) & DC(1) with lambda > 0!
         mpm_cand0        = 6'd29;
         mpm_cand1        = 6'd1;
@@ -418,8 +421,8 @@ module tb_intra_rmd_35mode;
         lambda_motion_q8 = 18'd0;
         mpm_cand0 = 6'd0; mpm_cand1 = 6'd1; mpm_cand2 = 6'd26;
         for (int i = 0; i <= 128; i++) begin
-            if (i <= 64) r_y[i] = 200 + i * 6;
-            else         r_y[i] = 200 + (i - 64) * 5;
+            if (i <= 64) r_y[i] = BIAS + 200 + i * 6;
+            else         r_y[i] = BIAS + 200 + (i - 64) * 5;
         end
         // Add tiny perturbation on middle top sample < 32 threshold so filtered!=raw!
         r_y[32] = r_y[32] + 10;

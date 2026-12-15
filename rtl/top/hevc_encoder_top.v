@@ -36,9 +36,9 @@ module hevc_encoder_top #(
     //=========================================================================
     input  wire         in_valid,
     output wire         in_ready,
-    input  wire [`PIXEL_WIDTH-1:0] in_pixel_y,
-    input  wire [`PIXEL_WIDTH-1:0] in_pixel_u,
-    input  wire [`PIXEL_WIDTH-1:0] in_pixel_v,
+    input  wire [(EXTENDED_PROFILE_EN ? 12 : 10)-1:0] in_pixel_y,
+    input  wire [(EXTENDED_PROFILE_EN ? 12 : 10)-1:0] in_pixel_u,
+    input  wire [(EXTENDED_PROFILE_EN ? 12 : 10)-1:0] in_pixel_v,
 
     //=========================================================================
     // Output Bitstream (Annex B Byte Stream)
@@ -128,6 +128,7 @@ module hevc_encoder_top #(
     output reg  [32:0]  active_memory_end,
     output wire         segment_overflow
 );
+    localparam PIXEL_WIDTH = EXTENDED_PROFILE_EN ? 12 : 10;
 
     localparam SLICE_B = 2'd0;
     localparam SLICE_P = 2'd1;
@@ -142,8 +143,8 @@ module hevc_encoder_top #(
         if (BASE_QP > 6'd51) begin
             $fatal(1, "[CONFIG ERROR] BASE_QP (%0d) out of range [0..51]!", BASE_QP);
         end
-        if (`PIXEL_WIDTH != 8 && `PIXEL_WIDTH != 10) begin
-            $fatal(1, "[CONFIG ERROR] PIXEL_WIDTH (%0d) unsupported! Must be 8 or 10.", `PIXEL_WIDTH);
+        if (PIXEL_WIDTH != 10 && PIXEL_WIDTH != 12) begin
+            $fatal(1, "[CONFIG ERROR] PIXEL_WIDTH (%0d) unsupported! Must be 10 or 12.", PIXEL_WIDTH);
         end
 
         // --- Tier 2 Invariant Locks ---
@@ -231,6 +232,14 @@ module hevc_encoder_top #(
     reg [31:0] active_cb_off, active_cr_off, active_slot_stride, active_raw_div32;
     reg [32:0] active_orig_base, active_stage_base;
     reg [7:0] active_format;
+    // The active picture owns its depth until all outstanding samples retire.
+    wire [1:0] depth_code = EXTENDED_PROFILE_EN ? active_format[3:2] : 2'd1;
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [2:0] headroom = 14 - sample_depth;
+    wire [PIXEL_WIDTH-1:0] mid_gray = 1 << (sample_depth-1);
+    wire [PIXEL_WIDTH-1:0] max_pel = (1 << sample_depth)-1;
+    wire signed [24:0] mc_round = 25'sd1 <<< (headroom-1);
     wire [31:0] layout_cb, layout_cr, layout_stride;
     wire [32:0] layout_source, layout_segment, layout_end;
     picture_memory_layout #(.EXTENDED_PROFILE_EN(EXTENDED_PROFILE_EN)) u_layout (
@@ -291,7 +300,13 @@ module hevc_encoder_top #(
                 active_orig_base   <= layout_source;
                 active_stage_base  <= layout_segment;
                 active_memory_end  <= layout_end;
-                active_raw_div32   <= {9'd0, active_luma_px[23:6], 5'd0} - {13'd0, active_luma_px[23:6], 1'b0};
+                // RawMinCuBits * PicSizeInMinCbsY / 32 for 8x8 MinCBs.
+                // 4:2:0 has 96 samples per MinCB, or 3*BitDepth after division.
+                case (depth_code)
+                    0: active_raw_div32 <= active_luma_px[23:6] * 24;
+                    2: active_raw_div32 <= active_luma_px[23:6] * 36;
+                    default: active_raw_div32 <= active_luma_px[23:6] * 30;
+                endcase
                 geo_d2             <= 1'b0;
                 core_encode_start  <= 1'b1;
             end
@@ -326,8 +341,8 @@ module hevc_encoder_top #(
     wire [63:0] yheads=tiles ? grid_y : 64'd1;
     wire wp_active=(gop_frame_slice_type==SLICE_P && pred_scaling_tools[3]) ||
                    (gop_frame_slice_type==SLICE_B && pred_scaling_tools[4]);
-    wire [29:0] source_mean;
-    reg [29:0] ref_mean[0:7];
+    wire [3*PIXEL_WIDTH-1:0] source_mean;
+    reg [3*PIXEL_WIDTH-1:0] ref_mean[0:7];
     reg [47:0] pred_weight[0:3];
     // Two weights per reference list, in the same order for MC and motion search.
     wire [191:0] wp_table = {pred_weight[3], pred_weight[2], pred_weight[1], pred_weight[0]};
@@ -336,10 +351,10 @@ module hevc_encoder_top #(
         pred_weight[1][15:0], pred_weight[0][15:0]
     };
     wire core_in_valid, core_in_ready;
-    // Source replay transfers a packed Main10 Y/Cb/Cr sample each cycle.
-    wire [29:0] source_pixel = {in_pixel_v, in_pixel_u, in_pixel_y};
-    wire [29:0] replay_pixel;
-    wire [9:0] core_in_pixel_y, core_in_pixel_u, core_in_pixel_v;
+    // Source replay transfers a packed Y/Cb/Cr sample each cycle.
+    wire [3*PIXEL_WIDTH-1:0] source_pixel = {in_pixel_v, in_pixel_u, in_pixel_y};
+    wire [3*PIXEL_WIDTH-1:0] replay_pixel;
+    wire [PIXEL_WIDTH-1:0] core_in_pixel_y, core_in_pixel_u, core_in_pixel_v;
     assign {core_in_pixel_v, core_in_pixel_u, core_in_pixel_y} = replay_pixel;
     wire multi_ref=pred_scaling_tools[1];
     wire use_tmvp = pred_scaling_tools[0];
@@ -355,15 +370,17 @@ module hevc_encoder_top #(
     // remaining DC shift in 8-bit offset units. Retain means per DPB slot
     // so original-ring recycling cannot replace an anchor's statistics.
     function automatic [15:0] estimate_tap;
-        input [9:0] cur,prev;
+        input [PIXEL_WIDTH-1:0] cur,prev;
         input chroma;
-        integer gain,offset,delta;
+        integer gain,offset,delta,scale;
+        // Offsets in pred_weight_table are in eight-bit units.
         begin
-            gain=cur>prev+8 ? 68 : cur+8<prev ? 60 : cur>prev ? 65 : cur<prev ? 63 : 64;
+            scale = sample_depth-8;
+            gain=cur>prev+(2<<scale) ? 68 : cur+(2<<scale)<prev ? 60 : cur>prev ? 65 : cur<prev ? 63 : 64;
             // Fit the chroma DC shift around midpoint 128 (Eq. 7-57).
-            delta=($signed({1'b0,cur})-$signed({1'b0,prev})+2)>>>2;
+            delta=($signed({1'b0,cur})-$signed({1'b0,prev})+((1<<scale)>>1))>>>scale;
             offset=chroma ? delta+128-((128*gain)>>>6) :
-                ($signed({1'b0,cur})*64-$signed({1'b0,prev})*gain+128)>>>8;
+                ($signed({1'b0,cur})*64-$signed({1'b0,prev})*gain+(32<<scale))>>>(6+scale);
             if (offset>127) offset=127;
             if (offset< -128) offset=-128;
             estimate_tap={offset[7:0],gain[7:0]};
@@ -373,10 +390,10 @@ module hevc_encoder_top #(
     always @(posedge clk) if (gop_frame_start) begin
         ref_mean[latched_wr_slot]<=source_mean;
         for (wi=0;wi<3;wi=wi+1) begin
-            pred_weight[0][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l0[2:0]][10*wi +: 10],wi!=0);
-            pred_weight[1][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l0[5:3]][10*wi +: 10],wi!=0);
-            pred_weight[2][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l1[2:0]][10*wi +: 10],wi!=0);
-            pred_weight[3][16*wi +: 16]<=estimate_tap(source_mean[10*wi +: 10],ref_mean[ref_l1[5:3]][10*wi +: 10],wi!=0);
+            pred_weight[0][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l0[2:0]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
+            pred_weight[1][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l0[5:3]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
+            pred_weight[2][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l1[2:0]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
+            pred_weight[3][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l1[5:3]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
         end
     end
     wire col_from_l0 = gop_frame_slice_type!=SLICE_B || ref_pocs[47:32]<=gop_frame_poc;
@@ -460,10 +477,10 @@ module hevc_encoder_top #(
     wire        mc_done;
     wire [9:0]  mc_mv_x;
     wire [9:0]  mc_mv_y;
-    wire [159:0] mc_pred_y_flat;
+    wire [16*PIXEL_WIDTH-1:0] mc_pred_y_flat;
 
     wire        intra_pred_valid;
-    wire [`PIXEL_WIDTH-1:0] intra_pred_pixel;
+    wire [PIXEL_WIDTH-1:0] intra_pred_pixel;
     wire [9:0]  intra_pred_x;
     wire [9:0]  intra_pred_y;
 
@@ -488,7 +505,7 @@ module hevc_encoder_top #(
     wire [9:0]  inter_out_y;
     wire        inter_out_last;
     wire        inter_pred_valid;
-    wire [`PIXEL_WIDTH-1:0] inter_pred_pixel;
+    wire [PIXEL_WIDTH-1:0] inter_pred_pixel;
     wire        cabac_coeff_done;
     wire        cabac_cu_done;
     wire        master_cu_ready;
@@ -607,15 +624,15 @@ module hevc_encoder_top #(
     wire        rqt_cu_fin_push;
     wire        rqt_cu_ready;
     reg         rqt_flush_out_valid;
-    wire [`PIXEL_WIDTH-1:0] rqt_flush_out_pixel;
+    wire [PIXEL_WIDTH-1:0] rqt_flush_out_pixel;
     reg  [5:0]  rqt_flush_out_x, rqt_flush_out_y;
     wire        inloop_in_valid;
-    wire [`PIXEL_WIDTH-1:0] inloop_in_pixel;
+    wire [PIXEL_WIDTH-1:0] inloop_in_pixel;
     wire [5:0]  inloop_in_x, inloop_in_y;
     wire [1:0]  inloop_in_comp;
     reg         rqt_restore_recon_we;
     reg  [5:0]  rqt_restore_recon_x, rqt_restore_recon_y;
-    wire [`PIXEL_WIDTH-1:0] rqt_restore_recon_pix;
+    wire [PIXEL_WIDTH-1:0] rqt_restore_recon_pix;
     wire        rqt_restore_coeff_we;
     wire [12:0] rqt_restore_coeff_waddr;
     wire signed [15:0] rqt_restore_coeff_data0, rqt_restore_coeff_data1;
@@ -643,16 +660,16 @@ module hevc_encoder_top #(
     // 5. Residual Subtractor & Reconstruction
     //-------------------------------------------------------------------------
     wire        orig_valid;
-    wire [`PIXEL_WIDTH-1:0] orig_pixel;
+    wire [PIXEL_WIDTH-1:0] orig_pixel;
     wire        pred_valid;
-    wire [`PIXEL_WIDTH-1:0] pred_pixel;
+    wire [PIXEL_WIDTH-1:0] pred_pixel;
     wire [9:0]  pred_x;
     wire [9:0]  pred_y;
 
     wire [15:0] residual_data; // Debug: driven after idct_p2s_coeff is declared
     
     wire        recon_out_valid;
-    wire [`PIXEL_WIDTH-1:0] recon_out_pixel;
+    wire [PIXEL_WIDTH-1:0] recon_out_pixel;
     wire [5:0]  recon_out_x;
     wire [5:0]  recon_out_y;
     wire        recon_out_last;
@@ -662,7 +679,7 @@ module hevc_encoder_top #(
     // 6. Memory & Frame Store
     //-------------------------------------------------------------------------
     wire        cache_valid;
-    wire [`PIXEL_WIDTH-1:0] cache_pixel;
+    wire [PIXEL_WIDTH-1:0] cache_pixel;
     wire [9:0]  cache_x;
     wire [9:0]  cache_y;
     wire [1:0]  cache_comp;
@@ -672,7 +689,7 @@ module hevc_encoder_top #(
     wire [9:0]  ref_req_y;
     wire [1:0]  ref_req_comp;
     wire        ref_resp_valid;
-    wire [`PIXEL_WIDTH-1:0] ref_resp_data;
+    wire [PIXEL_WIDTH-1:0] ref_resp_data;
 
     // Memory Arbiter Signals
     wire         fs_arvalid;
@@ -693,7 +710,7 @@ module hevc_encoder_top #(
     wire [9:0]  deblock_pix_rd_x;
     wire [9:0]  deblock_pix_rd_y;
     wire        deblock_pix_wr_valid;
-    wire [`PIXEL_WIDTH-1:0] deblock_pix_wr_data;
+    wire [PIXEL_WIDTH-1:0] deblock_pix_wr_data;
     wire [9:0]  deblock_pix_wr_x;
     wire [9:0]  deblock_pix_wr_y;
     wire        deblock_ctu_done;
@@ -702,7 +719,7 @@ module hevc_encoder_top #(
     wire [9:0]  sao_pix_rd_x;
     wire [9:0]  sao_pix_rd_y;
     wire        sao_pix_wr_valid;
-    wire [`PIXEL_WIDTH-1:0] sao_pix_wr_data;
+    wire [PIXEL_WIDTH-1:0] sao_pix_wr_data;
     wire [9:0]  sao_pix_wr_x;
     wire [9:0]  sao_pix_wr_y;
 
@@ -902,6 +919,7 @@ module hevc_encoder_top #(
         .FRAME_WIDTH      (FRAME_WIDTH),
         .FRAME_HEIGHT     (FRAME_HEIGHT)
     ) u_slice_controller (
+        .depth_code(depth_code),
         .clk                (clk),
         .rst_n              (rst_n),
         .frame_start        (gop_frame_start),
@@ -1004,7 +1022,7 @@ module hevc_encoder_top #(
         .ctu_luma_var        (rc_ctu_luma_var_w),
         .ctu_aq_valid        (ctu_aq_valid_d1),
         .cur_frame_bits      (frame_bit_counter),
-        .ctu_idx             (scan_addr),
+        .ctu_idx          (scan_addr[11:0]),
         .total_ctus          (active_total_ctus),
         .ctu_aq_qp           (rc_ctu_aq_qp)
     );
@@ -1028,7 +1046,7 @@ module hevc_encoder_top #(
         .clk              (clk),
         .rst_n            (rst_n),
         .frame_start      (deferred_frame_start),
-        .frame_poc        (gop_frame_poc),
+        .frame_poc        (gop_frame_poc[9:0]),
         .frame_slice_type (gop_frame_slice_type),
         .frame_qp_in      (rc_frame_qp),
         .ctu_valid        (ctu_valid),
@@ -1103,7 +1121,7 @@ module hevc_encoder_top #(
 
     wire policy_enable=(tq_enabled || pcm_enabled) && cu_size<=32;
     wire policy_decided,policy_pcm,policy_bypass,pcm_recon,pcm_last;
-    wire [9:0] pcm_pixel;
+    wire [PIXEL_WIDTH-1:0] pcm_pixel;
     wire [5:0] pcm_x,pcm_y;
     wire [1:0] pcm_comp;
     wire leaf_pcm=policy_enable && policy_decided && policy_pcm;
@@ -3256,15 +3274,15 @@ module hevc_encoder_top #(
     //-------------------------------------------------------------------------
     // Dual-bank CTU buffers allow streaming CTU k+1 via core_in_valid/core_in_ready
     // concurrently while CTU k undergoes MD, TQ, and Reconstruction.
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_y_ram     [0:(`CTU_LUMA_SAMPLES*2)-1];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_y_ram_rmd [0:(`CTU_LUMA_SAMPLES*2)-1];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_y_ram     [0:(`CTU_LUMA_SAMPLES*2)-1];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_y_ram_rmd [0:(`CTU_LUMA_SAMPLES*2)-1];
     // 4 horizontal pixels packed per 40-bit word for dedicated 4-cycle 4x4 ME tile preloads
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [(`PIXEL_WIDTH*4)-1:0] orig_y_ram_me [0:((`CTU_LUMA_SAMPLES*2)/4)-1];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_u_ram     [0:(`CTU_CB_SAMPLES*2)-1];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_u_ram_rmd [0:(`CTU_CB_SAMPLES*2)-1];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_v_ram     [0:(`CTU_CR_SAMPLES*2)-1];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] orig_v_ram_rmd [0:(`CTU_CR_SAMPLES*2)-1];
-    reg [(`PIXEL_WIDTH*3)-1:0] orig_me_pack_buf;
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [(PIXEL_WIDTH*4)-1:0] orig_y_ram_me [0:((`CTU_LUMA_SAMPLES*2)/4)-1];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_u_ram     [0:(`CTU_CB_SAMPLES*2)-1];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_u_ram_rmd [0:(`CTU_CB_SAMPLES*2)-1];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_v_ram     [0:(`CTU_CR_SAMPLES*2)-1];
+    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_v_ram_rmd [0:(`CTU_CR_SAMPLES*2)-1];
+    reg [(PIXEL_WIDTH*3)-1:0] orig_me_pack_buf;
     reg [11:0] orig_write_ptr;
     reg        orig_wr_bank;
     reg        orig_rd_bank;
@@ -3291,14 +3309,15 @@ module hevc_encoder_top #(
     wire [11:0] rmd_recon_rd_addr_w;
     wire [11:0] rmd_ram_rd_addr = (rmd_ref_active_w && rmd_use_orig_ref_w) ? rmd_recon_rd_addr_w : rmd_orig_rd_addr;
     wire [9:0]  me_orig_rd_addr;
-    reg  [`PIXEL_WIDTH-1:0]     rmd_orig_data;
-    reg  [(`PIXEL_WIDTH*4)-1:0] me_orig_rd_data;
+    reg  [PIXEL_WIDTH-1:0]     rmd_orig_data;
+    reg  [(PIXEL_WIDTH*4)-1:0] me_orig_rd_data;
     always @(posedge clk) begin
         rmd_orig_data   <= orig_y_ram_rmd[{orig_rd_bank, rmd_ram_rd_addr}];
         me_orig_rd_data <= orig_y_ram_me[{orig_rd_bank, me_orig_rd_addr}];
     end
 
-    cu_bypass_pcm_policy u_leaf_policy (
+    cu_bypass_pcm_policy #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_leaf_policy (
+        .depth_code(depth_code),
         .clk(clk),.rst_n(rst_n),.load(core_in_valid && core_in_ready && (tq_enabled || pcm_enabled)),
         .wr_bank(orig_wr_bank),.rd_bank(orig_rd_bank),.wr_addr(orig_write_ptr),
         .y_in(core_in_pixel_y),.u_in(core_in_pixel_u),.v_in(core_in_pixel_v),
@@ -3315,21 +3334,28 @@ module hevc_encoder_top #(
     reg        var_acc_first_d1;
     reg        var_acc_last_d1;
     reg        var_acc_bank_d1;
-    reg [9:0]  var_px_d1;
-    reg [19:0] var_px_sq_d1;
-    reg [21:0] var_sum_y;
-    reg [32:0] var_sum_y2;
+    reg [PIXEL_WIDTH-1:0]  var_px_d1;
+    reg [2*PIXEL_WIDTH-1:0] var_px_sq_d1;
+    reg [PIXEL_WIDTH+11:0] var_sum_y;
+    reg [2*PIXEL_WIDTH+12:0] var_sum_y2;
     reg        var_fin_d2;
     reg        var_done_bank_d2;
-    reg [9:0]  var_mean_y_d2;
-    reg [19:0] var_mean_y2_d2;
+    reg [PIXEL_WIDTH-1:0]  var_mean_y_d2;
+    reg [2*PIXEL_WIDTH-1:0] var_mean_y2_d2;
     reg        var_fin_d3;
     reg        var_done_bank_d3;
-    reg [19:0] var_mean_y2_d3;
-    reg [19:0] var_mean_sq_d3;
+    reg [2*PIXEL_WIDTH-1:0] var_mean_y2_d3;
+    reg [2*PIXEL_WIDTH-1:0] var_mean_sq_d3;
 
-    wire [21:0] var_sum_y_nxt  = var_acc_first_d1 ? {12'd0, var_px_d1}    : (var_sum_y  + {12'd0, var_px_d1});
-    wire [32:0] var_sum_y2_nxt = var_acc_first_d1 ? {13'd0, var_px_sq_d1} : (var_sum_y2 + {13'd0, var_px_sq_d1});
+    wire [PIXEL_WIDTH+11:0] var_sum_y_nxt  = var_acc_first_d1 ? {12'd0, var_px_d1}    : (var_sum_y  + {12'd0, var_px_d1});
+    wire [2*PIXEL_WIDTH+12:0] var_sum_y2_nxt = var_acc_first_d1 ? {13'd0, var_px_sq_d1} : (var_sum_y2 + {13'd0, var_px_sq_d1});
+
+    // Retain the full second moment, then convert to the rate controller's
+    // fixed 10-bit variance scale without truncating the 12-bit square.
+    wire [2*PIXEL_WIDTH-1:0] var_raw = var_mean_y2_d3 > var_mean_sq_d3 ?
+                                      var_mean_y2_d3 - var_mean_sq_d3 : 0;
+    wire [19:0] var_normalized = sample_depth == 12 ? var_raw >> 4 :
+                                sample_depth == 8 ? var_raw << 4 : var_raw;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -3375,8 +3401,8 @@ module hevc_encoder_top #(
             var_fin_d2 <= var_acc_valid_d1 && var_acc_last_d1;
             if (var_acc_valid_d1 && var_acc_last_d1) begin
                 var_done_bank_d2 <= var_acc_bank_d1;
-                var_mean_y_d2    <= var_sum_y_nxt[21:12];
-                var_mean_y2_d2   <= var_sum_y2_nxt[31:12];
+                var_mean_y_d2    <= var_sum_y_nxt[PIXEL_WIDTH+11:12];
+                var_mean_y2_d2   <= var_sum_y2_nxt[2*PIXEL_WIDTH+11:12];
             end
 
             var_fin_d3 <= var_fin_d2;
@@ -3393,9 +3419,9 @@ module hevc_encoder_top #(
             orig_y_ram[{orig_wr_bank, orig_write_ptr}]     <= core_in_pixel_y;
             orig_y_ram_rmd[{orig_wr_bank, orig_write_ptr}] <= core_in_pixel_y;
             case (orig_write_ptr[1:0])
-                2'd0: orig_me_pack_buf[0*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= core_in_pixel_y;
-                2'd1: orig_me_pack_buf[1*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= core_in_pixel_y;
-                2'd2: orig_me_pack_buf[2*`PIXEL_WIDTH +: `PIXEL_WIDTH] <= core_in_pixel_y;
+                2'd0: orig_me_pack_buf[0*PIXEL_WIDTH +: PIXEL_WIDTH] <= core_in_pixel_y;
+                2'd1: orig_me_pack_buf[1*PIXEL_WIDTH +: PIXEL_WIDTH] <= core_in_pixel_y;
+                2'd2: orig_me_pack_buf[2*PIXEL_WIDTH +: PIXEL_WIDTH] <= core_in_pixel_y;
                 2'd3: orig_y_ram_me[{orig_wr_bank, orig_write_ptr[11:2]}] <= {core_in_pixel_y, orig_me_pack_buf};
             endcase
             orig_u_ram[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}]     <= core_in_pixel_u;
@@ -3452,7 +3478,7 @@ module hevc_encoder_top #(
             if (var_fin_d3) begin
                 if (!var_done_bank_d3) orig_bank_full[0] <= 1'b1;
                 else                   orig_bank_full[1] <= 1'b1;
-                ctu_luma_var_bank[var_done_bank_d3] <= (var_mean_y2_d3 > var_mean_sq_d3) ? (var_mean_y2_d3 - var_mean_sq_d3) : 20'd0;
+                ctu_luma_var_bank[var_done_bank_d3] <= var_normalized;
             end
 
             if (ctu_begin_pulse) begin
@@ -3518,7 +3544,7 @@ module hevc_encoder_top #(
     reg [5:0]   reg_pu_y;
 
     reg       pred_valid_q;
-    reg [9:0] pred_pixel_q;
+    reg [PIXEL_WIDTH-1:0] pred_pixel_q;
     reg [5:0] active_pred_x_q;
     reg [5:0] active_pred_y_q;
     reg       active_pred_last_q;
@@ -3541,8 +3567,8 @@ module hevc_encoder_top #(
     wire [4:0] orig_v_rd_x = pcm_recon ? pcm_x[4:0] : recon_rd_v ? recon_out_x[4:0] : orig_res_rd_x[4:0];
     wire [4:0] orig_v_rd_y = pcm_recon ? pcm_y[4:0] : recon_rd_v ? recon_out_y[4:0] : orig_res_rd_y[4:0];
 
-    reg [9:0] orig_y_data_q, orig_u_data_q, orig_v_data_q;
-    reg [9:0] rmd_orig_u_data_q, rmd_orig_v_data_q;
+    reg [PIXEL_WIDTH-1:0] orig_y_data_q, orig_u_data_q, orig_v_data_q;
+    reg [PIXEL_WIDTH-1:0] rmd_orig_u_data_q, rmd_orig_v_data_q;
     always @(posedge clk) begin
         orig_y_data_q     <= orig_y_ram[{orig_rd_bank, orig_y_rd_y, orig_y_rd_x}];
         orig_u_data_q     <= orig_u_ram[{orig_rd_bank, orig_u_rd_y, orig_u_rd_x}];
@@ -3551,7 +3577,7 @@ module hevc_encoder_top #(
         rmd_orig_v_data_q <= orig_v_ram_rmd[{orig_rd_bank, rmd_orig_c_rd_addr}];
     end
 
-    wire [9:0] orig_pixel_q = (reg_tu_comp == 2'd0) ? orig_y_data_q :
+    wire [PIXEL_WIDTH-1:0] orig_pixel_q = (reg_tu_comp == 2'd0) ? orig_y_data_q :
                              (reg_tu_comp == 2'd1) ? orig_u_data_q :
                                                      orig_v_data_q;
 
@@ -3582,11 +3608,11 @@ module hevc_encoder_top #(
     // We must collect streaming predictions, subtract original pixels,
     // and pack them into a 32x32 array for the DCT module.
     wire        res_sub_valid;
-    wire signed [10:0] res_sub_data; 
+    wire signed [PIXEL_WIDTH:0] res_sub_data;
     wire [5:0]  res_sub_x;
     wire [5:0]  res_sub_y;
 
-    residual_sub u_residual_sub (
+    residual_sub #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_residual_sub (
         .clk              (clk),
         .rst_n            (rst_n),
         .is_intra         (md_best_is_intra_q),
@@ -3696,13 +3722,13 @@ module hevc_encoder_top #(
     localparam integer LINE_C_BITS_I = $clog2(FRAME_WIDTH / 2);
     localparam integer CORNER_BITS   = $clog2(CTU_COLS * 2);
 
-    (* ram_style = "distributed" *) reg [`PIXEL_WIDTH-1:0] col_buf_y [0:255]; // four 64-sample columns
-    (* ram_style = "distributed" *) reg [`PIXEL_WIDTH-1:0] col_buf_u [0:127];
-    (* ram_style = "distributed" *) reg [`PIXEL_WIDTH-1:0] col_buf_v [0:127];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_y [0:255]; // four 64-sample columns
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_u [0:127];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_v [0:127];
 
-    (* ram_style = "distributed" *) reg [`PIXEL_WIDTH-1:0] ctu_corner_y_mem [0:(CTU_COLS*2)-1];
-    (* ram_style = "distributed" *) reg [`PIXEL_WIDTH-1:0] ctu_corner_u_mem [0:(CTU_COLS*2)-1];
-    (* ram_style = "distributed" *) reg [`PIXEL_WIDTH-1:0] ctu_corner_v_mem [0:(CTU_COLS*2)-1];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] ctu_corner_y_mem [0:(CTU_COLS*2)-1];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] ctu_corner_u_mem [0:(CTU_COLS*2)-1];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] ctu_corner_v_mem [0:(CTU_COLS*2)-1];
 
     reg [5:0] recon_ctu_x;
     reg [5:0] recon_ctu_y;
@@ -3746,16 +3772,16 @@ module hevc_encoder_top #(
     wire corner_v_we = (seed_borders && orig_write_ptr < (CTU_COLS * 2)) || (inloop_in_valid && inloop_in_comp == 2'd2 && inloop_in_x[4:0] == 5'd31 && inloop_in_y[4:0] == 5'd31);
     wire [LINE_Y_BITS_I-1:0] lb_y_wa = seed_borders ? orig_write_ptr[LINE_Y_BITS_I-1:0] : abs_recon_x[LINE_Y_BITS_I-1:0];
     wire [LINE_C_BITS_I-1:0] lb_c_wa = seed_borders ? orig_write_ptr[LINE_C_BITS_I-1:0] : abs_recon_x_chr[LINE_C_BITS_I-1:0];
-    wire [9:0] lb_wd   = seed_borders ? `MID_GRAY_SAMPLE : inloop_in_pixel;
+    wire [PIXEL_WIDTH-1:0] lb_wd   = seed_borders ? mid_gray : inloop_in_pixel;
     wire       lb_y_we = (seed_borders && orig_write_ptr < FRAME_WIDTH)     || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd0) && (inloop_in_y == 6'd63));
     wire       lb_u_we = (seed_borders && orig_write_ptr < (FRAME_WIDTH/2)) || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd1) && (inloop_in_y[4:0] == 5'd31));
     wire       lb_v_we = (seed_borders && orig_write_ptr < (FRAME_WIDTH/2)) || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd2) && (inloop_in_y[4:0] == 5'd31));
     always @(posedge clk) begin
         if (seed_borders) begin
-            if (orig_write_ptr < 256) col_buf_y[orig_write_ptr[7:0]] <= `MID_GRAY_SAMPLE;
+            if (orig_write_ptr < 256) col_buf_y[orig_write_ptr[7:0]] <= mid_gray;
             if (orig_write_ptr < 128) begin
-                col_buf_u[orig_write_ptr[6:0]] <= `MID_GRAY_SAMPLE;
-                col_buf_v[orig_write_ptr[6:0]] <= `MID_GRAY_SAMPLE;
+                col_buf_u[orig_write_ptr[6:0]] <= mid_gray;
+                col_buf_v[orig_write_ptr[6:0]] <= mid_gray;
             end
         end else if (inloop_in_valid) begin
             if (inloop_in_comp == 0) begin
@@ -3766,9 +3792,9 @@ module hevc_encoder_top #(
                 if (inloop_in_x[4:0] == 31) col_buf_v[{active_inloop_ctu_x[1:0],inloop_in_y[4:0]}] <= inloop_in_pixel;
             end
         end
-        if (corner_y_we) ctu_corner_y_mem[corner_wr_addr_y] <= seed_borders ? `MID_GRAY_SAMPLE : inloop_in_pixel;
-        if (corner_u_we) ctu_corner_u_mem[corner_wr_addr_c] <= seed_borders ? `MID_GRAY_SAMPLE : inloop_in_pixel;
-        if (corner_v_we) ctu_corner_v_mem[corner_wr_addr_c] <= seed_borders ? `MID_GRAY_SAMPLE : inloop_in_pixel;
+        if (corner_y_we) ctu_corner_y_mem[corner_wr_addr_y] <= seed_borders ? mid_gray : inloop_in_pixel;
+        if (corner_u_we) ctu_corner_u_mem[corner_wr_addr_c] <= seed_borders ? mid_gray : inloop_in_pixel;
+        if (corner_v_we) ctu_corner_v_mem[corner_wr_addr_c] <= seed_borders ? mid_gray : inloop_in_pixel;
     end
 
     // Broadcast one committed write to each synchronous read port. PCM
@@ -3792,7 +3818,7 @@ module hevc_encoder_top #(
                            pcm_luma ? {pcm_y,pcm_x} :
                            rqt_restore_recon_we ? {rqt_restore_recon_y,rqt_restore_recon_x} :
                                                   {recon_out_y[5:0],recon_out_x[5:0]};
-    wire [9:0] ctu_y_wd = seed_ctu_ram ? `MID_GRAY_SAMPLE :
+    wire [PIXEL_WIDTH-1:0] ctu_y_wd = seed_ctu_ram ? mid_gray :
                           pcm_luma ? pcm_pixel :
                           rqt_restore_recon_we ? rqt_restore_recon_pix : recon_out_pixel;
     wire seed_ctu_chr = seed_ctu_ram && (orig_write_ptr < 12'd1024);
@@ -3800,7 +3826,7 @@ module hevc_encoder_top #(
     wire ctu_v_we = seed_ctu_chr || (pcm_recon ? pcm_comp == 2 : recon_out_valid && recon_out_comp == 2);
     wire [9:0] ctu_c_wa = seed_ctu_chr ? orig_write_ptr[9:0] :
                           pcm_recon ? {pcm_y[4:0],pcm_x[4:0]} : {recon_out_y[4:0],recon_out_x[4:0]};
-    wire [9:0] ctu_c_wd = seed_ctu_chr ? `MID_GRAY_SAMPLE :
+    wire [PIXEL_WIDTH-1:0] ctu_c_wd = seed_ctu_chr ? mid_gray :
                           pcm_recon ? pcm_pixel : recon_out_pixel;
 
     // HEVC ref sample layout: 4N+1 samples = corner(1) + top(2N) + left(2N)
@@ -4205,19 +4231,19 @@ module hevc_encoder_top #(
 
     // All reconstruction readers use one synchronous read per request.
     // Keep the source selectors aligned with the BRAM outputs.
-    wire [9:0] intra_y_q, intra_u_q, intra_v_q;
-    ctu_sample_ram #(12) u_intra_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,intra_ref_s1_recon_addr,intra_y_q);
-    ctu_sample_ram #(10) u_intra_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[9:0],intra_u_q);
-    ctu_sample_ram #(10) u_intra_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[9:0],intra_v_q);
+    wire [PIXEL_WIDTH-1:0] intra_y_q, intra_u_q, intra_v_q;
+    ctu_sample_ram #(12, PIXEL_WIDTH) u_intra_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,intra_ref_s1_recon_addr,intra_y_q);
+    ctu_sample_ram #(10, PIXEL_WIDTH) u_intra_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[9:0],intra_u_q);
+    ctu_sample_ram #(10, PIXEL_WIDTH) u_intra_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[9:0],intra_v_q);
     reg [1:0] intra_comp_q;
     reg intra_local_q, intra_src_line_q;
-    wire [9:0] intra_line_y_q, intra_line_u_q, intra_line_v_q;
+    wire [PIXEL_WIDTH-1:0] intra_line_y_q, intra_line_u_q, intra_line_v_q;
     wire intra_sel_line = (intra_ref_s1_src_sel == INTRA_SRC_LINE);
     wire [LINE_Y_BITS_I-1:0] intra_line_y_raddr = (intra_sel_line && (intra_ref_s1_comp == 2'd0)) ? intra_ref_s1_line_x[LINE_Y_BITS_I-1:0] : {LINE_Y_BITS_I{1'b0}};
     wire [LINE_C_BITS_I-1:0] intra_line_c_raddr = (intra_sel_line && (intra_ref_s1_comp != 2'd0)) ? intra_ref_s1_line_x[LINE_C_BITS_I-1:0] : {LINE_C_BITS_I{1'b0}};
-    ctu_sample_ram #(LINE_Y_BITS_I) u_line_buf_y_intra(clk, lb_y_we, lb_y_wa, lb_wd, intra_line_y_raddr, intra_line_y_q);
-    ctu_sample_ram #(LINE_C_BITS_I) u_line_buf_u_intra(clk, lb_u_we, lb_c_wa, lb_wd, intra_line_c_raddr, intra_line_u_q);
-    ctu_sample_ram #(LINE_C_BITS_I) u_line_buf_v_intra(clk, lb_v_we, lb_c_wa, lb_wd, intra_line_c_raddr, intra_line_v_q);
+    ctu_sample_ram #(LINE_Y_BITS_I, PIXEL_WIDTH) u_line_buf_y_intra(clk, lb_y_we, lb_y_wa, lb_wd, intra_line_y_raddr, intra_line_y_q);
+    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_u_intra(clk, lb_u_we, lb_c_wa, lb_wd, intra_line_c_raddr, intra_line_u_q);
+    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_v_intra(clk, lb_v_we, lb_c_wa, lb_wd, intra_line_c_raddr, intra_line_v_q);
     wire [6:0] intra_corner_idx_full = {intra_ref_s1_corner_ctu_x, intra_ref_s1_corner_ctu_y};
     wire [CORNER_BITS-1:0] intra_corner_raddr = intra_corner_idx_full[CORNER_BITS-1:0];
     always @(posedge clk) begin
@@ -4225,7 +4251,7 @@ module hevc_encoder_top #(
         intra_local_q    <= (intra_ref_s1_src_sel == INTRA_SRC_RECON);
         intra_src_line_q <= intra_sel_line;
     end
-    reg [9:0] recon_val_s2;
+    reg [PIXEL_WIDTH-1:0] recon_val_s2;
     always @(*) begin
         case (intra_ref_s1_src_sel)
             INTRA_SRC_COL: begin
@@ -4238,22 +4264,25 @@ module hevc_encoder_top #(
                                (intra_ref_s1_comp == 2'd1) ? ctu_corner_u_mem[intra_corner_raddr] :
                                                              ctu_corner_v_mem[intra_corner_raddr];
             end
-            default: recon_val_s2 = 10'd512;
+            default: recon_val_s2 = mid_gray;
         endcase
     end
 
-    reg [9:0] recon_ram_q;
+    reg [PIXEL_WIDTH-1:0] recon_ram_q;
     reg [7:0] intra_ref_idx_q;
     reg       intra_ref_last_q;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            recon_ram_q        <= 10'd512;
+            // Reset format is Main10. A variable asynchronous value infers
+            // preset and clear on the same flip-flop in the extended core.
+            // Sample the runtime midpoint synchronously on frame start.
+            recon_ram_q        <= 512;
             intra_ref_active_q <= 1'b0;
             intra_ref_idx_q    <= 8'd0;
             intra_ref_last_q   <= 1'b0;
         end else if (ctu_frame_start) begin
-            recon_ram_q        <= 10'd512;
+            recon_ram_q        <= mid_gray;
             intra_ref_active_q <= 1'b0;
             intra_ref_idx_q    <= 8'd0;
             intra_ref_last_q   <= 1'b0;
@@ -4265,9 +4294,9 @@ module hevc_encoder_top #(
         end
     end
 
-    wire [9:0] intra_line_q = (intra_comp_q == 2'd0) ? intra_line_y_q :
+    wire [PIXEL_WIDTH-1:0] intra_line_q = (intra_comp_q == 2'd0) ? intra_line_y_q :
                               (intra_comp_q == 2'd1) ? intra_line_u_q : intra_line_v_q;
-    wire [9:0] intra_ref_sample = intra_src_line_q ? intra_line_q :
+    wire [PIXEL_WIDTH-1:0] intra_ref_sample = intra_src_line_q ? intra_line_q :
                                   !intra_local_q   ? recon_ram_q  :
                                   intra_comp_q == 0 ? intra_y_q :
                                   intra_comp_q == 1 ? intra_u_q : intra_v_q;
@@ -4303,7 +4332,7 @@ module hevc_encoder_top #(
     reg        rmd_recon_rd_valid;
     reg        rmd_ref_src_is_recon;
     reg        rmd_sub_start;
-    reg [9:0]  rmd_recon_ram_q;
+    reg [PIXEL_WIDTH-1:0]  rmd_recon_ram_q;
     reg        rmd_recon_rd_valid_q;
     reg        rmd_ref_active_q;
     reg [7:0]  rmd_ref_idx_q;
@@ -4434,17 +4463,17 @@ module hevc_encoder_top #(
     wire rmd_corner_available = rmd_top_available && rmd_left_available;
     wire rmd_any_available    = rmd_top_available || rmd_left_available;
 
-    wire [9:0] rmd_first_left_sample = 
+    wire [PIXEL_WIDTH-1:0] rmd_first_left_sample =
         (!xheads[rmd_latched_ctu_x]) ? col_buf_y[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_eff_pu_y}] :
-        10'd512;
+        mid_gray;
 
-    wire [9:0] rmd_first_left_sample_u = 
+    wire [PIXEL_WIDTH-1:0] rmd_first_left_sample_u =
         (!xheads[rmd_latched_ctu_x]) ? col_buf_u[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_latched_pu_y_c}] :
-        10'd512;
+        mid_gray;
 
-    wire [9:0] rmd_first_left_sample_v = 
+    wire [PIXEL_WIDTH-1:0] rmd_first_left_sample_v =
         (!xheads[rmd_latched_ctu_x]) ? col_buf_v[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_latched_pu_y_c}] :
-        10'd512;
+        mid_gray;
 
     wire [6:0] rmd_corner_idx_full = {rmd_latched_ctu_x - 6'd1, ~rmd_latched_ctu_y[0]};
     wire [CORNER_BITS-1:0] rmd_corner_raddr = rmd_corner_idx_full[CORNER_BITS-1:0];
@@ -4455,9 +4484,9 @@ module hevc_encoder_top #(
     reg [LINE_Y_BITS_I-1:0] rmd_line_y_addr;
     reg [LINE_C_BITS_I-1:0] rmd_line_c_addr;
     reg        rmd_line_y_sel, rmd_line_c_sel;
-    reg [9:0]  rmd_recon_val_wire;
-    reg [9:0]  rmd_recon_val_u_wire;
-    reg [9:0]  rmd_recon_val_v_wire;
+    reg [PIXEL_WIDTH-1:0]  rmd_recon_val_wire;
+    reg [PIXEL_WIDTH-1:0]  rmd_recon_val_u_wire;
+    reg [PIXEL_WIDTH-1:0]  rmd_recon_val_v_wire;
     always @(*) begin : rmd_ref_decode_blk
         reg [11:0] first_top_y_addr, first_top_c_addr;
         first_top_y_addr     = {6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_eff_pu_x};
@@ -4470,9 +4499,9 @@ module hevc_encoder_top #(
         rmd_line_c_sel       = 1'b0;
         rmd_recon_rd_valid   = rmd_any_available;
         rmd_ref_src_is_recon = 1'b0;
-        rmd_recon_val_wire   = 10'd512;
-        rmd_recon_val_u_wire = 10'd512;
-        rmd_recon_val_v_wire = 10'd512;
+        rmd_recon_val_wire   = mid_gray;
+        rmd_recon_val_u_wire = mid_gray;
+        rmd_recon_val_v_wire = mid_gray;
         if (rmd_ref_active) begin
             if (rmd_ref_idx == 8'd0) begin
                 // Corner
@@ -4521,9 +4550,9 @@ module hevc_encoder_top #(
                     rmd_recon_val_u_wire = rmd_first_left_sample_u;
                     rmd_recon_val_v_wire = rmd_first_left_sample_v;
                 end else begin
-                    rmd_recon_val_wire = 10'd512;
-                    rmd_recon_val_u_wire = 10'd512;
-                    rmd_recon_val_v_wire = 10'd512;
+                    rmd_recon_val_wire = mid_gray;
+                    rmd_recon_val_u_wire = mid_gray;
+                    rmd_recon_val_v_wire = mid_gray;
                 end
             end else if (rmd_ref_idx <= rmd_ref_half_r) begin
                 // Top row
@@ -4554,9 +4583,9 @@ module hevc_encoder_top #(
                         rmd_recon_val_v_wire = rmd_first_left_sample_v;
                     end
                 end else begin
-                    rmd_recon_val_wire = 10'd512;
-                    rmd_recon_val_u_wire = 10'd512;
-                    rmd_recon_val_v_wire = 10'd512;
+                    rmd_recon_val_wire = mid_gray;
+                    rmd_recon_val_u_wire = mid_gray;
+                    rmd_recon_val_v_wire = mid_gray;
                 end
             end else begin
                 // Left column
@@ -4588,9 +4617,9 @@ module hevc_encoder_top #(
                         end
                     end
                 end else begin
-                    rmd_recon_val_wire = 10'd512;
-                    rmd_recon_val_u_wire = 10'd512;
-                    rmd_recon_val_v_wire = 10'd512;
+                    rmd_recon_val_wire = mid_gray;
+                    rmd_recon_val_u_wire = mid_gray;
+                    rmd_recon_val_v_wire = mid_gray;
                 end
             end
         end
@@ -4788,16 +4817,16 @@ module hevc_encoder_top #(
     assign rmd_eff_chroma_dir       = nxn_use_latched_chroma ? nxn_out_chroma_dir_r : rmd_best_chroma_dir;
 
     // Pipeline for RMD ref samples (1-cycle SRAM latency)
-    reg [9:0] rmd_recon_u_ram_q, rmd_recon_v_ram_q;
-    wire [9:0] rmd_local_y_q, rmd_local_u_q, rmd_local_v_q;
-    ctu_sample_ram #(12) u_rmd_local_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,rmd_recon_rd_addr,rmd_local_y_q);
-    ctu_sample_ram #(10) u_rmd_local_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,rmd_chroma_addr,rmd_local_u_q);
-    ctu_sample_ram #(10) u_rmd_local_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,rmd_chroma_addr,rmd_local_v_q);
+    reg [PIXEL_WIDTH-1:0] rmd_recon_u_ram_q, rmd_recon_v_ram_q;
+    wire [PIXEL_WIDTH-1:0] rmd_local_y_q, rmd_local_u_q, rmd_local_v_q;
+    ctu_sample_ram #(12, PIXEL_WIDTH) u_rmd_local_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,rmd_recon_rd_addr,rmd_local_y_q);
+    ctu_sample_ram #(10, PIXEL_WIDTH) u_rmd_local_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,rmd_chroma_addr,rmd_local_u_q);
+    ctu_sample_ram #(10, PIXEL_WIDTH) u_rmd_local_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,rmd_chroma_addr,rmd_local_v_q);
     reg rmd_local_q, rmd_local_chroma_q;
-    wire [9:0] rmd_line_y_q, rmd_line_u_q, rmd_line_v_q;
-    ctu_sample_ram #(LINE_Y_BITS_I) u_line_buf_y_rmd(clk, lb_y_we, lb_y_wa, lb_wd, rmd_line_y_addr, rmd_line_y_q);
-    ctu_sample_ram #(LINE_C_BITS_I) u_line_buf_u_rmd(clk, lb_u_we, lb_c_wa, lb_wd, rmd_line_c_addr, rmd_line_u_q);
-    ctu_sample_ram #(LINE_C_BITS_I) u_line_buf_v_rmd(clk, lb_v_we, lb_c_wa, lb_wd, rmd_line_c_addr, rmd_line_v_q);
+    wire [PIXEL_WIDTH-1:0] rmd_line_y_q, rmd_line_u_q, rmd_line_v_q;
+    ctu_sample_ram #(LINE_Y_BITS_I, PIXEL_WIDTH) u_line_buf_y_rmd(clk, lb_y_we, lb_y_wa, lb_wd, rmd_line_y_addr, rmd_line_y_q);
+    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_u_rmd(clk, lb_u_we, lb_c_wa, lb_wd, rmd_line_c_addr, rmd_line_u_q);
+    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_v_rmd(clk, lb_v_we, lb_c_wa, lb_wd, rmd_line_c_addr, rmd_line_v_q);
     reg       rmd_line_y_sel_q, rmd_line_c_sel_q;
     wire rmd_chroma_tap = rmd_ref_idx <= rmd_ref_half_r ?
                           rmd_ref_idx <= rmd_N_r : rmd_ref_idx <= (rmd_N_r << 1);
@@ -4818,15 +4847,16 @@ module hevc_encoder_top #(
         rmd_use_orig_ref_q    <= rmd_use_orig_ref;
     end
 
-    wire [9:0] rmd_ref_sample   = !rmd_recon_rd_valid_q ? 10'd512 : rmd_use_orig_ref_q ?
+    wire [PIXEL_WIDTH-1:0] rmd_ref_sample   = !rmd_recon_rd_valid_q ? mid_gray : rmd_use_orig_ref_q ?
                                   rmd_orig_data : rmd_local_q ? rmd_local_y_q : rmd_line_y_sel_q ? rmd_line_y_q : rmd_recon_ram_q;
-    wire [9:0] rmd_ref_sample_u = !rmd_recon_rd_valid_q ? 10'd512 :
+    wire [PIXEL_WIDTH-1:0] rmd_ref_sample_u = !rmd_recon_rd_valid_q ? mid_gray :
                                   rmd_local_chroma_q ? rmd_local_u_q : rmd_line_c_sel_q ? rmd_line_u_q : rmd_recon_u_ram_q;
-    wire [9:0] rmd_ref_sample_v = !rmd_recon_rd_valid_q ? 10'd512 :
+    wire [PIXEL_WIDTH-1:0] rmd_ref_sample_v = !rmd_recon_rd_valid_q ? mid_gray :
                                   rmd_local_chroma_q ? rmd_local_v_q : rmd_line_c_sel_q ? rmd_line_v_q : rmd_recon_v_ram_q;
 
     // Intra RMD instance (uses its own ref feeding, not TU ref feeding)
-    intra_rmd u_intra_rmd (
+    intra_rmd #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_intra_rmd (
+        .depth_code(depth_code),
         .clk                   (clk),
         .rst_n                 (rst_n),
         .start                 (eval_intra_start || rmd_sub_start || bup_rmd_start),
@@ -4886,16 +4916,18 @@ module hevc_encoder_top #(
     wire         ip_rlast;
 
 
-    wire [39:0] mc_pred_cb_flat;
-    wire [39:0] mc_pred_cr_flat;
+    wire [4*PIXEL_WIDTH-1:0] mc_pred_cb_flat;
+    wire [4*PIXEL_WIDTH-1:0] mc_pred_cr_flat;
 
     inter_pred_top #(
+        .PIXEL_WIDTH(PIXEL_WIDTH),
         .FRAME_W_Y(FRAME_WIDTH),
         .FRAME_H_Y(FRAME_HEIGHT),
         .FRAME_W_C(FRAME_WIDTH / 2),
         .FRAME_H_C(FRAME_HEIGHT / 2),
         .COST_W   (22)
     ) u_inter_pred (
+        .depth_code(depth_code),
         .clk              (clk),
         .rst_n            (rst_n),
         .cache_invalidate (gop_frame_start || (alloc_valid && alloc_ready)),
@@ -4915,7 +4947,7 @@ module hevc_encoder_top #(
         .inter_pred_idc   (ctu_slice_type == 2'd0 ? 2'd2 : 2'd0), // B-slice: Bi-prediction
         .search_start     (bup_inter_start || ((spu_state == SPU_IDLE) && !bup_active && eval_inter_start) || (spu_state == SPU_PU_LAUNCH)),
         .search_ready     (),
-        .cu_orig_flat     (160'd0),
+        .cu_orig_flat     ({(16*PIXEL_WIDTH){1'b0}}),
         .cu_x             (bup_active ? (({6'd0, ctu_x} << 6) + {6'd0, bup_node_x}) : (spu_active ? (({6'd0, spu_ctu_x_r} << 6) + {6'd0, spu_cu_x_r + {spu_bx_off, 2'b00}}) : (({6'd0, rmd_latched_ctu_x} << 6) + {6'd0, rmd_latched_pu_x}))),
         .cu_y             (bup_active ? (({6'd0, ctu_y} << 6) + {6'd0, bup_node_y}) : (spu_active ? (({6'd0, spu_ctu_y_r} << 6) + {6'd0, spu_cu_y_r + {spu_by_off, 2'b00}}) : (({6'd0, rmd_latched_ctu_y} << 6) + {6'd0, rmd_latched_pu_y}))),
         .mvp_x            (mvp_x),
@@ -4999,7 +5031,7 @@ module hevc_encoder_top #(
     // DDR is the only reconstructed-picture store.
     wire        filter_out_valid;
     wire        filter_out_ready;
-    wire [9:0]  filter_out_pixel;
+    wire [PIXEL_WIDTH-1:0]  filter_out_pixel;
     wire [1:0]  filter_out_comp;
     wire [11:0] filter_out_x;
     wire [11:0] filter_out_y;
@@ -5036,12 +5068,12 @@ module hevc_encoder_top #(
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg signed [15:0] mc_bi_l0_ram [0:1023];
     reg signed [15:0] mc_bi_l0_q;
 
-    function automatic [9:0] clip_bd10;
+    function automatic [PIXEL_WIDTH-1:0] clip_sample;
         input signed [24:0] v;
         begin
-            if (v < 25'sd0) clip_bd10 = 10'd0;
-            else if (v > 25'sd1023) clip_bd10 = 10'd1023;
-            else clip_bd10 = v[9:0];
+            if (v < 25'sd0) clip_sample = 10'd0;
+            else if (v > $signed({1'b0, max_pel})) clip_sample = max_pel;
+            else clip_sample = v[PIXEL_WIDTH-1:0];
         end
     endfunction
 
@@ -5079,7 +5111,7 @@ module hevc_encoder_top #(
     // Read exactly the TU rectangle plus interpolation halo from frame_store.
     // Edge replication is done by the DDR reader. Local strides are 64 / 32.
     wire mc_window_busy;
-    wire [9:0] fs_sample;
+    wire [PIXEL_WIDTH-1:0] fs_sample;
     wire fs_sample_valid, fs_sample_last, fs_req_ready;
     wire hash_req, frame_committed;
     wire [11:0] hash_x, hash_y_pos;
@@ -5093,8 +5125,8 @@ module hevc_encoder_top #(
     reg mc_req, mc_filling, mc_run;
     reg [5:0] fill_x, fill_y;
     wire [11:0] fill_addr = (reg_tu_comp==0) ? {fill_y,fill_x} : {1'b0,fill_y,fill_x[4:0]};
-    (* ram_style="block" *) reg [9:0] mc_pixels [0:2559];
-    reg [9:0] mc_rd_data_a, mc_rd_data_b;
+    (* ram_style="block" *) reg [PIXEL_WIDTH-1:0] mc_pixels [0:2559];
+    reg [PIXEL_WIDTH-1:0] mc_rd_data_a, mc_rd_data_b;
     always @(posedge clk) begin
         if (mc_filling && fs_sample_valid) mc_pixels[fill_addr] <= fs_sample;
         else mc_rd_data_a <= mc_pixels[mc_rd_addr_a];
@@ -5122,13 +5154,13 @@ module hevc_encoder_top #(
 
     // Sliding-column window DPB fetch engine
     wire         win_valid;
-    wire [639:0] win_flat;
+    wire [64*PIXEL_WIDTH-1:0] win_flat;
     wire [5:0]   win_x;
     wire [5:0]   win_y;
     wire         win_last;
 
     mc_window_fetch #(
-        .PW       (10),
+        .PW       (PIXEL_WIDTH),
         .FRAME_W_Y(64), .FRAME_H_Y(64), .ADDR_W(12)
     ) u_mc_window_fetch (
         .clk         (clk),
@@ -5161,9 +5193,10 @@ module hevc_encoder_top #(
     wire signed [15:0] interm_val_l0;
 
     subpel_interpolation_core #(
-        .PIXEL_WIDTH (10),
+        .PIXEL_WIDTH (PIXEL_WIDTH),
         .INTERM_WIDTH(16)
     ) u_subpel_core_l0 (
+        .depth_code(depth_code),
         .clk            (clk),
         .rst_n          (rst_n),
         .valid_in       (win_valid),
@@ -5171,7 +5204,7 @@ module hevc_encoder_top #(
         .frac_x         (mc_frac_x_r),
         .frac_y         (mc_frac_y_r),
         .win_luma_flat  (win_flat),
-        .win_chroma_flat(win_flat[159:0]),
+        .win_chroma_flat(win_flat[16*PIXEL_WIDTH-1:0]),
         .valid_out      (subpel_valid_l0),
         .interm_val     (interm_val_l0)
     );
@@ -5208,16 +5241,17 @@ module hevc_encoder_top #(
         mc_bi_l0_q <= mc_bi_l0_ram[{win_y_s1[4:0], win_x_s1[4:0]}];
     end
 
-    wire [9:0] weighted_pixel;
-    wp_blend u_wp_final(
+    wire [PIXEL_WIDTH-1:0] weighted_pixel;
+    wp_blend #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_wp_final(
+        .depth_code(depth_code),
         .pred0(mc_needs_two_pass ? mc_bi_l0_q : interm_val_l0),.pred1(interm_val_l0),
         .tap0(mc_cur_dir==1 ? pred_weight[2+mc_refs[1]][16*reg_tu_comp +: 16] :
                                pred_weight[mc_refs[0]][16*reg_tu_comp +: 16]),
         .tap1(pred_weight[2+mc_refs[1]][16*reg_tu_comp +: 16]),
         .bi(mc_needs_two_pass),.pixel(weighted_pixel));
-    wire [9:0] pred_inter_val = wp_active ? weighted_pixel : (mc_needs_two_pass && mc_pass)
-        ? clip_bd10(($signed({{9{mc_bi_l0_q[15]}}, mc_bi_l0_q}) + $signed({{9{interm_val_l0[15]}}, interm_val_l0}) + 25'sd16) >>> 5)
-        : clip_bd10(($signed({{9{interm_val_l0[15]}}, interm_val_l0}) + 25'sd8) >>> 4);
+    wire [PIXEL_WIDTH-1:0] pred_inter_val = wp_active ? weighted_pixel : (mc_needs_two_pass && mc_pass)
+        ? clip_sample(($signed({{9{mc_bi_l0_q[15]}}, mc_bi_l0_q}) + $signed({{9{interm_val_l0[15]}}, interm_val_l0}) + (mc_round <<< 1)) >>> (headroom + 1))
+        : clip_sample(($signed({{9{interm_val_l0[15]}}, interm_val_l0}) + mc_round) >>> headroom);
 
     assign inter_pred_valid = subpel_valid_l0 && !(mc_needs_two_pass && !mc_pass);
     assign inter_pred_pixel = pred_inter_val;
@@ -5324,7 +5358,7 @@ module hevc_encoder_top #(
     end
 
     wire        intra_out_valid;
-    wire [9:0]  intra_out_pixel;
+    wire [PIXEL_WIDTH-1:0]  intra_out_pixel;
     // intra_out_x, etc moved to top
     wire        intra_out_ready;
 
@@ -5333,7 +5367,8 @@ module hevc_encoder_top #(
                                       latched_cu_is_nxn   ? latched_cu_intra_modes_nxn[active_tu_nxn_k*6 +: 6] :
                                                             latched_cu_intra_mode;
 
-    intra_pred_top u_intra_pred (
+    intra_pred_top #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_intra_pred (
+        .depth_code(depth_code),
         .clk              (clk),
         .rst_n            (rst_n),
         .pu_size_log2     (reg_tu_size_log2),
@@ -5366,6 +5401,7 @@ module hevc_encoder_top #(
     dct_top #(
         .STREAM_IO (1)
     ) u_dct_top (
+        .depth_code(depth_code),
         .clk                (clk),
         .rst_n              (rst_n),
         .fwd_inv_n          (!idct_start),
@@ -5515,6 +5551,7 @@ module hevc_encoder_top #(
         fwd_weight1<=weight[1];
     end
     fwd_quant #(.PREPARE_TU_SCALE(1)) u_fwd_quant_0 (
+        .depth_code(depth_code),
         .scaling_en(|sl_mode),.weight(fwd_weight0),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5542,6 +5579,7 @@ module hevc_encoder_top #(
     );
 
     fwd_quant #(.PREPARE_TU_SCALE(1)) u_fwd_quant_1 (
+        .depth_code(depth_code),
         .scaling_en(|sl_mode),.weight(fwd_weight1),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5572,6 +5610,7 @@ module hevc_encoder_top #(
     // CG RDOQ + Sign Data Hiding (SDH) Post-Quantization Engine
     //-------------------------------------------------------------------------
     rdoq_sdh_cg u_rdoq_sdh_cg (
+        .depth_code(depth_code),
         .clk              (clk),
         .rst_n            (rst_n),
         .tu_start         (dct_out_valid),
@@ -5761,6 +5800,7 @@ module hevc_encoder_top #(
     wire [9:0] inv_quant_out_scan_idx_1;
 
     inv_quant #(.PREPARE_TU_SCALE(1)) u_inv_quant_0 (
+        .depth_code(depth_code),
         .scaling_en(|sl_mode),.weight(inv_weight0),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5783,6 +5823,7 @@ module hevc_encoder_top #(
     );
 
     inv_quant #(.PREPARE_TU_SCALE(1)) u_inv_quant_1 (
+        .depth_code(depth_code),
         .scaling_en(|sl_mode),.weight(inv_weight1),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5960,7 +6001,8 @@ module hevc_encoder_top #(
         end
     end
 
-    recon_unit u_recon_unit (
+    recon_unit #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_recon_unit (
+        .depth_code(depth_code),
         .clk              (clk),
         .rst_n            (rst_n),
         .comp             (tq_tu_comp), // Fixed: Automatically routes reconstruction to active Stage-2 color plane
@@ -6128,7 +6170,9 @@ module hevc_encoder_top #(
         end
     end
 
-    pic_hash_calc #(.FRAME_WIDTH(FRAME_WIDTH),.FRAME_HEIGHT(FRAME_HEIGHT)) u_pic_hash_calc (
+    pic_hash_calc #(
+        .PIXEL_WIDTH(PIXEL_WIDTH),.FRAME_WIDTH(FRAME_WIDTH),.FRAME_HEIGHT(FRAME_HEIGHT)) u_pic_hash_calc (
+        .depth_code(depth_code),
         .clk(clk), .rst_n(rst_n), .frame_clear(gop_frame_start),
         .start(eff_sei_hash_enable && recon_finished && frame_committed),
         .active(pic_hash_active), .request(hash_req), .ready(fs_req_ready),
@@ -6187,9 +6231,11 @@ module hevc_encoder_top #(
                                          (map_update_size_r >= 7'd8)  ? 3'd3 : 3'd2;
 
     decoder_inloop_filters #(
+        .PIXEL_WIDTH(PIXEL_WIDTH),
         .FRAME_WIDTH      (FRAME_WIDTH),
         .FRAME_HEIGHT     (FRAME_HEIGHT)
     ) u_inloop_filters (
+        .depth_code(depth_code),
         .slice_heads      (top_blocked),.xheads(xheads),.yheads(yheads),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -6365,6 +6411,7 @@ module hevc_encoder_top #(
     );
 
     frame_store #(
+        .PIXEL_WIDTH(PIXEL_WIDTH),
         .FRAME_WIDTH(FRAME_WIDTH),
         .FRAME_HEIGHT(FRAME_HEIGHT)
     ) u_frame_store (
@@ -6604,10 +6651,10 @@ module hevc_encoder_top #(
     // 2-level non-aliasing BRAM scratch for Luma RQT parent save/restore (d0 <= 32x32, d1 <= 16x16)
     (* ram_style = "block" *) reg signed [15:0] d0_scr_coeff_e [0:511];
     (* ram_style = "block" *) reg signed [15:0] d0_scr_coeff_o [0:511];
-    (* ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] d0_scr_recon [0:1023];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] d0_scr_recon [0:1023];
     (* ram_style = "block" *) reg signed [15:0] d1_scr_coeff_e [0:511];
     (* ram_style = "block" *) reg signed [15:0] d1_scr_coeff_o [0:511];
-    (* ram_style = "block" *) reg [`PIXEL_WIDTH-1:0] d1_scr_recon [0:1023];
+    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] d1_scr_recon [0:1023];
 
     reg [77:0] d0_saved_meta;
     reg [77:0] d1_saved_meta;
@@ -6658,12 +6705,12 @@ module hevc_encoder_top #(
     reg [35:0] cur_tu_rd_cost;
     reg        cur_tu_cbf;
 
-    // 2-stage pipelined 1-DSP 10-bit SSE accumulator + 1-DSP lambda*bits multiplier
+    // 2-stage pipelined 1-DSP full-precision SSE accumulator + 1-DSP lambda*bits multiplier
     reg        sse_v1, sse_v2, sse_v3;
     reg        sse_last_d1, sse_last_d2, sse_last_d3;
-    reg [`PIXEL_WIDTH-1:0] sse_rec_d1;
-    reg signed [10:0]      sse_diff_d2;
-    reg [21:0]             sse_sq_d3;
+    reg [PIXEL_WIDTH-1:0] sse_rec_d1;
+    reg signed [PIXEL_WIDTH:0]      sse_diff_d2;
+    reg [2*PIXEL_WIDTH+1:0] sse_sq_d3;
     reg [35:0]             tu_sse_acc;
     reg [32:0]             cur_rate_prod;
     reg [17:0]             rqt_lambda_scaled_r;
@@ -6685,7 +6732,7 @@ module hevc_encoder_top #(
             sse_last_d1         <= 1'b0;
             sse_last_d2         <= 1'b0;
             sse_last_d3         <= 1'b0;
-            sse_rec_d1          <= {`PIXEL_WIDTH{1'b0}};
+            sse_rec_d1          <= {PIXEL_WIDTH{1'b0}};
             sse_diff_d2         <= 11'sd0;
             sse_sq_d3           <= 22'd0;
             tu_sse_acc          <= 36'd0;
@@ -6721,7 +6768,7 @@ module hevc_encoder_top #(
                 rqt_d0_split_pen_r  <= d0_child_has_split_w ? {rqt_lambda_scaled, 2'd0} : {2'd0, rqt_lambda_scaled};
                 rqt_d1_split_pen_r  <= rqt_lambda_scaled;
             end else if (sse_v3) begin
-                tu_sse_acc <= tu_sse_acc + {14'd0, sse_sq_d3};
+                tu_sse_acc <= tu_sse_acc + sse_sq_d3;
             end
 
             if ((rqt_state == RQT_LUMA_WAIT) && commit_out_valid && commit_out_last) begin
@@ -6771,7 +6818,7 @@ module hevc_encoder_top #(
     wire [4:0]  rest_rel_y = (rqt_restore_log2 == 3'd5) ? rqt_restore_idx[9:5] :
                              (rqt_restore_log2 == 3'd4) ? {1'b0, rqt_restore_idx[7:4]} :
                                                           {2'd0, rqt_restore_idx[5:3]};
-    reg [`PIXEL_WIDTH-1:0] scr_d0_recon_q, scr_d1_recon_q;
+    reg [PIXEL_WIDTH-1:0] scr_d0_recon_q, scr_d1_recon_q;
     reg signed [15:0]      scr_d0_coeff_eq, scr_d0_coeff_oq;
     reg signed [15:0]      scr_d1_coeff_eq, scr_d1_coeff_oq;
     reg         rqt_restore_coeff_we_r;
@@ -6806,7 +6853,7 @@ module hevc_encoder_top #(
                                                    {3'd0, rqt_flush_idx[5:3]};
     wire [5:0] flush_abs_x = rqt_cu_x + flush_rel_x;
     wire [5:0] flush_abs_y = rqt_cu_y + flush_rel_y;
-    ctu_sample_ram #(12) u_flush_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,
+    ctu_sample_ram #(12, PIXEL_WIDTH) u_flush_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,
                                    {flush_abs_y,flush_abs_x},rqt_flush_out_pixel);
 
     // Winning Luma Flush & Chroma Walk shared coordinate decoders
@@ -6962,7 +7009,11 @@ module hevc_encoder_top #(
     assign rqt_map_update_qp       = rqt_fin_deblock_qp;
 
     // RQT Split Rate Penalty & Next-Trial Launch Helpers (registered lambda cuts 180 MHz paths)
-    wire [35:0] sse_plus_rate_w    = tu_sse_acc + {5'd0, cur_rate_prod[32:2]};
+    // 1024 * 4095^2 fits the full 36-bit accumulator. Match the existing
+    // QP-lambda table by converting squared error to 10-bit units only once.
+    wire [35:0] sse_in_lambda_units = sample_depth == 12 ? (tu_sse_acc + 8) >> 4 :
+                                      sample_depth == 8 ? tu_sse_acc << 4 : tu_sse_acc;
+    wire [35:0] sse_plus_rate_w = sse_in_lambda_units + {5'd0, cur_rate_prod[32:2]};
 
     wire [2:0]  next_trigger_cu_l2 = (cu_size >= 7'd64) ? 3'd6 : (cu_size >= 7'd32) ? 3'd5 : (cu_size >= 7'd16) ? 3'd4 : 3'd3;
     wire [35:0] d1_sum_plus_cur_w  = d1_cost_sum + cur_tu_rd_cost;
@@ -8355,9 +8406,9 @@ module hevc_encoder_top #(
     wire cabac_wait_has_cb   = (cabac_cur_comp == 2'd0) && cabac_cur_need_chroma && cabac_cur_node_cb;
     wire cabac_wait_has_cr   = (cabac_cur_comp != 2'd2) && cabac_cur_need_chroma && cabac_cur_node_cr;
     // Raw raster payload follows the same two-bank ownership as coefficients.
-    (* ram_style="block" *) reg [9:0] pcm_store[0:4095];
+    (* ram_style="block" *) reg [PIXEL_WIDTH-1:0] pcm_store[0:4095];
     reg [10:0] pcm_wp,pcm_rp;
-    reg [9:0] pcm_rd;
+    reg [PIXEL_WIDTH-1:0] pcm_rd;
     wire pcm_fe_flag=cabac_state==CABAC_PCM_FLAG;
     wire pcm_fe_send=cabac_state==CABAC_PCM_SEND;
     wire pcm_fe_last=pcm_rp==(cabac_cu_l2==5 ? 1535 : cabac_cu_l2==4 ? 383 : 95);
@@ -8933,8 +8984,10 @@ module hevc_encoder_top #(
     wire [1:0] cabac_in_slice_type   = (cabac_state == CABAC_IDLE) ? cu_fifo_slice_type[cu_fifo_rd_ptr]  : cabac_cu_slice_type;
 
     cabac_enc_top #(
+        .PIXEL_WIDTH(PIXEL_WIDTH),
         .CTX_ID_W(8)
     ) u_cabac_enc_top (
+        .depth_code(depth_code),
         .ctx_init_busy    (cabac_ctx_init_busy),
         .clk              (clk),
         .rst_n            (rst_n),

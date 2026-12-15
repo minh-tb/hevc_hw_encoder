@@ -361,10 +361,10 @@ module tb_runtime_resolution_axi;
         begin
             axi_read(12'h010, previous_qp);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
-            expect_csr(12'h054, EXTENDED ? 16 : 0);
+            expect_csr(12'h054, EXTENDED ? 32'h38 : 0);
             expect_csr(12'h058, 0);
             axi_write(12'h054, 32'hffff_ffff);
-            expect_csr(12'h054, EXTENDED ? 16 : 0);
+            expect_csr(12'h054, EXTENDED ? 32'h38 : 0);
             axi_write_strobed(12'h050, 32'hffff_ffff, 4'he);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
             axi_write(12'h050, 32'h0d);
@@ -418,9 +418,11 @@ module tb_runtime_resolution_axi;
         end
     endtask
 
-    reg [9:0] vid_y [0:3*MAX_PIX_Y-1];
-    reg [9:0] vid_u [0:3*MAX_PIX_C-1];
-    reg [9:0] vid_v [0:3*MAX_PIX_C-1];
+    reg [11:0] vid_y [0:3*MAX_PIX_Y-1];
+    reg [11:0] vid_u [0:3*MAX_PIX_C-1];
+    reg [11:0] vid_v [0:3*MAX_PIX_C-1];
+
+    reg [31:0] expected_format = 5;
 
     task run_sequence(
         input integer seq_id,
@@ -439,7 +441,7 @@ module tb_runtime_resolution_axi;
     );
         integer pix_y, pix_c, cw, ch, ctus_x, ctus_y, total_ctus;
         integer f_i, ctu_i, p_i, lx, ly, fx, fy, cx, cy, fcx, fcy;
-        reg [9:0] py, pu, pv;
+        reg [11:0] py, pu, pv;
         reg [31:0] st;
         begin
             cw = w >> 1;
@@ -475,7 +477,7 @@ module tb_runtime_resolution_axi;
 
             if (EXTENDED) begin
                 axi_write(12'h050, 0);
-                expect_csr(12'h050, 5);
+                expect_csr(12'h050, expected_format);
                 expect_csr(12'h058, 128);
                 axi_write(12'h058, 128);
             end
@@ -495,7 +497,8 @@ module tb_runtime_resolution_axi;
                         pv = vid_v[f_i*pix_c + ((fcy < ch) ? fcy : (ch - 1))*cw + ((fcx < cw) ? fcx : (cw - 1))];
                         s_axis_video_tvalid <= 1'b1;
                         s_axis_video_tdata  <= EXTENDED ?
-                            {16'd0, 6'd0, pv, 6'd0, pu, 6'd0, py} : {34'd0, pv, pu, py};
+                            {16'd0, 4'd0, pv, 4'd0, pu, 4'd0, py} :
+                            {34'd0, pv[9:0], pu[9:0], py[9:0]};
                         s_axis_video_tuser  <= (ctu_i == 0 && p_i == 0);
                         s_axis_video_tlast  <= (p_i == 4095);
                         @(posedge clk);
@@ -540,6 +543,24 @@ module tb_runtime_resolution_axi;
     endtask
 
     reg [31:0] rdata, csr28_rst;
+
+    // Change the runtime format on one live wrapper. Use the same lossily
+    // coded ramp as the standalone depth tests, including picture hashes.
+    task run_depth(input integer seq, input [7:0] fmt);
+        reg [8*64-1:0] y_path, u_path, v_path, bin_path;
+        begin
+            expected_format = {24'd0, fmt};
+            axi_write(12'h050, expected_format);
+            expect_csr(12'h050, expected_format);
+            $sformat(y_path, "seq%0d/in_y.hex", seq);
+            $sformat(u_path, "seq%0d/in_u.hex", seq);
+            $sformat(v_path, "seq%0d/in_v.hex", seq);
+            $sformat(bin_path, "seq%0d/out.bin", seq);
+            run_sequence(seq, 64, 64, 1, 22, csr28_rst | 4, 0, 0, 0,
+                         y_path, u_path, v_path, bin_path);
+        end
+    endtask
+
     initial begin
         rst_n = 0;
         repeat (10) @(posedge clk);
@@ -571,18 +592,27 @@ module tb_runtime_resolution_axi;
         check_invalid(16'd128,  16'd128,  12'd128, 12'd0, 32'h0000_0000, "crop_r_ge_width");
         check_invalid(16'd256,  16'd256,  12'd0,   12'd0, 32'h0001_0000, "tile_cols_2_at_256");
 
-        $display("[TEST 3] 4 Back-to-Back No-Reset Multi-Resolution Encodes");
-        run_sequence(1, 16'd512, 16'd256, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h0, 32'h0101_0000,
-                     "seq1/in_y.hex", "seq1/in_u.hex", "seq1/in_v.hex", "seq1/out.bin");
-        run_sequence(2, 16'd128, 16'd128, 16'd3, 6'd27, csr28_rst,                 32'h0000_0000, 4'h0, 32'h0000_0000,
-                     "seq2/in_y.hex", "seq2/in_u.hex", "seq2/in_v.hex", "seq2/out.bin");
-        run_sequence(3, 16'd64,  16'd192, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h8, 32'h0000_0000,
-                     "seq3/in_y.hex", "seq3/in_u.hex", "seq3/in_v.hex", "seq3/out.bin");
-        run_sequence(4, 16'd136, 16'd136, 16'd3, 6'd27, csr28_rst | 32'h0000_0004, 32'h0004_0004, 4'h0, 32'h0000_0000,
-                     "seq4/in_y.hex", "seq4/in_u.hex", "seq4/in_v.hex", "seq4/out.bin");
+        if ($test$plusargs("DEPTH_SWITCH")) begin
+            if (!EXTENDED) $fatal(1, "Runtime depth requires the extended wrapper");
+            run_depth(1, 8'h09);
+            run_depth(2, 8'h01);
+            run_depth(3, 8'h05);
+            $display("PASS AXI runtime depth 12 -> 8 -> 10 without reset");
+            $finish;
+        end else begin
+            $display("[TEST 3] 4 Back-to-Back No-Reset Multi-Resolution Encodes");
+            run_sequence(1, 16'd512, 16'd256, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h0, 32'h0101_0000,
+                         "seq1/in_y.hex", "seq1/in_u.hex", "seq1/in_v.hex", "seq1/out.bin");
+            run_sequence(2, 16'd128, 16'd128, 16'd3, 6'd27, csr28_rst,                 32'h0000_0000, 4'h0, 32'h0000_0000,
+                         "seq2/in_y.hex", "seq2/in_u.hex", "seq2/in_v.hex", "seq2/out.bin");
+            run_sequence(3, 16'd64,  16'd192, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h8, 32'h0000_0000,
+                         "seq3/in_y.hex", "seq3/in_u.hex", "seq3/in_v.hex", "seq3/out.bin");
+            run_sequence(4, 16'd136, 16'd136, 16'd3, 6'd27, csr28_rst | 32'h0000_0004, 32'h0004_0004, 4'h0, 32'h0000_0000,
+                         "seq4/in_y.hex", "seq4/in_u.hex", "seq4/in_v.hex", "seq4/out.bin");
 
-        $display("[SUCCESS] ALL RUNTIME RESOLUTION AXI TESTS PASSED!");
-        $finish;
+            $display("[SUCCESS] ALL RUNTIME RESOLUTION AXI TESTS PASSED!");
+            $finish;
+        end
     end
 
     initial begin

@@ -53,7 +53,8 @@
 
 `include "parameter_pkg.vh"
 
-module intra_angular (
+module intra_angular #(parameter PIXEL_WIDTH = 10) (
+    input wire [1:0] depth_code,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -65,18 +66,22 @@ module intra_angular (
     // Reference samples from ref_sample_filter (serial, ref[0..4N])
     input  wire         in_valid,
     output wire         in_ready,
-    input  wire [`PIXEL_WIDTH-1:0] in_sample,
+    input  wire [PIXEL_WIDTH-1:0] in_sample,
     input  wire [7:0]   in_idx,
     input  wire         in_last,
 
     // Predicted pixel output (row-major, N×N)
     output reg          out_valid,
     input  wire         out_ready,
-    output reg  [`PIXEL_WIDTH-1:0] out_pixel,
+    output reg  [PIXEL_WIDTH-1:0] out_pixel,
     output reg  [5:0]   out_x,
     output reg  [5:0]   out_y,
     output reg          out_last
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [PIXEL_WIDTH-1:0] max_pel = (1 << sample_depth) - 1'b1;
+
 
     //-------------------------------------------------------------------------
     // PU size
@@ -167,9 +172,9 @@ module intra_angular (
     //                   refExt[N+i] = refMain[i] for i=0..2N
     //                   refExt[N-1..0] = extended region
     //-------------------------------------------------------------------------
-    reg [`PIXEL_WIDTH-1:0] refMain [0:64];   // main ref: index 0..2N (max 65)
-    reg [`PIXEL_WIDTH-1:0] refSide [0:64];   // side ref: index 0..2N (max 65)
-    reg [`PIXEL_WIDTH-1:0] refExt  [0:127];  // extended: safe bounds up to 4N
+    reg [PIXEL_WIDTH-1:0] refMain [0:64];   // main ref: index 0..2N (max 65)
+    reg [PIXEL_WIDTH-1:0] refSide [0:64];   // side ref: index 0..2N (max 65)
+    reg [PIXEL_WIDTH-1:0] refExt  [0:127];  // extended: safe bounds up to 4N
     //                                         index 0 = refMain[-N], N = refMain[0]
 
     //-------------------------------------------------------------------------
@@ -211,11 +216,11 @@ module intra_angular (
     integer init_k;
     initial begin
         for (init_k = 0; init_k <= 64; init_k = init_k + 1) begin
-            refMain[init_k] = {`PIXEL_WIDTH{1'b0}};
-            refSide[init_k] = {`PIXEL_WIDTH{1'b0}};
+            refMain[init_k] = {PIXEL_WIDTH{1'b0}};
+            refSide[init_k] = {PIXEL_WIDTH{1'b0}};
         end
         for (init_k = 0; init_k <= 127; init_k = init_k + 1)
-            refExt[init_k] = {`PIXEL_WIDTH{1'b0}};
+            refExt[init_k] = {PIXEL_WIDTH{1'b0}};
     end
 `endif
     always @(posedge clk) begin
@@ -343,37 +348,37 @@ module intra_angular (
     wire [7:0]  ref_idx1 = base_idx[7:0] + 8'd1;
 
     // Reference sample read (Stage 1)
-    wire [`PIXEL_WIDTH-1:0] s0 = refExt[ref_idx0];
-    wire [`PIXEL_WIDTH-1:0] s1 = refExt[ref_idx1];
+    wire [PIXEL_WIDTH-1:0] s0 = refExt[ref_idx0];
+    wire [PIXEL_WIDTH-1:0] s1 = refExt[ref_idx1];
 
     // Pure horizontal/vertical edge filtering (Luma only, N<32, x=0 or y=0)
     wire apply_edge_filter = is_luma_r && (pu_size_log2_r < 3'd5) && pure_mode && (px == 6'd0);
-    wire signed [11:0] edge_diff = $signed({1'b0, refSide[py + 6'd1]}) - $signed({1'b0, refSide[0]});
-    wire signed [11:0] edge_val  = $signed({1'b0, refMain[1]}) + (edge_diff >>> 1);
-    wire [`PIXEL_WIDTH-1:0] edge_pred = (edge_val < 0) ? {`PIXEL_WIDTH{1'b0}} :
-                                        (edge_val > ((1<<`PIXEL_WIDTH)-1)) ? ((1<<`PIXEL_WIDTH)-1) :
-                                        edge_val[`PIXEL_WIDTH-1:0];
+    wire signed [PIXEL_WIDTH+1:0] edge_diff = $signed({1'b0, refSide[py + 6'd1]}) - $signed({1'b0, refSide[0]});
+    wire signed [PIXEL_WIDTH+1:0] edge_val  = $signed({1'b0, refMain[1]}) + (edge_diff >>> 1);
+    wire [PIXEL_WIDTH-1:0] edge_pred = (edge_val < 0) ? {PIXEL_WIDTH{1'b0}} :
+                                        (edge_val > max_pel) ? max_pel :
+                                        edge_val[PIXEL_WIDTH-1:0];
 
-    wire [`PIXEL_WIDTH-1:0] pure_pred = apply_edge_filter ? edge_pred : refMain[{2'b0, ref_selector} + 8'd1];
+    wire [PIXEL_WIDTH-1:0] pure_pred = apply_edge_filter ? edge_pred : refMain[{2'b0, ref_selector} + 8'd1];
 
     // Stage 1 -> Stage 2 Pipeline Registers
     reg                     s1_valid;
-    reg [`PIXEL_WIDTH-1:0]  s1_s0;
-    reg [`PIXEL_WIDTH-1:0]  s1_s1;
+    reg [PIXEL_WIDTH-1:0]  s1_s0;
+    reg [PIXEL_WIDTH-1:0]  s1_s1;
     reg [4:0]               s1_frac;
     reg                     s1_is_int;
-    reg [`PIXEL_WIDTH-1:0]  s1_pure_pred;
+    reg [PIXEL_WIDTH-1:0]  s1_pure_pred;
     reg [5:0]               s1_out_x;
     reg [5:0]               s1_out_y;
     reg                     s1_last;
 
     // Stage 2: Fractional interpolation from registered s1_*
-    wire [14:0] interp_sum_s2 = {5'b0, (6'd32 - {1'b0, s1_frac})} * {5'b0, s1_s0} +
+    wire [PIXEL_WIDTH+4:0] interp_sum_s2 = {5'b0, (6'd32 - {1'b0, s1_frac})} * {5'b0, s1_s0} +
                                  {5'b0, {1'b0, s1_frac}}           * {5'b0, s1_s1} +
                                  15'd16;
-    wire [`PIXEL_WIDTH-1:0] interp_pred_s2 = interp_sum_s2[14:5];  // >> 5
+    wire [PIXEL_WIDTH-1:0] interp_pred_s2 = interp_sum_s2[PIXEL_WIDTH+4:5];  // >> 5
 
-    wire [`PIXEL_WIDTH-1:0] ang_pred_s2 = pure_mode_r ? s1_pure_pred :
+    wire [PIXEL_WIDTH-1:0] ang_pred_s2 = pure_mode_r ? s1_pure_pred :
                                           s1_is_int   ? s1_s0        :
                                           interp_pred_s2;
 
@@ -385,7 +390,7 @@ module intra_angular (
     always @(posedge clk) begin
         if (!rst_n) begin
             out_valid    <= 1'b0;
-            out_pixel    <= {`PIXEL_WIDTH{1'b0}};
+            out_pixel    <= {PIXEL_WIDTH{1'b0}};
             out_x        <= 6'd0;
             out_y        <= 6'd0;
             out_last     <= 1'b0;
@@ -393,11 +398,11 @@ module intra_angular (
             py           <= 6'd0;
             gen_done     <= 1'b0;
             s1_valid     <= 1'b0;
-            s1_s0        <= {`PIXEL_WIDTH{1'b0}};
-            s1_s1        <= {`PIXEL_WIDTH{1'b0}};
+            s1_s0        <= {PIXEL_WIDTH{1'b0}};
+            s1_s1        <= {PIXEL_WIDTH{1'b0}};
             s1_frac      <= 5'd0;
             s1_is_int    <= 1'b0;
-            s1_pure_pred <= {`PIXEL_WIDTH{1'b0}};
+            s1_pure_pred <= {PIXEL_WIDTH{1'b0}};
             s1_out_x     <= 6'd0;
             s1_out_y     <= 6'd0;
             s1_last      <= 1'b0;

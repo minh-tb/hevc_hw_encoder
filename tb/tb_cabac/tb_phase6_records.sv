@@ -1,17 +1,17 @@
 // Two entire CTUs before the first drain, with stalls and a bank wrap.
-module tb_phase6_records;
+module tb_phase6_records #(parameter W=10);
     reg clk=0, rst_n=0, clear=0, seal=0, retire=0, drain=0;
     reg valid=0, ready=0;
     reg [1:0] tag_in;
-    reg [9:0] data_in;
+    reg [W-1:0] data_in;
     wire in_ready, out_valid, done, overflow;
     wire [1:0] tag_out;
-    wire [9:0] data_out;
-    reg [11:0] expected[0:300000];
+    wire [W-1:0] data_out;
+    reg [W+1:0] expected[0:300000];
     integer n=0,r=0,i,j;
     always #1 clk=~clk;
-    cabac_record_buffer dut(.*);
-    task automatic put(input [1:0] t, input [9:0] d);
+    cabac_record_buffer #(.PIXEL_WIDTH(W)) dut(.*);
+    task automatic put(input [1:0] t, input [W-1:0] d);
         begin
             @(negedge clk);
             valid=1; tag_in=t; data_in=d;
@@ -55,7 +55,7 @@ module tb_phase6_records;
         finish_ctu();
         for(i=0;i<4;i=i+1) begin
             put(2,1);
-            for(j=0;j<1536;j=j+1) put(3,(j+i)&1023);
+            for(j=0;j<1536;j=j+1) put(3,(j*19+i)&((1<<W)-1));
         end
         finish_ctu();
         if(in_ready) $fatal(1,"third CTU accepted without credit");

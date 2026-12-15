@@ -7,6 +7,7 @@ import os
 
 from rtl_sources import ROOT, rtl_inventory
 from unit_runner import run_units
+from stream_checks import check_hm_version
 
 BUILD = Path(os.environ.get("PHASE6_BUILD", ROOT / "build_verilator/phase6"))
 
@@ -51,6 +52,7 @@ def reference(name):
     for group, result in ref['results'].items():
         for row in result['sweep']:
             work = folder/(group+str(row['qp']))
+            check_hm_version(work)
             for f, key in [('input.yuv','input_sha256'), ('hw_recon.yuv','recon_sha256'),
                            ('decoded.yuv','recon_sha256'), ('str_b_frame.bin','stream_sha256')]:
                 if sha256((work/f).read_bytes()).hexdigest() != (ref if key=='input_sha256' else row)[key]:

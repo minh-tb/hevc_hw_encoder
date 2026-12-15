@@ -17,6 +17,7 @@
 `include "parameter_pkg.vh"
 
 module tb_mc_unit;
+    wire [1:0] depth_code = 2'd1;
 
     // TB Parameters
     parameter BLK_SIZE = 4;
@@ -65,7 +66,7 @@ module tb_mc_unit;
         .BLK_SIZE(BLK_SIZE),
         .MV_QP_W(14),
         .CU_COORD_W(12)
-    ) dut (.*);
+    ) dut (.ref_req_ready(1'b1), .*);
 
     // Clock Generation
     initial begin
@@ -199,6 +200,7 @@ module tb_mc_unit;
         end
         
         $display("============================================");
+        if (!total_tested) $fatal(1, "No MC vectors read");
         if (total_errors == 0) 
             $display("=== ALL %0d TESTS PASSED SUCCESSFULLY! ===", total_tested);
         else                   

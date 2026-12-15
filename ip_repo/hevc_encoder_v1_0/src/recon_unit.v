@@ -38,7 +38,10 @@
 
 `include "parameter_pkg.vh"
 
-module recon_unit (
+module recon_unit #(
+    parameter PIXEL_WIDTH = `PIXEL_WIDTH
+) (
+    input  wire [1:0]   depth_code,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -48,7 +51,7 @@ module recon_unit (
     // Prediction pixel stream (from intra_pred_top or mc_unit)
     input  wire         pred_valid,
     output wire         pred_ready,
-    input  wire [`PIXEL_WIDTH-1:0] pred_pixel,  // unsigned 10-bit
+    input  wire [PIXEL_WIDTH-1:0] pred_pixel,  // unsigned sample
     input  wire [5:0]   pred_x,             // PU-relative x (0..63)
     input  wire [5:0]   pred_y,             // PU-relative y (0..63)
     input  wire         pred_last,
@@ -66,7 +69,7 @@ module recon_unit (
     // Reconstructed pixel output
     output reg          out_valid,
     input  wire         out_ready,
-    output reg  [`PIXEL_WIDTH-1:0] out_pixel,  // unsigned 10-bit, clipped
+    output reg  [PIXEL_WIDTH-1:0] out_pixel,  // unsigned sample, clipped
     output reg  [5:0]   out_x,              // CTU-relative x
     output reg  [5:0]   out_y,              // CTU-relative y
     output reg          out_last,
@@ -77,19 +80,25 @@ module recon_unit (
     // Clip1 bounds (10-bit luma/chroma)
     // HM: Clip3(0, (1<<bitDepth)-1, val)
     //-------------------------------------------------------------------------
-    localparam [10:0] CLIP_MAX = (1 << `BIT_DEPTH) - 1;   // 1023
-    localparam [10:0] CLIP_MIN = 11'd0;
+    function automatic [PIXEL_WIDTH-1:0] max_sample(input [1:0] code);
+        case (code)
+            0: max_sample = 255;
+            2: max_sample = 4095;
+            default: max_sample = 1023;
+        endcase
+    endfunction
+    reg [PIXEL_WIDTH-1:0] clip_max_q;
 
     //-------------------------------------------------------------------------
     // SRAM storage for Prediction pixels
     // Since PU max size is 64x64, we need 4096 depth
     //-------------------------------------------------------------------------
-    reg [`PIXEL_WIDTH-1:0] pred_sram [0:4095];
+    reg [PIXEL_WIDTH-1:0] pred_sram [0:4095];
 `ifndef SYNTHESIS
     integer rec_init_i;
     initial begin
         for (rec_init_i = 0; rec_init_i < 4096; rec_init_i = rec_init_i + 1)
-            pred_sram[rec_init_i] = 10'd512;
+            pred_sram[rec_init_i] = 1 << (PIXEL_WIDTH-1);
     end
 `endif
 
@@ -114,7 +123,7 @@ module recon_unit (
     reg        res_last_q;
     reg [1:0]  res_comp_q;
 
-    reg [`PIXEL_WIDTH-1:0] pred_read_data;
+    reg [PIXEL_WIDTH-1:0] pred_read_data;
 
     always @(posedge clk) begin
         if (res_valid && res_ready) begin
@@ -128,12 +137,11 @@ module recon_unit (
         end else if (res_ready) begin // res_ready is essentially out_ready
             res_valid_q <= res_valid;
             res_coeff_q <= res_coeff;
+            clip_max_q  <= max_sample(depth_code);
             res_x_ctu_q <= res_x_ctu;
             res_y_ctu_q <= res_y_ctu;
             res_last_q  <= res_last;
             res_comp_q  <= comp;
-        end else if (out_ready) begin
-            res_valid_q <= 1'b0; // Clear valid if downstream accepts but no new input
         end
     end
 
@@ -143,15 +151,15 @@ module recon_unit (
 
     //-------------------------------------------------------------------------
     // Reconstruction formula (Pipeline stage 2)
-    // sum = pred + res (signed 17-bit: pred 10-bit + res up to ±32767)
-    // clip to [0, 1023]
+    // sum = pred + res (signed 17-bit: pred up to 12 bits + res up to ±32767)
+    // clip to the active unsigned sample range
     //-------------------------------------------------------------------------
     wire signed [16:0] recon_sum = $signed({1'b0, pred_read_data}) + res_coeff_q;
     
-    wire [`PIXEL_WIDTH-1:0] recon_clipped = 
-        (recon_sum > $signed({6'b0, CLIP_MAX})) ? CLIP_MAX[`PIXEL_WIDTH-1:0] :
-        (recon_sum < $signed(17'd0))            ? {`PIXEL_WIDTH{1'b0}} :
-        recon_sum[`PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH-1:0] recon_clipped =
+        (recon_sum > $signed({1'b0, clip_max_q})) ? clip_max_q :
+        (recon_sum < $signed(17'd0))            ? {PIXEL_WIDTH{1'b0}} :
+        recon_sum[PIXEL_WIDTH-1:0];
 
     //-------------------------------------------------------------------------
     // Output register (Pipeline stage 2)
@@ -159,7 +167,7 @@ module recon_unit (
     always @(posedge clk) begin
         if (!rst_n) begin
             out_valid <= 1'b0;
-            out_pixel <= {`PIXEL_WIDTH{1'b0}};
+            out_pixel <= {PIXEL_WIDTH{1'b0}};
             out_x     <= 6'd0;
             out_y     <= 6'd0;
             out_last  <= 1'b0;

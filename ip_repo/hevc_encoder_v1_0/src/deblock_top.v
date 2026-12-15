@@ -15,9 +15,11 @@
 `include "hevc_interfaces.vh"
 
 module deblock_top #(
-    parameter INDEXED_MOTION = 0
+    parameter INDEXED_MOTION = 0,
+    parameter PIXEL_WIDTH = 10
 ) (
     input  wire         clk,
+    input  wire [1:0] depth_code,
     input  wire         rst_n,
 
     //=========================================================================
@@ -68,7 +70,7 @@ module deblock_top #(
     // Read response
     input  wire           pix_resp_valid,
     output wire           pix_resp_ready,
-    input  wire [`PIXEL_WIDTH-1:0] pix_resp_data,
+    input  wire [PIXEL_WIDTH-1:0] pix_resp_data,
 
     // Write back
     output reg            pix_wr_valid,
@@ -76,7 +78,7 @@ module deblock_top #(
     output reg    [5:0]   pix_wr_x,
     output reg    [5:0]   pix_wr_y,
     output reg    [1:0]   pix_wr_comp,
-    output reg    [`PIXEL_WIDTH-1:0] pix_wr_data,
+    output reg    [PIXEL_WIDTH-1:0] pix_wr_data,
 
     //=========================================================================
     // Cross-CTU Boundary Interfaces
@@ -131,6 +133,7 @@ module deblock_top #(
     output wire [7:0]     motion_p_idx, motion_q_idx,
     input  wire [72:0]    motion_p, motion_q
 );
+
 
     //-------------------------------------------------------------------------
     // Processing pass encoding: 6 passes per CTU (Luma V/H, Cb V/H, Cr V/H)
@@ -434,22 +437,23 @@ module deblock_top #(
     //-------------------------------------------------------------------------
     // Pixel sample registers and Filters
     //-------------------------------------------------------------------------
-    reg [`PIXEL_WIDTH-1:0] px_p [0:3];
-    reg [`PIXEL_WIDTH-1:0] px_q [0:3];
+    reg [PIXEL_WIDTH-1:0] px_p [0:3];
+    reg [PIXEL_WIDTH-1:0] px_q [0:3];
     reg [1:0]  latched_bs;
     reg [5:0]  latched_edge_qp;
 
     reg luma_in_valid;
     wire luma_out_ready;
     wire luma_in_ready, luma_out_valid;
-    wire [`PIXEL_WIDTH-1:0] luma_p0f, luma_p1f, luma_p2f, luma_q0f, luma_q1f, luma_q2f;
+    wire [PIXEL_WIDTH-1:0] luma_p0f, luma_p1f, luma_p2f, luma_q0f, luma_q1f, luma_q2f;
     wire luma_mod_p, luma_mod_q;
 
     wire luma_skip_write = is_luma && !luma_mod_p && !luma_mod_q;
     assign luma_out_ready = (state == S_PIX_WRITE) && is_luma &&
                             (luma_skip_write || (pix_wr_ready && (write_cnt == 3'd5)));
 
-    db_filter_luma u_luma (
+    db_filter_luma #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_luma (
+        .depth_code(depth_code),
         .clk(clk), .rst_n(rst_n),
         .in_valid(luma_in_valid), .in_ready(luma_in_ready),
         .bs(latched_bs), .edge_qp(latched_edge_qp),
@@ -464,9 +468,10 @@ module deblock_top #(
 
     reg chr_in_valid, chr_out_ready;
     wire chr_in_ready, chr_out_valid, chr_modified;
-    wire [`PIXEL_WIDTH-1:0] chr_p0f, chr_q0f, chr_p1p, chr_q1p;
+    wire [PIXEL_WIDTH-1:0] chr_p0f, chr_q0f, chr_p1p, chr_q1p;
 
-    db_filter_chroma u_chroma (
+    db_filter_chroma #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_chroma (
+        .depth_code(depth_code),
         .clk(clk), .rst_n(rst_n),
         .in_valid(chr_in_valid), .in_ready(chr_in_ready),
         .bs(latched_bs), .edge_qp(latched_edge_qp),
@@ -835,13 +840,13 @@ module deblock_top #(
                 3'd3: pix_wr_data = luma_q0f;
                 3'd4: pix_wr_data = luma_q1f;
                 3'd5: pix_wr_data = luma_q2f;
-                default: pix_wr_data = {`PIXEL_WIDTH{1'b0}};
+                default: pix_wr_data = {PIXEL_WIDTH{1'b0}};
             endcase
         end else begin
             case (write_cnt)
                 3'd0: pix_wr_data = chr_p0f;
                 3'd1: pix_wr_data = chr_q0f;
-                default: pix_wr_data = {`PIXEL_WIDTH{1'b0}};
+                default: pix_wr_data = {PIXEL_WIDTH{1'b0}};
             endcase
         end
 

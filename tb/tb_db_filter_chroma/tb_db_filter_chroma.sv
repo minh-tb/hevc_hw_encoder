@@ -8,6 +8,7 @@
 
 `include "parameter_pkg.vh"
 module tb_db_filter_chroma;
+    wire [1:0] depth_code = 2'd1;
 
     // DUT Ports
     logic                     clk;
@@ -26,7 +27,7 @@ module tb_db_filter_chroma;
     logic                     modified;
 
     // Instantiation
-    db_filter_chroma dut (.*);
+    db_filter_chroma dut (.comp(comp),.pps_cb_qp_offset(5'sd0),.pps_cr_qp_offset(5'sd0),.*);
 
     // Clock Generation (100 MHz)
     initial begin
@@ -49,11 +50,11 @@ module tb_db_filter_chroma;
     endfunction
 
     function automatic logic [6:0] get_tc(input logic [6:0] idx);
-        // HEVC Table 8-11
+        // HM 18.0 TComLoopFilter::sm_tcTable, before depth scaling.
         logic [6:0] tbl [0:53] = '{
-            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-            1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,4,4,5,5,
-            6,6,7,7,8,9,10,11
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+            1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,3,4,
+            4,4,5,5,6,6,7,8,9,10,11,13,14,16,18,20,22,24
         };
         if (idx > 53) return 0;
         return tbl[idx];
@@ -86,7 +87,8 @@ module tb_db_filter_chroma;
 
         if (bs == 2) begin
             qpc = get_chroma_qp(edge_qp);
-            tc = get_tc(qpc + 2);
+            // HM TComLoopFilter scales the 8-bit threshold to chroma depth.
+            tc = int'(get_tc(qpc + 2)) << (`BIT_DEPTH - 8);
             
             delta_raw = ( (int'(q0) - int'(p0)) * 4 + int'(p1) - int'(q1) + 4 ) >>> 3;
             
@@ -217,6 +219,8 @@ module tb_db_filter_chroma;
         
         repeat(20) @(posedge clk); // wait for pipeline to flush
         
+        if (total_tested != 5004 || exp_queue.size() != 0)
+            $fatal(1, "Incomplete chroma run, checked %0d of 5004", total_tested);
         if (total_errors == 0)
             $display("\n=== ALL DB_FILTER_CHROMA TESTS PASSED (%0d tests) ===", total_tested);
         else

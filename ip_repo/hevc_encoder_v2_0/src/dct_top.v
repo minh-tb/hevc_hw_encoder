@@ -39,6 +39,7 @@ module dct_top #(
     input  wire         rst_n,
 
     // Control — from tu_info_if
+    input  wire [1:0]   depth_code,
     input  wire         fwd_inv_n,          // 1=forward, 0=inverse
     input  wire [2:0]   tu_size_log2,       // 2=4x4, 3=8x8, 4=16x16, 5=32x32
     input  wire         is_dst7,
@@ -98,12 +99,29 @@ module dct_top #(
     wire       eff_is_ts = (is_ts === 1'b1) && (tu_size_log2 == 3'd2);
     wire [5:0] tu_size = (6'd1 << latched_tu_size_log2); // 4, 8, 16, or 32
 
-    function automatic signed [15:0] clip_s16;
-        input signed [19:0] val;
+    reg [1:0] latched_depth;
+    always @(posedge clk)
+        if (in_valid && in_ready) latched_depth <= depth_code;
+
+    // HEVC transform skip uses 15 - BitDepth - log2(4).
+    function automatic signed [15:0] skip_4x4;
+        input signed [15:0] sample;
+        input forward;
+        input [1:0] code;
+        reg [2:0] shift;
+        reg signed [20:0] scaled;
         begin
-            if      (val >  20'sd32767) clip_s16 =  16'sd32767;
-            else if (val < -20'sd32768) clip_s16 = -16'sd32768;
-            else                        clip_s16 =  val[15:0];
+            case (code)
+                0: shift = 5;
+                2: shift = 1;
+                default: shift = 3;
+            endcase
+            scaled = {{5{sample[15]}}, sample};
+            if (forward) scaled = scaled <<< shift;
+            else scaled = (scaled + (21'sd1 <<< (shift-1))) >>> shift;
+            if (scaled > 32767) skip_4x4 = 16'sh7fff;
+            else if (scaled < -32768) skip_4x4 = 16'sh8000;
+            else skip_4x4 = scaled[15:0];
         end
     endfunction
 
@@ -132,6 +150,7 @@ module dct_top #(
     wire [511:0] core_out_vec;
 
     transform_1d_core u_1d_core (
+        .depth_code     (latched_depth),
         .clk            (clk),
         .rst_n          (rst_n),
         .fwd_inv_n      (core_fwd_inv_n),
@@ -251,16 +270,11 @@ module dct_top #(
                                 state<=S_DONE;
                             end else if (eff_is_ts) begin : ts_bypass_blk
                                 reg signed [15:0] ts_in_s;
-                                reg signed [19:0] ts_in20;
-                                reg signed [19:0] ts_val20;
                                 ts_fwd_in_done_r <= fwd_inv_n;
                                 for (r = 0; r < 4; r = r + 1) begin
                                     for (c = 0; c < 4; c = c + 1) begin
                                         ts_in_s  = $signed(in_data[(r*32 + c)*16 +: 16]);
-                                        ts_in20  = ts_in_s;
-                                        ts_val20 = fwd_inv_n ? (ts_in20 <<< 3)
-                                                             : ((ts_in20 + 20'sd4) >>> 3);
-                                        out_data_reg[r][c] <= clip_s16(ts_val20);
+                                        out_data_reg[r][c] <= skip_4x4(ts_in_s, fwd_inv_n, depth_code);
                                     end
                                 end
                                 state <= S_DONE;
@@ -443,10 +457,8 @@ module dct_top #(
         end
 `endif
 
-        wire signed [19:0] ts_in0_20 = stream_in_data0;
-        wire signed [19:0] ts_in1_20 = stream_in_data1;
-        wire signed [15:0] ts_calc0  = clip_s16(latched_fwd_inv_n ? (ts_in0_20 <<< 3) : ((ts_in0_20 + 20'sd4) >>> 3));
-        wire signed [15:0] ts_calc1  = clip_s16(latched_fwd_inv_n ? (ts_in1_20 <<< 3) : ((ts_in1_20 + 20'sd4) >>> 3));
+        wire signed [15:0] ts_calc0 = skip_4x4(stream_in_data0, latched_fwd_inv_n, latched_depth);
+        wire signed [15:0] ts_calc1 = skip_4x4(stream_in_data1, latched_fwd_inv_n, latched_depth);
 
         wire [4:0] dr_p0 = {drain_pair, 1'b0};
         wire [4:0] dr_p1 = {drain_pair, 1'b1};

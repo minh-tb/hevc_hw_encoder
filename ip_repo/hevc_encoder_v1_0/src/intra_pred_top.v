@@ -35,7 +35,8 @@
 `include "parameter_pkg.vh"
 `include "hevc_interfaces.vh"
 
-module intra_pred_top (
+module intra_pred_top #(parameter PIXEL_WIDTH = 10) (
+    input wire [1:0] depth_code,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -48,14 +49,14 @@ module intra_pred_top (
     // ref[0..4N]: corner + top row + left col
     input  wire         ref_valid,
     output wire         ref_ready,
-    input  wire [`PIXEL_WIDTH-1:0] ref_sample,
+    input  wire [PIXEL_WIDTH-1:0] ref_sample,
     input  wire [7:0]   ref_idx,            // 0..4N
     input  wire         ref_last,
 
     // Predicted pixel output (row-major, N×N)
     output wire         out_valid,
     input  wire         out_ready,
-    output wire [`PIXEL_WIDTH-1:0] out_pixel,
+    output wire [PIXEL_WIDTH-1:0] out_pixel,
     output wire [5:0]   out_x,
     output wire [5:0]   out_y,
     output wire         out_last
@@ -112,14 +113,15 @@ module intra_pred_top (
     //-------------------------------------------------------------------------
     wire                    filt_valid;
     wire                    filt_ready;
-    wire [`PIXEL_WIDTH-1:0] filt_sample;
+    wire [PIXEL_WIDTH-1:0] filt_sample;
     wire [7:0]              filt_idx;
     wire                    filt_last;
 
     // filt_ready: whichever predictor is selected drives ready
     // Only one predictor accepts at a time
 
-    ref_sample_filter u_ref_filter (
+    ref_sample_filter #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_ref_filter(
+        .depth_code(depth_code),
         .clk            (clk),
         .rst_n          (rst_n),
         .pu_size_log2   (eff_pu_size_log2),
@@ -158,11 +160,11 @@ module intra_pred_top (
     // Planar predictor
     //----------------------------------------------------------------------
     wire                    out_valid_planar;
-    wire [`PIXEL_WIDTH-1:0] out_pixel_planar;
+    wire [PIXEL_WIDTH-1:0] out_pixel_planar;
     wire [5:0]              out_x_planar, out_y_planar;
     wire                    out_last_planar;
 
-    intra_planar u_planar (
+    intra_planar #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_planar(
         .clk            (clk),
         .rst_n          (rst_n),
         .pu_size_log2   (pu_size_log2_r),
@@ -183,11 +185,11 @@ module intra_pred_top (
     // DC predictor
     //----------------------------------------------------------------------
     wire                    out_valid_dc;
-    wire [`PIXEL_WIDTH-1:0] out_pixel_dc;
+    wire [PIXEL_WIDTH-1:0] out_pixel_dc;
     wire [5:0]              out_x_dc, out_y_dc;
     wire                    out_last_dc;
 
-    intra_dc u_dc (
+    intra_dc #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_dc(
         .clk            (clk),
         .rst_n          (rst_n),
         .pu_size_log2   (pu_size_log2_r),
@@ -209,11 +211,12 @@ module intra_pred_top (
     // Angular predictor
     //----------------------------------------------------------------------
     wire                    out_valid_ang;
-    wire [`PIXEL_WIDTH-1:0] out_pixel_ang;
+    wire [PIXEL_WIDTH-1:0] out_pixel_ang;
     wire [5:0]              out_x_ang, out_y_ang;
     wire                    out_last_ang;
 
-    intra_angular u_angular (
+    intra_angular #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_angular(
+        .depth_code(depth_code),
         .clk            (clk),
         .rst_n          (rst_n),
         .pu_size_log2   (pu_size_log2_r),
@@ -240,7 +243,7 @@ module intra_pred_top (
     assign out_pixel = out_valid_planar ? out_pixel_planar :
                        out_valid_dc     ? out_pixel_dc     :
                        out_valid_ang    ? out_pixel_ang    :
-                       {`PIXEL_WIDTH{1'b0}};
+                       {PIXEL_WIDTH{1'b0}};
 
     assign out_x     = out_valid_planar ? out_x_planar :
                        out_valid_dc     ? out_x_dc     :

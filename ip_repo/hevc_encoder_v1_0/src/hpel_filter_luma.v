@@ -15,13 +15,8 @@
 //   sum = Σ g_lumaFilter[2][k] × src[pos + k - 3]  for k = 0..7
 //   out = ClipBD( (sum + 32) >> 6,  bitDepth )      // >>IF_FILTER_PREC, +round
 //
-// For HV (two-pass, HM: isFirst=true then isLast=true):
-//   H-pass intermediate (no >>6 yet, stored at 64× scale):
-//     h_int = Σ coeff[k] × src_h[r][pos + k - 3]   (signed, unshifted)
-//   V-pass on H intermediate:
-//     hv_sum = Σ coeff[k] × h_int[pos + k - 3][c]
-//     out_hv = ClipBD( (hv_sum + 2048) >> 12,  bitDepth )
-//                          >>12 = >>6 H-pass + >>6 V-pass, round = 2^11
+// For HV, retain the unbiased horizontal result at internal precision.
+// The vertical stage rounds once when converting to an output sample.
 //
 // Symmetry exploitation (halves multiplier count):
 //   p[0..3] = pair sums: p[j] = src[j] + src[7-j]
@@ -43,19 +38,14 @@
 //            Pass s1_vsum through (registered)
 //
 //   Stage 3: Normalize v_out from s2_vsum (>>6, clip)
-//            Normalize hv_out from s2_hvsum (>>12, clip)
+//            Normalize hv_out from s2_hvsum (>>(6 + headroom), clip)
 //            Pass h_out through → outputs valid
 //
 //   Total latency: 3 clock cycles
 //
-// Bit-width analysis (PIXEL_WIDTH=10):
-//   Pixel input   : 10-bit unsigned   [0, 1023]
-//   Pair sum      : 11-bit unsigned   [0, 2046]
-//   H/V sum (int) : 18-bit signed     [-24552, +90024]  (H_INT_W)
-//   HV pair sum   : 19-bit signed     [-49104, +180048]
-//   HV total sum  : 25-bit signed     [-4321152, +8511360] (HV_SUM_W)
-//   After >>6     : 10-bit + clip     [0, 1023]
-//   After >>12    : 10-bit + clip     [0, 1023]
+// An intermediate sample retains 14 - BitDepth fractional bits in a signed
+// 16-bit lane. Shift the first FIR result by BitDepth - 8 without rounding.
+// The second FIR uses six coefficient bits in addition to that headroom.
 //
 // Reference block layout (ref_ext_flat, row-major):
 //   ref_ext_flat[PW*(BLK_EXT*r + c) +: PW] = ref_ext[r][c]
@@ -77,11 +67,12 @@ module hpel_filter_luma #(
 
     // Derived — do not override
     parameter BLK_EXT     = BLK_SIZE + 7,         // 11: extended reference rows/cols
-    parameter H_INT_W     = PIXEL_WIDTH + 8,      // 18: H intermediate (16× pixel scale after >>> 2)
+    parameter H_INT_W     = PIXEL_WIDTH + 8,      // 18: H intermediate (16× pixel scale after >>> shift1)
     parameter HV_SUM_W    = PIXEL_WIDTH + 15,     // 25: HV sum (1024× scale)
-    parameter INTERM_WIDTH = PIXEL_WIDTH + 6      // 16: unclipped intermediate representation (matching HM Short)
+    parameter INTERM_WIDTH = 16      // 16: unclipped intermediate representation (matching HM Short)
 )(
     input  wire clk,
+    input  wire [1:0] depth_code,
     input  wire rst_n,
     input  wire valid_in,
     input  wire [1:0] frac_x,
@@ -101,6 +92,14 @@ module hpel_filter_luma #(
     output reg  [INTERM_WIDTH*BLK_SIZE*BLK_SIZE - 1 : 0] v_interm_flat,  // V 14-bit intermediate
     output reg  [INTERM_WIDTH*BLK_SIZE*BLK_SIZE - 1 : 0] hv_interm_flat  // HV 14-bit intermediate
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [2:0] shift1 = sample_depth - 8;
+    wire [2:0] headroom = 14 - sample_depth;
+    wire [PIXEL_WIDTH-1:0] max_pel = (1 << sample_depth) - 1'b1;
+    wire signed [31:0] round_h = 32'sd1 <<< (headroom - 1'b1);
+    wire signed [31:0] round_hv = round_h <<< 6;
+
 
     // =========================================================================
     // Helper functions
@@ -186,8 +185,8 @@ module hpel_filter_luma #(
         begin
             if (v[HV_SUM_W-1]) // MSB check natively protects against negative numbers
                 clip_px = {PIXEL_WIDTH{1'b0}};
-            else if (v > $signed({{(HV_SUM_W-PIXEL_WIDTH){1'b0}}, {PIXEL_WIDTH{1'b1}}}))
-                clip_px = {PIXEL_WIDTH{1'b1}};
+            else if (v > $signed({{(HV_SUM_W-PIXEL_WIDTH){1'b0}}, max_pel}))
+                clip_px = max_pel;
             else
                 clip_px = v[PIXEL_WIDTH-1:0];
         end
@@ -216,10 +215,10 @@ module hpel_filter_luma #(
         reg                        s1_valid;
         reg [1:0]                  s1_frac_y;
 
-        integer i, j;
 
         // Stage 1 register update
-        always @(posedge clk or negedge rst_n) begin
+        always @(posedge clk or negedge rst_n) begin : horizontal
+            integer i, j;
             if (!rst_n) begin
                 s1_valid <= 1'b0;
                 s1_frac_y <= 2'd0;
@@ -242,7 +241,7 @@ module hpel_filter_luma #(
                                     ref_px(ref_ext_flat, i, j+5),
                                     ref_px(ref_ext_flat, i, j+6),
                                     ref_px(ref_ext_flat, i, j+7)
-                                ) >>> 2; // Plain truncation per ITU-T H.265 Clause 8.5.3.3.3 (NO +2 offset)
+                                ) >>> shift1; // Plain truncation per ITU-T H.265 Clause 8.5.3.3.3 (NO +2 offset)
                             end
                         end
                     end
@@ -276,7 +275,8 @@ module hpel_filter_luma #(
         reg signed [H_INT_W-1:0]   s2_hint_hold [0:BLK_SIZE-1][0:BLK_SIZE-1];
         reg                        s2_valid;
 
-        always @(posedge clk or negedge rst_n) begin
+        always @(posedge clk or negedge rst_n) begin : vertical
+            integer i, j;
             if (!rst_n) begin
                 s2_valid <= 1'b0;
             end else begin
@@ -288,7 +288,7 @@ module hpel_filter_luma #(
 
                             begin : h_norm
                                 reg signed [HV_SUM_W-1:0] shifted_h;
-                                shifted_h = (s1_hint[i+3][j] + 32'sd8) >>> 4;
+                                shifted_h = (s1_hint[i+3][j] + round_h) >>> headroom;
                                 s2_hout[i][j] <= clip_px(shifted_h);
                                 s2_hint_hold[i][j] <= s1_hint[i+3][j];
                             end
@@ -314,7 +314,8 @@ module hpel_filter_luma #(
         end
 
         // STAGE 3
-        always @(posedge clk or negedge rst_n) begin
+        always @(posedge clk or negedge rst_n) begin : normalization
+            integer i, j;
             if (!rst_n) begin
                 valid_out      <= 1'b0;
                 h_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
@@ -342,11 +343,11 @@ module hpel_filter_luma #(
                                     <= clip_px(shifted_v);
                             end
                             v_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
-                                <= (s2_vsum[i][j] >>> 2);
+                                <= (s2_vsum[i][j] >>> shift1);
 
                             begin : hv_norm
                                 reg signed [HV_SUM_W-1:0] shifted_hv;
-                                shifted_hv = (s2_hvsum[i][j] + 32'sd512) >>> 10;
+                                shifted_hv = (s2_hvsum[i][j] + round_hv) >>> (headroom + 6);
                                 hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH]
                                     <= clip_px(shifted_hv);
                             end
@@ -474,9 +475,10 @@ module hpel_filter_luma #(
                         RES_H: begin
                             for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_h
                                 reg signed [HV_SUM_W-1:0] hint_s, sh_h;
-                                hint_s = fir_res[fj] >>> 2;
-                                sh_h   = (hint_s + 32'sd8) >>> 4;
-                                h_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_h);
+                                hint_s = fir_res[fj] >>> shift1;
+                                sh_h   = (hint_s + round_h) >>> headroom;
+                                h_interm_flat[INTERM_WIDTH*(BLK_SIZE*fir_res_row + fj) +: INTERM_WIDTH] <= hint_s;
+                                 h_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_h);
                             end
                             if (fir_res_last) valid_out <= 1'b1;
                         end
@@ -484,22 +486,24 @@ module hpel_filter_luma #(
                             for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_v
                                 reg signed [HV_SUM_W-1:0] sh_v;
                                 sh_v = (fir_res[fj] + 32'sd32) >>> 6;
-                                v_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_v);
+                                v_interm_flat[INTERM_WIDTH*(BLK_SIZE*fir_res_row + fj) +: INTERM_WIDTH] <= fir_res[fj] >>> shift1;
+                                 v_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_v);
                             end
                             if (fir_res_last) valid_out <= 1'b1;
                         end
                         RES_HV_H: begin
                             for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_hvh
                                 reg signed [HV_SUM_W-1:0] hint_hv;
-                                hint_hv = fir_res[fj] >>> 2;
+                                hint_hv = fir_res[fj] >>> shift1;
                                 s1_hint[fir_res_row][fj] <= hint_hv[H_INT_W-1:0];
                             end
                         end
                         RES_HV_V: begin
                             for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_hvv
                                 reg signed [HV_SUM_W-1:0] sh_hv;
-                                sh_hv = (fir_res[fj] + 32'sd512) >>> 10;
-                                hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_hv);
+                                sh_hv = (fir_res[fj] + round_hv) >>> (headroom + 6);
+                                hv_interm_flat[INTERM_WIDTH*(BLK_SIZE*fir_res_row + fj) +: INTERM_WIDTH] <= fir_res[fj] >>> 6;
+                                 hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_hv);
                             end
                             if (fir_res_last) valid_out <= 1'b1;
                         end
@@ -516,6 +520,9 @@ module hpel_filter_luma #(
                             if (frac_x == 2'd0 && frac_y == 2'd0) begin
                                 for (fi = 0; fi < BLK_SIZE; fi = fi + 1) begin
                                     for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin
+                                        h_interm_flat[INTERM_WIDTH*(BLK_SIZE*fi+fj) +: INTERM_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3) << headroom;
+                                        v_interm_flat[INTERM_WIDTH*(BLK_SIZE*fi+fj) +: INTERM_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3) << headroom;
+                                        hv_interm_flat[INTERM_WIDTH*(BLK_SIZE*fi+fj) +: INTERM_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3) << headroom;
                                         h_out_flat [PIXEL_WIDTH*(BLK_SIZE*fi+fj) +: PIXEL_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3);
                                         v_out_flat [PIXEL_WIDTH*(BLK_SIZE*fi+fj) +: PIXEL_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3);
                                         hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*fi+fj) +: PIXEL_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3);
@@ -618,7 +625,7 @@ module hpel_filter_luma #(
             integer ri, ci;
             for (ri = 0; ri < BLK_EXT; ri = ri + 1)
                 for (ci = 0; ci < BLK_EXT; ci = ci + 1)
-                    if (ref_px(ref_ext_flat, ri, ci) > {PIXEL_WIDTH{1'b1}})
+                    if (ref_px(ref_ext_flat, ri, ci) > max_pel)
                         $display("WARN [hpel_luma] ref_ext[%0d][%0d]=%0d out of range",
                                  ri, ci, ref_px(ref_ext_flat, ri, ci));
         end

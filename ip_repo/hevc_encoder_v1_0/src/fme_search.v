@@ -28,6 +28,7 @@ module fme_search #(
     input wire weighted,
     input wire [15:0] tap_current,tap0,
     input  wire                         clk,
+    input  wire [1:0] depth_code,
     input  wire                         rst_n,
 
     // Control
@@ -76,6 +77,7 @@ module fme_search #(
     input  wire [2:0]                      pu_grid_h,
     input  wire                            pu_stride_8
 );
+
 
     // COST_W parameterized above (20 default; 22 for 64x64 Inter)
 
@@ -330,7 +332,12 @@ module fme_search #(
     // =========================================================================
     wire filter_valid_out;
     wire [255:0] h14,v14,hv14;
-    wire [255:0] raw14=cur_sel==2 ? hv14 : cur_sel==1 ? v14 : h14;
+    // Preserve Main10 motion decisions. The original folded search scored
+    // weighted candidates using the offset alone. Final MC always uses the
+    // interpolated samples. The other depths also use those samples for FME.
+    wire offset_only = (PIXEL_WIDTH == 10) || (depth_code == 2'd1);
+    wire [255:0] filtered14 = cur_sel == 2 ? hv14 : cur_sel == 1 ? v14 : h14;
+    wire [255:0] raw14 = offset_only ? 256'd0 : filtered14;
     reg [255:0] l0_raw[0:3];
     // The list and physical reference slots are fixed for one search.
     // Resolve the two weights at issue, before the blend DSP and SAD.
@@ -341,7 +348,7 @@ module fme_search #(
         wp_tap_b <= tap_current;
         wp_enable <= weighted === 1'b1;
     end
-    wire [159:0] weighted_sad;
+    wire [16*PIXEL_WIDTH-1:0] weighted_sad;
     wire bi_mode=mode_r==2;
     wire [PIXEL_WIDTH*16-1:0] h_out, v_out, hv_out;
 
@@ -350,6 +357,7 @@ module fme_search #(
         .BLK_SIZE    (4),
         .FOLD_MODE   (1)
     ) u_filter (
+        .depth_code(depth_code),
         .clk          (clk),
         .rst_n        (rst_n),
         .valid_in     (state == S_FEED),
@@ -378,9 +386,10 @@ module fme_search #(
     genvar gp;
     generate
         for (gp = 0; gp < 16; gp = gp + 1) begin : gen_bi_blend
-            wp_blend unit_wp(.pred0(bi_mode ? l0_raw[tile_idx][16*gp +: 16] : raw14[16*gp +: 16]),
+            wp_blend #(.PIXEL_WIDTH(PIXEL_WIDTH)) unit_wp(.depth_code(depth_code),
+                .pred0(bi_mode ? l0_raw[tile_idx][16*gp +: 16] : raw14[16*gp +: 16]),
                 .pred1(raw14[16*gp +: 16]),.tap0(wp_tap_a),.tap1(wp_tap_b),
-                .bi(bi_mode),.pixel(weighted_sad[10*gp +: 10]));
+                .bi(bi_mode),.pixel(weighted_sad[PIXEL_WIDTH*gp +: PIXEL_WIDTH]));
             wire [PIXEL_WIDTH:0] sum_p = {1'b0, pred_l0_tile_cur[gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
                                          {1'b0, filter_selected [gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
                                          {{PIXEL_WIDTH{1'b0}}, 1'b1};
@@ -395,6 +404,7 @@ module fme_search #(
     sad_4x4 #(
         .PIXEL_WIDTH(PIXEL_WIDTH)
     ) u_sad (
+        .depth_code(depth_code),
         .clk       (clk),
         .rst_n     (rst_n),
         .valid_in  (filter_valid_out),

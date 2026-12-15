@@ -16,6 +16,7 @@
 `include "parameter_pkg.vh"
 
 module transform_1d_core (
+    input  wire [1:0]   depth_code,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -69,13 +70,20 @@ module transform_1d_core (
     //   shift_1st = 7
     //   shift_2nd = 20 - BitDepth (10 for 10-bit, 12 for 8-bit)
     //-------------------------------------------------------------------------
-    localparam integer FWD_SHIFT_OFFSET = `BIT_DEPTH - 9;
+    function automatic [4:0] get_depth(input [1:0] code);
+        case (code)
+            0: get_depth = 8;
+            2: get_depth = 12;
+            default: get_depth = 10;
+        endcase
+    endfunction
+    wire [4:0] sample_depth = get_depth(depth_code);
     reg [4:0] shift_val;
     always @(*) begin
         if (fwd_inv_n) begin
             // Forward
             if (!is_second_pass)
-                shift_val = {2'd0, tu_size_log2} + FWD_SHIFT_OFFSET[4:0];
+                shift_val = {2'd0, tu_size_log2} + sample_depth - 5'd9;
             else
                 shift_val = {2'd0, tu_size_log2} + 5'd6;
         end else begin
@@ -83,7 +91,7 @@ module transform_1d_core (
             if (!is_second_pass)
                 shift_val = 5'd7;
             else
-                shift_val = 5'd20 - `BIT_DEPTH;
+                shift_val = 5'd20 - sample_depth;
         end
     end
 

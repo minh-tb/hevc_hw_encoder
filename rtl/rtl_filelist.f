@@ -1,5 +1,5 @@
 // Centralized HEVC Hardware Encoder RTL Compilation Filelist
-// Canonical inventory: 3 headers (.vh) + 79 synthesizable Verilog modules (.v) = 82 files
+// Canonical inventory: 3 headers (.vh) + 80 synthesizable Verilog modules (.v) = 83 files
 +incdir+rtl/common
 
 // Common definitions & arbiters
@@ -75,6 +75,7 @@ rtl/partition/tile_axis.v
 rtl/partition/tile_cursor.v
 
 // Quantization & RDOQ
+rtl/quant/quant_parameters.v
 rtl/quant/fwd_quant.v
 rtl/quant/inv_quant.v
 rtl/quant/rdoq_sdh_cg.v

@@ -45,14 +45,16 @@ module cabac_enc_top #(
     parameter CTX_ID_W  = 8,
     parameter COEFF_W   = 16,
     parameter MVD_W     = 12,
-    parameter N_COEFF   = 16    // 4×4 block
+    parameter N_COEFF   = 16,   // 4×4 block
+    parameter PIXEL_WIDTH = 10
 )(
     input  wire        clk,
     input  wire        rst_n,
 
     // ── Slice initialization ─────────────────────────────────────────────
     input  wire        pcm_valid,pcm_raw,
-    input  wire [9:0]  pcm_payload,
+    input  wire [PIXEL_WIDTH-1:0] pcm_payload,
+    input  wire [1:0] depth_code,
     output wire [31:0] picture_bins,
     input  wire        arithmetic_restart,
     input  wire        context_restart,
@@ -546,6 +548,7 @@ module cabac_enc_top #(
     wire [CTX_ID_W-1:0] ss_ctx_id;
 
     syntax_sao #(.CTX_ID_W(CTX_ID_W)) u_ssao (
+        .depth_code(depth_code),
         .clk        (clk),
         .rst_n      (rst_n),
         .ctu_x      (ctu_x),
@@ -575,7 +578,7 @@ module cabac_enc_top #(
     wire [CTX_ID_W-1:0] cu_bin_ctx_id = sc_bin_valid ? sc_ctx_id : sp_bin_valid ? sp_ctx_id : sf_ctx_id;
     wire cu_bin_is_ep = sc_bin_valid ? sc_is_ep : sp_bin_valid ? sp_is_ep : sf_is_ep;
     wire [1:0] drain_tag;
-    wire [9:0] drain_data;
+    wire [PIXEL_WIDTH-1:0] drain_data;
     wire record_valid,record_done,record_ready,pcm_take;
     wire extra_record = pcm_valid===1'b1;
     wire normal_phase = pcm_state==0 && !pcm_active && !pcm_restart;
@@ -586,7 +589,7 @@ module cabac_enc_top #(
     assign cu_bin_rdy = eff_ctu_sao_delay_en ? ctu_bin_wr_ready : be_skid_in_ready;
     assign ctu_bin_drain_done = !eff_ctu_sao_delay_en || record_done;
 
-    cabac_record_buffer u_records (
+    cabac_record_buffer #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_records (
         .clk(clk),.rst_n(rst_n),.clear(slice_init),
         .seal(eff_ctu_sao_delay_en && ctu_fe_done),
         .retire(eff_ctu_sao_delay_en && trm_req && !(subset_trm===1'b1)),
@@ -645,7 +648,7 @@ module cabac_enc_top #(
             else if(rc_finished && pcm_state==2) pcm_state<=0;
         end
     end
-    pcm_output u_pcm(.clk(clk),.rst_n(rst_n),.depth(pcm_depth),
+    pcm_output #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_pcm(.depth_code(depth_code),.clk(clk),.rst_n(rst_n),.depth(pcm_depth),
         .start(rc_finished && pcm_state==2),.valid(record_valid && drain_tag==3),
         .pel(drain_data),.take(pcm_take),.active(pcm_active),.ready(byte_ready),
         .byte_valid(pcm_byte_valid),.byte_out(pcm_byte),.restart(pcm_restart));
@@ -690,7 +693,7 @@ module cabac_enc_top #(
         end
     end
 
-    ctu_read_budget u_budget(
+    ctu_read_budget u_budget(.depth_code(depth_code),
         .clk(clk),.rst_n(rst_n),.init(slice_init),
         .end_ctu(eff_trm_valid && !pcm_trm),.read_step(read_step),.error(ctu_read_limit_error));
 

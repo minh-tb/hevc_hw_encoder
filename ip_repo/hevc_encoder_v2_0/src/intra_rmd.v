@@ -1,6 +1,7 @@
 `include "parameter_pkg.vh"
 
-module intra_rmd (
+module intra_rmd #(parameter PIXEL_WIDTH = 10) (
+    input wire [1:0] depth_code,
     input  wire         clk,
     input  wire         rst_n,
 
@@ -14,22 +15,22 @@ module intra_rmd (
     output wire         rmd_active,
 
     // Original memory read data (1 cycle latency)
-    input  wire [`PIXEL_WIDTH-1:0] orig_rd_data,
+    input  wire [PIXEL_WIDTH-1:0] orig_rd_data,
 
     // Chroma original memory read interface (1 pixel/cycle, synchronous BRAM read)
     output reg  [9:0]               orig_c_rd_addr,
-    input  wire [`PIXEL_WIDTH-1:0]  orig_u_rd_data,
-    input  wire [`PIXEL_WIDTH-1:0]  orig_v_rd_data,
+    input  wire [PIXEL_WIDTH-1:0]  orig_u_rd_data,
+    input  wire [PIXEL_WIDTH-1:0]  orig_v_rd_data,
 
     // Reference memory load
     input  wire         ref_valid,
-    input  wire [`PIXEL_WIDTH-1:0] ref_sample,
+    input  wire [PIXEL_WIDTH-1:0] ref_sample,
     input  wire [7:0]   ref_idx,
     input  wire         ref_last,
 
     // Sequential chroma reference load (1 pixel/cycle during S_LOAD_REF)
-    input  wire [`PIXEL_WIDTH-1:0]  ref_sample_u,
-    input  wire [`PIXEL_WIDTH-1:0]  ref_sample_v,
+    input  wire [PIXEL_WIDTH-1:0]  ref_sample_u,
+    input  wire [PIXEL_WIDTH-1:0]  ref_sample_v,
 
     // G-12 MPM rate-aware 35-mode RMD inputs (X/Z-safe for legacy TBs)
     input  wire [5:0]   mpm_cand0,
@@ -48,6 +49,11 @@ module intra_rmd (
     output reg  [2:0]   best_chroma_pred_mode,
     output reg  [5:0]   best_chroma_dir
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+    wire [PIXEL_WIDTH-1:0] max_pel = (1 << sample_depth) - 1'b1;
+    wire [7:0] strong_threshold = 8'd1 << (sample_depth-5);
+
 
     // X/Z-safe configuration conditioning
     wire        eff_full_35_en  = (cfg_full_35_en === 1'b1);
@@ -84,35 +90,35 @@ module intra_rmd (
     reg [3:0] state, next_state;
 
     // Reference arrays (max 129 samples for N=32)
-    reg [`PIXEL_WIDTH-1:0] ref_buf     [0:128];
-    reg [`PIXEL_WIDTH-1:0] ref_buf_flt [0:128];
+    reg [PIXEL_WIDTH-1:0] ref_buf     [0:128];
+    reg [PIXEL_WIDTH-1:0] ref_buf_flt [0:128];
     // Chroma reference arrays (max 65 samples for N_C=16)
-    reg [`PIXEL_WIDTH-1:0] ref_buf_u   [0:64];
-    reg [`PIXEL_WIDTH-1:0] ref_buf_v   [0:64];
+    reg [PIXEL_WIDTH-1:0] ref_buf_u   [0:64];
+    reg [PIXEL_WIDTH-1:0] ref_buf_v   [0:64];
 
     // 4 dual-read Distributed LUTRAMs for extended angular reference (0..96 per lane)
     // Port A handles S_ANG_EXT/S_CHROMA_ANG_EXT writes & idx0 reads; Port B handles idx1 reads.
-    reg [`PIXEL_WIDTH-1:0] lane_ext_0 [0:127];
-    reg [`PIXEL_WIDTH-1:0] lane_ext_1 [0:127];
-    reg [`PIXEL_WIDTH-1:0] lane_ext_2 [0:127];
-    reg [`PIXEL_WIDTH-1:0] lane_ext_3 [0:127];
+    reg [PIXEL_WIDTH-1:0] lane_ext_0 [0:127];
+    reg [PIXEL_WIDTH-1:0] lane_ext_1 [0:127];
+    reg [PIXEL_WIDTH-1:0] lane_ext_2 [0:127];
+    reg [PIXEL_WIDTH-1:0] lane_ext_3 [0:127];
 
 `ifndef SYNTHESIS
     integer rmd_init_i;
     initial begin
         for (rmd_init_i = 0; rmd_init_i <= 128; rmd_init_i = rmd_init_i + 1) begin
-            ref_buf[rmd_init_i]     = 10'd512;
-            ref_buf_flt[rmd_init_i] = 10'd512;
+            ref_buf[rmd_init_i]     = (1 << (PIXEL_WIDTH-1));
+            ref_buf_flt[rmd_init_i] = (1 << (PIXEL_WIDTH-1));
         end
         for (rmd_init_i = 0; rmd_init_i <= 64; rmd_init_i = rmd_init_i + 1) begin
-            ref_buf_u[rmd_init_i] = 10'd512;
-            ref_buf_v[rmd_init_i] = 10'd512;
+            ref_buf_u[rmd_init_i] = (1 << (PIXEL_WIDTH-1));
+            ref_buf_v[rmd_init_i] = (1 << (PIXEL_WIDTH-1));
         end
         for (rmd_init_i = 0; rmd_init_i < 128; rmd_init_i = rmd_init_i + 1) begin
-            lane_ext_0[rmd_init_i] = 10'd512;
-            lane_ext_1[rmd_init_i] = 10'd512;
-            lane_ext_2[rmd_init_i] = 10'd512;
-            lane_ext_3[rmd_init_i] = 10'd512;
+            lane_ext_0[rmd_init_i] = (1 << (PIXEL_WIDTH-1));
+            lane_ext_1[rmd_init_i] = (1 << (PIXEL_WIDTH-1));
+            lane_ext_2[rmd_init_i] = (1 << (PIXEL_WIDTH-1));
+            lane_ext_3[rmd_init_i] = (1 << (PIXEL_WIDTH-1));
         end
     end
 `endif
@@ -167,29 +173,29 @@ module intra_rmd (
     reg  [4:0] dm_cx, dm_cy;
     reg  [4:0] dm_cx_q1, dm_cy_q1;
     reg        dm_eval_q1, dm_eval_q2, dm_eval_q3, dm_eval_q4;
-    reg [`PIXEL_WIDTH-1:0] dm_orig_u_q3, dm_orig_v_q3;
-    reg [`PIXEL_WIDTH-1:0] dm_orig_u_q4, dm_orig_v_q4;
-    reg [`PIXEL_WIDTH-1:0] dm_pred_u_q4, dm_pred_v_q4;
+    reg [PIXEL_WIDTH-1:0] dm_orig_u_q3, dm_orig_v_q3;
+    reg [PIXEL_WIDTH-1:0] dm_orig_u_q4, dm_orig_v_q4;
+    reg [PIXEL_WIDTH-1:0] dm_pred_u_q4, dm_pred_v_q4;
 
     // 3-Stage S_EVAL pipeline registers (q0 -> q1 -> q2 -> q3 -> diff_buf)
     reg [5:0]  cx_q1, cy_q1, cx_q2, cy_q2;
     reg [1:0]  sx_q1, sy_q1, sx_q2, sy_q2, sx_q3, sy_q3;
     reg        eval_q1, eval_q2, eval_q3;
     reg        eval_c_q1, eval_c_q2, eval_c_q3;
-    reg [`PIXEL_WIDTH-1:0] orig_q3;
+    reg [PIXEL_WIDTH-1:0] orig_q3;
 
     // Corner reference samples captured during S_LOAD_REF
-    reg [`PIXEL_WIDTH-1:0] refT_N_r,   refL_N_r;
-    reg [`PIXEL_WIDTH-1:0] refT_N_u_r, refL_N_u_r;
-    reg [`PIXEL_WIDTH-1:0] refT_N_v_r, refL_N_v_r;
+    reg [PIXEL_WIDTH-1:0] refT_N_r,   refL_N_r;
+    reg [PIXEL_WIDTH-1:0] refT_N_u_r, refL_N_u_r;
+    reg [PIXEL_WIDTH-1:0] refT_N_v_r, refL_N_v_r;
 
     // On-the-fly [1,2,1]/4 reference filter state during S_LOAD_REF & S_POST_REF
     reg                    ref_prev1_valid, ref_prev2_valid;
     reg [7:0]              ref_prev1_idx;
-    reg [`PIXEL_WIDTH-1:0] ref_prev1_s, ref_prev2_s;
+    reg [PIXEL_WIDTH-1:0] ref_prev1_s, ref_prev2_s;
     reg [6:0]              post_ref_cnt;
     reg                    use_strong_r;
-    reg signed [10:0]      strong_delta_top_r, strong_delta_left_r;
+    reg signed [PIXEL_WIDTH:0]      strong_delta_top_r, strong_delta_left_r;
 
     // Accumulators (reused across all passes)
     reg [31:0] satd_acc [0:3];
@@ -268,23 +274,26 @@ module intra_rmd (
         input [5:0]  m2;
         input [17:0] lam_q8;
         input        sub2x2;
-        reg [31:0] pen;
+        reg [31:0] pen, satd_10;
         begin
+            // The mode lambda and the inter comparison use 10-bit units.
+            satd_10 = sample_depth == 8 ? satd_val << 2 :
+                      sample_depth == 12 ? (satd_val+2) >> 2 : satd_val;
             if (mode == m0)
                 pen = {13'd0, lam_q8, 1'b0};                           // lam * 2
             else if (mode == m1 || mode == m2)
                 pen = {13'd0, lam_q8, 1'b0} + {14'd0, lam_q8};        // lam * 3
             else
                 pen = {12'd0, lam_q8, 2'b00} + {13'd0, lam_q8, 1'b0}; // lam * 6
-            calc_mode_rd_cost = satd_val + (sub2x2 ? (pen >> 10) : (pen >> 8));
+            calc_mode_rd_cost = satd_10 + (sub2x2 ? (pen >> 10) : (pen >> 8));
         end
     endfunction
 
     // -------------------------------------------------------------------------
     // DC Prediction (Average of N top + N left unfiltered reference samples)
     // -------------------------------------------------------------------------
-    reg [15:0] dc_sum;
-    reg [15:0] dc_sum_u, dc_sum_v;
+    reg [PIXEL_WIDTH+5:0] dc_sum;
+    reg [PIXEL_WIDTH+5:0] dc_sum_u, dc_sum_v;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             dc_sum   <= 16'd0;
@@ -310,13 +319,13 @@ module intra_rmd (
         end
     end
 
-    wire [15:0] dc_val   = (dc_sum + {8'd0, N}) >> (lat_pu_size_log2 + 3'd1);
-    wire [`PIXEL_WIDTH-1:0] pred_dc = dc_val[`PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH+5:0] dc_val   = (dc_sum + {8'd0, N}) >> (lat_pu_size_log2 + 3'd1);
+    wire [PIXEL_WIDTH-1:0] pred_dc = dc_val[PIXEL_WIDTH-1:0];
 
-    wire [15:0] dc_val_u = (dc_sum_u + {8'd0, N_C}) >> lat_pu_size_log2;
-    wire [15:0] dc_val_v = (dc_sum_v + {8'd0, N_C}) >> lat_pu_size_log2;
-    wire [`PIXEL_WIDTH-1:0] pred_dc_u = dc_val_u[`PIXEL_WIDTH-1:0];
-    wire [`PIXEL_WIDTH-1:0] pred_dc_v = dc_val_v[`PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH+5:0] dc_val_u = (dc_sum_u + {8'd0, N_C}) >> lat_pu_size_log2;
+    wire [PIXEL_WIDTH+5:0] dc_val_v = (dc_sum_v + {8'd0, N_C}) >> lat_pu_size_log2;
+    wire [PIXEL_WIDTH-1:0] pred_dc_u = dc_val_u[PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH-1:0] pred_dc_v = dc_val_v[PIXEL_WIDTH-1:0];
 
     // -------------------------------------------------------------------------
     // Stage q1 -> q2: Base Mode Lookups + Planar Partial Sums + Angular Coord
@@ -328,34 +337,34 @@ module intra_rmd (
     wire [6:0] idx_34_q1     = {2'd0, cx_q1[4:0]} + {2'd0, cy_q1[4:0]} + 7'd2;
 
     wire use_flt_planar_q1 = lat_full_35_en && (lat_pu_size_log2 >= 3'd3);
-    wire [`PIXEL_WIDTH-1:0] refL_y_raw_q1 = ref_buf[idx_left_q1];
-    wire [`PIXEL_WIDTH-1:0] refT_x_raw_q1 = ref_buf[idx_top_q1];
-    wire [`PIXEL_WIDTH-1:0] refL_y_p_q1   = use_flt_planar_q1 ? ref_buf_flt[idx_left_q1] : refL_y_raw_q1;
-    wire [`PIXEL_WIDTH-1:0] refT_x_p_q1   = use_flt_planar_q1 ? ref_buf_flt[idx_top_q1]  : refT_x_raw_q1;
-    wire [`PIXEL_WIDTH-1:0] refT_N_p_q1   = use_flt_planar_q1 ? ref_buf_flt[8'd1 + N]    : refT_N_r;
-    wire [`PIXEL_WIDTH-1:0] refL_N_p_q1   = use_flt_planar_q1 ? ref_buf_flt[N2 + 8'd1 + N] : refL_N_r;
+    wire [PIXEL_WIDTH-1:0] refL_y_raw_q1 = ref_buf[idx_left_q1];
+    wire [PIXEL_WIDTH-1:0] refT_x_raw_q1 = ref_buf[idx_top_q1];
+    wire [PIXEL_WIDTH-1:0] refL_y_p_q1   = use_flt_planar_q1 ? ref_buf_flt[idx_left_q1] : refL_y_raw_q1;
+    wire [PIXEL_WIDTH-1:0] refT_x_p_q1   = use_flt_planar_q1 ? ref_buf_flt[idx_top_q1]  : refT_x_raw_q1;
+    wire [PIXEL_WIDTH-1:0] refT_N_p_q1   = use_flt_planar_q1 ? ref_buf_flt[8'd1 + N]    : refT_N_r;
+    wire [PIXEL_WIDTH-1:0] refL_N_p_q1   = use_flt_planar_q1 ? ref_buf_flt[N2 + 8'd1 + N] : refL_N_r;
 
     // Pure Hor(10) / Ver(26) boundary smoothing (N < 32, lat_full_35_en == 1)
-    wire signed [11:0] hor_edge_diff_q1 = $signed({1'b0, refT_x_raw_q1}) - $signed({1'b0, ref_buf[0]});
-    wire signed [11:0] hor_edge_val_q1  = $signed({1'b0, refL_y_raw_q1}) + (hor_edge_diff_q1 >>> 1);
-    wire [`PIXEL_WIDTH-1:0] hor_edge_clip_q1 = (hor_edge_val_q1 < 0) ? 10'd0 :
-                                               (hor_edge_val_q1 > 12'sd1023) ? 10'd1023 : hor_edge_val_q1[9:0];
-    wire [`PIXEL_WIDTH-1:0] pred_hor_eff_q1  = (lat_full_35_en && (lat_pu_size_log2 < 3'd5) && (cy_q1 == 6'd0))
+    wire signed [PIXEL_WIDTH+1:0] hor_edge_diff_q1 = $signed({1'b0, refT_x_raw_q1}) - $signed({1'b0, ref_buf[0]});
+    wire signed [PIXEL_WIDTH+1:0] hor_edge_val_q1  = $signed({1'b0, refL_y_raw_q1}) + (hor_edge_diff_q1 >>> 1);
+    wire [PIXEL_WIDTH-1:0] hor_edge_clip_q1 = (hor_edge_val_q1 < 0) ? 10'd0 :
+                                               (hor_edge_val_q1 > max_pel) ? max_pel : hor_edge_val_q1[PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH-1:0] pred_hor_eff_q1  = (lat_full_35_en && (lat_pu_size_log2 < 3'd5) && (cy_q1 == 6'd0))
                                                ? hor_edge_clip_q1 : refL_y_raw_q1;
 
-    wire signed [11:0] ver_edge_diff_q1 = $signed({1'b0, refL_y_raw_q1}) - $signed({1'b0, ref_buf[0]});
-    wire signed [11:0] ver_edge_val_q1  = $signed({1'b0, refT_x_raw_q1}) + (ver_edge_diff_q1 >>> 1);
-    wire [`PIXEL_WIDTH-1:0] ver_edge_clip_q1 = (ver_edge_val_q1 < 0) ? 10'd0 :
-                                               (ver_edge_val_q1 > 12'sd1023) ? 10'd1023 : ver_edge_val_q1[9:0];
-    wire [`PIXEL_WIDTH-1:0] pred_ver_eff_q1  = (lat_full_35_en && (lat_pu_size_log2 < 3'd5) && (cx_q1 == 6'd0))
+    wire signed [PIXEL_WIDTH+1:0] ver_edge_diff_q1 = $signed({1'b0, refL_y_raw_q1}) - $signed({1'b0, ref_buf[0]});
+    wire signed [PIXEL_WIDTH+1:0] ver_edge_val_q1  = $signed({1'b0, refT_x_raw_q1}) + (ver_edge_diff_q1 >>> 1);
+    wire [PIXEL_WIDTH-1:0] ver_edge_clip_q1 = (ver_edge_val_q1 < 0) ? 10'd0 :
+                                               (ver_edge_val_q1 > max_pel) ? max_pel : ver_edge_val_q1[PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH-1:0] pred_ver_eff_q1  = (lat_full_35_en && (lat_pu_size_log2 < 3'd5) && (cx_q1 == 6'd0))
                                                ? ver_edge_clip_q1 : refT_x_raw_q1;
 
-    wire [`PIXEL_WIDTH-1:0] pred_hor_u_q1 = ref_buf_u[idx_left_c_q1[6:0]];
-    wire [`PIXEL_WIDTH-1:0] pred_ver_u_q1 = ref_buf_u[idx_top_c_q1[6:0]];
-    wire [`PIXEL_WIDTH-1:0] pred_34_u_q1  = ref_buf_u[idx_34_q1];
-    wire [`PIXEL_WIDTH-1:0] pred_hor_v_q1 = ref_buf_v[idx_left_c_q1[6:0]];
-    wire [`PIXEL_WIDTH-1:0] pred_ver_v_q1 = ref_buf_v[idx_top_c_q1[6:0]];
-    wire [`PIXEL_WIDTH-1:0] pred_34_v_q1  = ref_buf_v[idx_34_q1];
+    wire [PIXEL_WIDTH-1:0] pred_hor_u_q1 = ref_buf_u[idx_left_c_q1[6:0]];
+    wire [PIXEL_WIDTH-1:0] pred_ver_u_q1 = ref_buf_u[idx_top_c_q1[6:0]];
+    wire [PIXEL_WIDTH-1:0] pred_34_u_q1  = ref_buf_u[idx_34_q1];
+    wire [PIXEL_WIDTH-1:0] pred_hor_v_q1 = ref_buf_v[idx_left_c_q1[6:0]];
+    wire [PIXEL_WIDTH-1:0] pred_ver_v_q1 = ref_buf_v[idx_top_c_q1[6:0]];
+    wire [PIXEL_WIDTH-1:0] pred_34_v_q1  = ref_buf_v[idx_34_q1];
 
     wire [5:0] wt_L   = N[5:0] - 6'd1 - cx_q1;
     wire [5:0] wt_R   = cx_q1 + 6'd1;
@@ -384,34 +393,34 @@ module intra_rmd (
 
     // Stage q2 registered predictor terms (base & chroma)
     reg [16:0]              planar_h_q2, planar_v_q2;
-    reg [`PIXEL_WIDTH-1:0]  pred_hor_q2, pred_ver_q2;
+    reg [PIXEL_WIDTH-1:0]  pred_hor_q2, pred_ver_q2;
     reg [16:0]              planar_hu_q2, planar_vu_q2;
     reg [16:0]              planar_hv_q2, planar_vv_q2;
-    reg [`PIXEL_WIDTH-1:0]  pred_hor_u_q2, pred_ver_u_q2, pred_34_u_q2;
-    reg [`PIXEL_WIDTH-1:0]  pred_hor_v_q2, pred_ver_v_q2, pred_34_v_q2;
+    reg [PIXEL_WIDTH-1:0]  pred_hor_u_q2, pred_ver_u_q2, pred_34_u_q2;
+    reg [PIXEL_WIDTH-1:0]  pred_hor_v_q2, pred_ver_v_q2, pred_34_v_q2;
 
-    wire [`PIXEL_WIDTH-1:0] pred_hor_u = pred_hor_u_q2;
-    wire [`PIXEL_WIDTH-1:0] pred_ver_u = pred_ver_u_q2;
-    wire [`PIXEL_WIDTH-1:0] pred_34_u  = pred_34_u_q2;
-    wire [`PIXEL_WIDTH-1:0] pred_hor_v = pred_hor_v_q2;
-    wire [`PIXEL_WIDTH-1:0] pred_ver_v = pred_ver_v_q2;
-    wire [`PIXEL_WIDTH-1:0] pred_34_v  = pred_34_v_q2;
+    wire [PIXEL_WIDTH-1:0] pred_hor_u = pred_hor_u_q2;
+    wire [PIXEL_WIDTH-1:0] pred_ver_u = pred_ver_u_q2;
+    wire [PIXEL_WIDTH-1:0] pred_34_u  = pred_34_u_q2;
+    wire [PIXEL_WIDTH-1:0] pred_hor_v = pred_hor_v_q2;
+    wire [PIXEL_WIDTH-1:0] pred_ver_v = pred_ver_v_q2;
+    wire [PIXEL_WIDTH-1:0] pred_34_v  = pred_34_v_q2;
 
     // Preserve exact 18-bit planar_sum / planar_sum_u / planar_sum_v names for white-box audit
     wire [17:0] planar_sum        = {1'b0, planar_h_q2} + {1'b0, planar_v_q2} + {10'd0, N};
     wire [17:0] raw_pred_planar   = planar_sum >> (lat_pu_size_log2 + 3'd1);
-    wire [`PIXEL_WIDTH-1:0] pred_planar_q2 = (raw_pred_planar > 18'd1023) ? 10'd1023 : raw_pred_planar[`PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH-1:0] pred_planar_q2 = (raw_pred_planar > max_pel) ? max_pel : raw_pred_planar[PIXEL_WIDTH-1:0];
 
     wire [17:0] planar_sum_u      = {1'b0, planar_hu_q2} + {1'b0, planar_vu_q2} + {10'd0, N_C};
     wire [17:0] raw_pred_planar_u = planar_sum_u >> lat_pu_size_log2;
-    wire [`PIXEL_WIDTH-1:0] pred_planar_u = (raw_pred_planar_u > 18'd1023) ? 10'd1023 : raw_pred_planar_u[`PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH-1:0] pred_planar_u = (raw_pred_planar_u > max_pel) ? max_pel : raw_pred_planar_u[PIXEL_WIDTH-1:0];
 
     wire [17:0] planar_sum_v      = {1'b0, planar_hv_q2} + {1'b0, planar_vv_q2} + {10'd0, N_C};
     wire [17:0] raw_pred_planar_v = planar_sum_v >> lat_pu_size_log2;
-    wire [`PIXEL_WIDTH-1:0] pred_planar_v = (raw_pred_planar_v > 18'd1023) ? 10'd1023 : raw_pred_planar_v[`PIXEL_WIDTH-1:0];
+    wire [PIXEL_WIDTH-1:0] pred_planar_v = (raw_pred_planar_v > max_pel) ? max_pel : raw_pred_planar_v[PIXEL_WIDTH-1:0];
 
     // Stage q3 registered base predictions
-    reg [`PIXEL_WIDTH-1:0] pred_base_q3 [0:3];
+    reg [PIXEL_WIDTH-1:0] pred_base_q3 [0:3];
 
     // -------------------------------------------------------------------------
     // 4-Lane Angular Extension (S_ANG_EXT / S_CHROMA_ANG_EXT) & 3-Stage Angular Pipeline
@@ -426,7 +435,7 @@ module intra_rmd (
     reg [6:0]         ext_cnt;
     reg [6:0]         ext_wr_addr;
     reg               ext_wr_en;
-    reg [`PIXEL_WIDTH-1:0] ext_wr_data [0:3];
+    reg [PIXEL_WIDTH-1:0] ext_wr_data [0:3];
     reg               ext_neg_needed;
 
     wire [6:0] ext_N_cur  = (state == S_CHROMA_ANG_EXT) ? {1'b0, N_C[5:0]} : {1'b0, N[5:0]};
@@ -471,8 +480,8 @@ module intra_rmd (
     reg [6:0] ang_idx1_q2 [0:3];
     reg [4:0] ang_frac_q2 [0:3];
     reg [4:0] ang_frac_q3 [0:3];
-    reg [`PIXEL_WIDTH-1:0] ang_s0_q3 [0:3];
-    reg [`PIXEL_WIDTH-1:0] ang_s1_q3 [0:3];
+    reg [PIXEL_WIDTH-1:0] ang_s0_q3 [0:3];
+    reg [PIXEL_WIDTH-1:0] ang_s1_q3 [0:3];
 
     integer li;
     reg [5:0]          drv_c, sel_c;
@@ -533,51 +542,51 @@ module intra_rmd (
     end
 
     // Stage q3: Fractional interpolation & residual differences for all 4 lanes
-    wire [14:0] ang_sum_0 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[0]})} * {5'b0, ang_s0_q3[0]} +
+    wire [PIXEL_WIDTH+4:0] ang_sum_0 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[0]})} * {5'b0, ang_s0_q3[0]} +
                             {5'b0, {1'b0, ang_frac_q3[0]}}           * {5'b0, ang_s1_q3[0]} + 15'd16;
-    wire [14:0] ang_sum_1 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[1]})} * {5'b0, ang_s0_q3[1]} +
+    wire [PIXEL_WIDTH+4:0] ang_sum_1 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[1]})} * {5'b0, ang_s0_q3[1]} +
                             {5'b0, {1'b0, ang_frac_q3[1]}}           * {5'b0, ang_s1_q3[1]} + 15'd16;
-    wire [14:0] ang_sum_2 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[2]})} * {5'b0, ang_s0_q3[2]} +
+    wire [PIXEL_WIDTH+4:0] ang_sum_2 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[2]})} * {5'b0, ang_s0_q3[2]} +
                             {5'b0, {1'b0, ang_frac_q3[2]}}           * {5'b0, ang_s1_q3[2]} + 15'd16;
-    wire [14:0] ang_sum_3 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[3]})} * {5'b0, ang_s0_q3[3]} +
+    wire [PIXEL_WIDTH+4:0] ang_sum_3 = {5'b0, (6'd32 - {1'b0, ang_frac_q3[3]})} * {5'b0, ang_s0_q3[3]} +
                             {5'b0, {1'b0, ang_frac_q3[3]}}           * {5'b0, ang_s1_q3[3]} + 15'd16;
 
-    wire [`PIXEL_WIDTH-1:0] ang_pred_0 = (ang_frac_q3[0] == 5'd0) ? ang_s0_q3[0] : ang_sum_0[14:5];
-    wire [`PIXEL_WIDTH-1:0] ang_pred_1 = (ang_frac_q3[1] == 5'd0) ? ang_s0_q3[1] : ang_sum_1[14:5];
-    wire [`PIXEL_WIDTH-1:0] ang_pred_2 = (ang_frac_q3[2] == 5'd0) ? ang_s0_q3[2] : ang_sum_2[14:5];
-    wire [`PIXEL_WIDTH-1:0] ang_pred_3 = (ang_frac_q3[3] == 5'd0) ? ang_s0_q3[3] : ang_sum_3[14:5];
+    wire [PIXEL_WIDTH-1:0] ang_pred_0 = (ang_frac_q3[0] == 5'd0) ? ang_s0_q3[0] : ang_sum_0[PIXEL_WIDTH+4:5];
+    wire [PIXEL_WIDTH-1:0] ang_pred_1 = (ang_frac_q3[1] == 5'd0) ? ang_s0_q3[1] : ang_sum_1[PIXEL_WIDTH+4:5];
+    wire [PIXEL_WIDTH-1:0] ang_pred_2 = (ang_frac_q3[2] == 5'd0) ? ang_s0_q3[2] : ang_sum_2[PIXEL_WIDTH+4:5];
+    wire [PIXEL_WIDTH-1:0] ang_pred_3 = (ang_frac_q3[3] == 5'd0) ? ang_s0_q3[3] : ang_sum_3[PIXEL_WIDTH+4:5];
 
     // Chroma DM also reuses ang_pred_0 (Cb) and ang_pred_1 (Cr, since lane_frac[1] tracks same coord or use frac[0]!)
-    wire [14:0] dm_v_sum = {5'b0, (6'd32 - {1'b0, ang_frac_q3[0]})} * {5'b0, ang_s0_q3[1]} +
+    wire [PIXEL_WIDTH+4:0] dm_v_sum = {5'b0, (6'd32 - {1'b0, ang_frac_q3[0]})} * {5'b0, ang_s0_q3[1]} +
                            {5'b0, {1'b0, ang_frac_q3[0]}}           * {5'b0, ang_s1_q3[1]} + 15'd16;
-    wire [`PIXEL_WIDTH-1:0] dm_pred_u = ang_pred_0;
-    wire [`PIXEL_WIDTH-1:0] dm_pred_v = (ang_frac_q3[0] == 5'd0) ? ang_s0_q3[1] : dm_v_sum[14:5];
+    wire [PIXEL_WIDTH-1:0] dm_pred_u = ang_pred_0;
+    wire [PIXEL_WIDTH-1:0] dm_pred_v = (ang_frac_q3[0] == 5'd0) ? ang_s0_q3[1] : dm_v_sum[PIXEL_WIDTH+4:5];
 
-    wire [9:0] dm_ad_u = (dm_orig_u_q4 > dm_pred_u_q4) ? (dm_orig_u_q4 - dm_pred_u_q4) : (dm_pred_u_q4 - dm_orig_u_q4);
-    wire [9:0] dm_ad_v = (dm_orig_v_q4 > dm_pred_v_q4) ? (dm_orig_v_q4 - dm_pred_v_q4) : (dm_pred_v_q4 - dm_orig_v_q4);
+    wire [PIXEL_WIDTH-1:0] dm_ad_u = (dm_orig_u_q4 > dm_pred_u_q4) ? (dm_orig_u_q4 - dm_pred_u_q4) : (dm_pred_u_q4 - dm_orig_u_q4);
+    wire [PIXEL_WIDTH-1:0] dm_ad_v = (dm_orig_v_q4 > dm_pred_v_q4) ? (dm_orig_v_q4 - dm_pred_v_q4) : (dm_pred_v_q4 - dm_orig_v_q4);
 
-    wire [`PIXEL_WIDTH-1:0] lane_pred_0 = is_ang_pass ? ang_pred_0 : pred_base_q3[0];
-    wire [`PIXEL_WIDTH-1:0] lane_pred_1 = is_ang_pass ? ang_pred_1 : pred_base_q3[1];
-    wire [`PIXEL_WIDTH-1:0] lane_pred_2 = is_ang_pass ? ang_pred_2 : pred_base_q3[2];
-    wire [`PIXEL_WIDTH-1:0] lane_pred_3 = is_ang_pass ? ang_pred_3 : pred_base_q3[3];
+    wire [PIXEL_WIDTH-1:0] lane_pred_0 = is_ang_pass ? ang_pred_0 : pred_base_q3[0];
+    wire [PIXEL_WIDTH-1:0] lane_pred_1 = is_ang_pass ? ang_pred_1 : pred_base_q3[1];
+    wire [PIXEL_WIDTH-1:0] lane_pred_2 = is_ang_pass ? ang_pred_2 : pred_base_q3[2];
+    wire [PIXEL_WIDTH-1:0] lane_pred_3 = is_ang_pass ? ang_pred_3 : pred_base_q3[3];
 
     // Double-buffered 4x4 residual tile banks feeding 4 shared hadamard_satd_4x4 units
-    reg signed [10:0] diff_buf_0 [0:31];
-    reg signed [10:0] diff_buf_1 [0:31];
-    reg signed [10:0] diff_buf_2 [0:31];
-    reg signed [10:0] diff_buf_3 [0:31];
+    reg signed [PIXEL_WIDTH:0] diff_buf_0 [0:31];
+    reg signed [PIXEL_WIDTH:0] diff_buf_1 [0:31];
+    reg signed [PIXEL_WIDTH:0] diff_buf_2 [0:31];
+    reg signed [PIXEL_WIDTH:0] diff_buf_3 [0:31];
     reg               wr_bank, rd_bank;
 
-    wire signed [10:0] diff_0 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_0});
-    wire signed [10:0] diff_1 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_1});
-    wire signed [10:0] diff_2 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_2});
-    wire signed [10:0] diff_3 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_3});
+    wire signed [PIXEL_WIDTH:0] diff_0 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_0});
+    wire signed [PIXEL_WIDTH:0] diff_1 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_1});
+    wire signed [PIXEL_WIDTH:0] diff_2 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_2});
+    wire signed [PIXEL_WIDTH:0] diff_3 = $signed({1'b0, orig_q3}) - $signed({1'b0, lane_pred_3});
 
     reg had_start;
     wire had_done_p, had_done_d, had_done_h, had_done_v;
-    wire [15:0] satd_0, satd_1, satd_2, satd_3;
+    wire [PIXEL_WIDTH+5:0] satd_0, satd_1, satd_2, satd_3;
 
-    hadamard_satd_4x4 u_had_p (
+    hadamard_satd_4x4 #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_had_p (
         .clk(clk), .rst_n(rst_n), .start(had_start),
         .diff_0(diff_buf_0[{rd_bank, 4'd0}]),   .diff_1(diff_buf_0[{rd_bank, 4'd1}]),
         .diff_2(diff_buf_0[{rd_bank, 4'd2}]),   .diff_3(diff_buf_0[{rd_bank, 4'd3}]),
@@ -590,7 +599,7 @@ module intra_rmd (
         .done(had_done_p), .satd_out(satd_0)
     );
 
-    hadamard_satd_4x4 u_had_d (
+    hadamard_satd_4x4 #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_had_d (
         .clk(clk), .rst_n(rst_n), .start(had_start),
         .diff_0(diff_buf_1[{rd_bank, 4'd0}]),   .diff_1(diff_buf_1[{rd_bank, 4'd1}]),
         .diff_2(diff_buf_1[{rd_bank, 4'd2}]),   .diff_3(diff_buf_1[{rd_bank, 4'd3}]),
@@ -603,7 +612,7 @@ module intra_rmd (
         .done(had_done_d), .satd_out(satd_1)
     );
 
-    hadamard_satd_4x4 u_had_h (
+    hadamard_satd_4x4 #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_had_h (
         .clk(clk), .rst_n(rst_n), .start(had_start),
         .diff_0(diff_buf_2[{rd_bank, 4'd0}]),   .diff_1(diff_buf_2[{rd_bank, 4'd1}]),
         .diff_2(diff_buf_2[{rd_bank, 4'd2}]),   .diff_3(diff_buf_2[{rd_bank, 4'd3}]),
@@ -616,7 +625,7 @@ module intra_rmd (
         .done(had_done_h), .satd_out(satd_2)
     );
 
-    hadamard_satd_4x4 u_had_v (
+    hadamard_satd_4x4 #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_had_v (
         .clk(clk), .rst_n(rst_n), .start(had_start),
         .diff_0(diff_buf_3[{rd_bank, 4'd0}]),   .diff_1(diff_buf_3[{rd_bank, 4'd1}]),
         .diff_2(diff_buf_3[{rd_bank, 4'd2}]),   .diff_3(diff_buf_3[{rd_bank, 4'd3}]),
@@ -632,20 +641,20 @@ module intra_rmd (
     // -------------------------------------------------------------------------
     // Chroma Absolute Differences (10-bit unsigned, Stage q2 -> q3 in Pass 0)
     // -------------------------------------------------------------------------
-    wire [9:0] ad_u_planar = (orig_u_rd_data > pred_planar_u) ? (orig_u_rd_data - pred_planar_u) : (pred_planar_u - orig_u_rd_data);
-    wire [9:0] ad_u_dc     = (orig_u_rd_data > pred_dc_u)     ? (orig_u_rd_data - pred_dc_u)     : (pred_dc_u - orig_u_rd_data);
-    wire [9:0] ad_u_hor    = (orig_u_rd_data > pred_hor_u)    ? (orig_u_rd_data - pred_hor_u)    : (pred_hor_u - orig_u_rd_data);
-    wire [9:0] ad_u_ver    = (orig_u_rd_data > pred_ver_u)    ? (orig_u_rd_data - pred_ver_u)    : (pred_ver_u - orig_u_rd_data);
-    wire [9:0] ad_u_34     = (orig_u_rd_data > pred_34_u)     ? (orig_u_rd_data - pred_34_u)     : (pred_34_u - orig_u_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_u_planar = (orig_u_rd_data > pred_planar_u) ? (orig_u_rd_data - pred_planar_u) : (pred_planar_u - orig_u_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_u_dc     = (orig_u_rd_data > pred_dc_u)     ? (orig_u_rd_data - pred_dc_u)     : (pred_dc_u - orig_u_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_u_hor    = (orig_u_rd_data > pred_hor_u)    ? (orig_u_rd_data - pred_hor_u)    : (pred_hor_u - orig_u_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_u_ver    = (orig_u_rd_data > pred_ver_u)    ? (orig_u_rd_data - pred_ver_u)    : (pred_ver_u - orig_u_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_u_34     = (orig_u_rd_data > pred_34_u)     ? (orig_u_rd_data - pred_34_u)     : (pred_34_u - orig_u_rd_data);
 
-    wire [9:0] ad_v_planar = (orig_v_rd_data > pred_planar_v) ? (orig_v_rd_data - pred_planar_v) : (pred_planar_v - orig_v_rd_data);
-    wire [9:0] ad_v_dc     = (orig_v_rd_data > pred_dc_v)     ? (orig_v_rd_data - pred_dc_v)     : (pred_dc_v - orig_v_rd_data);
-    wire [9:0] ad_v_hor    = (orig_v_rd_data > pred_hor_v)    ? (orig_v_rd_data - pred_hor_v)    : (pred_hor_v - orig_v_rd_data);
-    wire [9:0] ad_v_ver    = (orig_v_rd_data > pred_ver_v)    ? (orig_v_rd_data - pred_ver_v)    : (pred_ver_v - orig_v_rd_data);
-    wire [9:0] ad_v_34     = (orig_v_rd_data > pred_34_v)     ? (orig_v_rd_data - pred_34_v)     : (pred_34_v - orig_v_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_v_planar = (orig_v_rd_data > pred_planar_v) ? (orig_v_rd_data - pred_planar_v) : (pred_planar_v - orig_v_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_v_dc     = (orig_v_rd_data > pred_dc_v)     ? (orig_v_rd_data - pred_dc_v)     : (pred_dc_v - orig_v_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_v_hor    = (orig_v_rd_data > pred_hor_v)    ? (orig_v_rd_data - pred_hor_v)    : (pred_hor_v - orig_v_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_v_ver    = (orig_v_rd_data > pred_ver_v)    ? (orig_v_rd_data - pred_ver_v)    : (pred_ver_v - orig_v_rd_data);
+    wire [PIXEL_WIDTH-1:0] ad_v_34     = (orig_v_rd_data > pred_34_v)     ? (orig_v_rd_data - pred_34_v)     : (pred_34_v - orig_v_rd_data);
 
-    reg [9:0] ad_u_planar_q3, ad_u_dc_q3, ad_u_hor_q3, ad_u_ver_q3, ad_u_34_q3;
-    reg [9:0] ad_v_planar_q3, ad_v_dc_q3, ad_v_hor_q3, ad_v_ver_q3, ad_v_34_q3;
+    reg [PIXEL_WIDTH-1:0] ad_u_planar_q3, ad_u_dc_q3, ad_u_hor_q3, ad_u_ver_q3, ad_u_34_q3;
+    reg [PIXEL_WIDTH-1:0] ad_v_planar_q3, ad_v_dc_q3, ad_v_hor_q3, ad_v_ver_q3, ad_v_34_q3;
 
     assign rmd_active = (state == S_EVAL) || (state == S_CHROMA_DM);
 
@@ -661,7 +670,7 @@ module intra_rmd (
     wire [5:0] dir_cand3 = (win_luma_mode == `INTRA_DC)     ? 6'd34 : `INTRA_DC;
     wire [5:0] dir_cand4 = win_luma_mode;
 
-    localparam CHROMA_RATE_LAMBDA = 32'd8;
+    wire [31:0] chroma_rate_lambda = sample_depth == 8 ? 2 : sample_depth == 12 ? 32 : 8;
     wire [31:0] sad_cand0 = (dir_cand0 == `INTRA_PLANAR) ? sad_c_planar :
                             (dir_cand0 == `INTRA_DC)     ? sad_c_dc :
                             (dir_cand0 == 6'd10)         ? sad_c_hor :
@@ -684,10 +693,10 @@ module intra_rmd (
                             (dir_cand4 == 6'd10)          ? sad_c_hor :
                             (dir_cand4 == 6'd26)          ? sad_c_ver : sad_c_34;
 
-    wire [31:0] cost_cand0 = sad_cand0 + CHROMA_RATE_LAMBDA;
-    wire [31:0] cost_cand1 = sad_cand1 + CHROMA_RATE_LAMBDA;
-    wire [31:0] cost_cand2 = sad_cand2 + CHROMA_RATE_LAMBDA;
-    wire [31:0] cost_cand3 = sad_cand3 + CHROMA_RATE_LAMBDA;
+    wire [31:0] cost_cand0 = sad_cand0 + chroma_rate_lambda;
+    wire [31:0] cost_cand1 = sad_cand1 + chroma_rate_lambda;
+    wire [31:0] cost_cand2 = sad_cand2 + chroma_rate_lambda;
+    wire [31:0] cost_cand3 = sad_cand3 + chroma_rate_lambda;
     wire [31:0] cost_cand4 = sad_cand4;
 
     // Helper: pick first untested MPM candidate for Pass 2 slot 3
@@ -771,11 +780,11 @@ module intra_rmd (
     end
 
     // Strong smoothing checks for 32x32 in S_POST_REF
-    wire [12:0] strong_top_chk = $signed({3'b0, ref_buf[64]}) + $signed({3'b0, ref_buf[0]}) - $signed({2'b0, ref_buf[32], 1'b0});
-    wire [11:0] abs_st_top = ($signed(strong_top_chk) < 0) ? -strong_top_chk[11:0] : strong_top_chk[11:0];
-    wire [12:0] strong_left_chk = $signed({3'b0, ref_buf[128]}) + $signed({3'b0, ref_buf[0]}) - $signed({2'b0, ref_buf[96], 1'b0});
-    wire [11:0] abs_st_left = ($signed(strong_left_chk) < 0) ? -strong_left_chk[11:0] : strong_left_chk[11:0];
-    wire        strong_cond_32 = (lat_pu_size_log2 == 3'd5) && (abs_st_top < 12'd32) && (abs_st_left < 12'd32);
+    wire [PIXEL_WIDTH+2:0] strong_top_chk = $signed({3'b0, ref_buf[64]}) + $signed({3'b0, ref_buf[0]}) - $signed({2'b0, ref_buf[32], 1'b0});
+    wire [PIXEL_WIDTH+1:0] abs_st_top = ($signed(strong_top_chk) < 0) ? -strong_top_chk[PIXEL_WIDTH+1:0] : strong_top_chk[PIXEL_WIDTH+1:0];
+    wire [PIXEL_WIDTH+2:0] strong_left_chk = $signed({3'b0, ref_buf[128]}) + $signed({3'b0, ref_buf[0]}) - $signed({2'b0, ref_buf[96], 1'b0});
+    wire [PIXEL_WIDTH+1:0] abs_st_left = ($signed(strong_left_chk) < 0) ? -strong_left_chk[PIXEL_WIDTH+1:0] : strong_left_chk[PIXEL_WIDTH+1:0];
+    wire        strong_cond_32 = (lat_pu_size_log2 == 3'd5) && (abs_st_top < strong_threshold) && (abs_st_left < strong_threshold);
 
     // Sequential candidate selector for S_PASS_P3 (replaces combinational fi/fj scan loop)
     reg [5:0] p3_cand_m;
@@ -841,12 +850,12 @@ module intra_rmd (
             dm_eval_q1 <= 1'b0; dm_eval_q2 <= 1'b0; dm_eval_q3 <= 1'b0; dm_eval_q4 <= 1'b0;
             dm_orig_u_q3 <= 10'd0; dm_orig_v_q3 <= 10'd0;
             dm_orig_u_q4 <= 10'd0; dm_orig_v_q4 <= 10'd0;
-            dm_pred_u_q4 <= 10'd512; dm_pred_v_q4 <= 10'd512;
-            refT_N_r <= 10'd512; refL_N_r <= 10'd512;
-            refT_N_u_r <= 10'd512; refL_N_u_r <= 10'd512;
-            refT_N_v_r <= 10'd512; refL_N_v_r <= 10'd512;
+            dm_pred_u_q4 <= (1 << (PIXEL_WIDTH-1)); dm_pred_v_q4 <= (1 << (PIXEL_WIDTH-1));
+            refT_N_r <= (1 << (PIXEL_WIDTH-1)); refL_N_r <= (1 << (PIXEL_WIDTH-1));
+            refT_N_u_r <= (1 << (PIXEL_WIDTH-1)); refL_N_u_r <= (1 << (PIXEL_WIDTH-1));
+            refT_N_v_r <= (1 << (PIXEL_WIDTH-1)); refL_N_v_r <= (1 << (PIXEL_WIDTH-1));
             ref_prev1_valid <= 1'b0; ref_prev2_valid <= 1'b0;
-            ref_prev1_idx <= 8'd0; ref_prev1_s <= 10'd512; ref_prev2_s <= 10'd512;
+            ref_prev1_idx <= 8'd0; ref_prev1_s <= (1 << (PIXEL_WIDTH-1)); ref_prev2_s <= (1 << (PIXEL_WIDTH-1));
             post_ref_cnt <= 7'd0;
             use_strong_r <= 1'b0;
             strong_delta_top_r <= 11'sd0; strong_delta_left_r <= 11'sd0;
@@ -858,20 +867,20 @@ module intra_rmd (
                 lane_is_vert_r[li]   <= 1'b0;
                 lane_uses_flt_r[li]  <= 1'b0;
                 lane_is_pure_r[li]   <= 1'b0;
-                ext_wr_data[li]      <= 10'd512;
+                ext_wr_data[li]      <= (1 << (PIXEL_WIDTH-1));
                 satd_acc[li]         <= 32'd0;
                 ang_idx0_q2[li]      <= 7'd32;
                 ang_idx1_q2[li]      <= 7'd32;
                 ang_frac_q2[li]      <= 5'd0;
                 ang_frac_q3[li]      <= 5'd0;
-                pred_base_q3[li]     <= 10'd512;
+                pred_base_q3[li]     <= (1 << (PIXEL_WIDTH-1));
             end
             planar_h_q2 <= 17'd0; planar_v_q2 <= 17'd0;
-            pred_hor_q2 <= 10'd512; pred_ver_q2 <= 10'd512;
+            pred_hor_q2 <= (1 << (PIXEL_WIDTH-1)); pred_ver_q2 <= (1 << (PIXEL_WIDTH-1));
             planar_hu_q2 <= 17'd0; planar_vu_q2 <= 17'd0;
             planar_hv_q2 <= 17'd0; planar_vv_q2 <= 17'd0;
-            pred_hor_u_q2 <= 10'd512; pred_ver_u_q2 <= 10'd512; pred_34_u_q2 <= 10'd512;
-            pred_hor_v_q2 <= 10'd512; pred_ver_v_q2 <= 10'd512; pred_34_v_q2 <= 10'd512;
+            pred_hor_u_q2 <= (1 << (PIXEL_WIDTH-1)); pred_ver_u_q2 <= (1 << (PIXEL_WIDTH-1)); pred_34_u_q2 <= (1 << (PIXEL_WIDTH-1));
+            pred_hor_v_q2 <= (1 << (PIXEL_WIDTH-1)); pred_ver_v_q2 <= (1 << (PIXEL_WIDTH-1)); pred_34_v_q2 <= (1 << (PIXEL_WIDTH-1));
             ad_u_planar_q3 <= 10'd0; ad_u_dc_q3 <= 10'd0; ad_u_hor_q3 <= 10'd0; ad_u_ver_q3 <= 10'd0; ad_u_34_q3 <= 10'd0;
             ad_v_planar_q3 <= 10'd0; ad_v_dc_q3 <= 10'd0; ad_v_hor_q3 <= 10'd0; ad_v_ver_q3 <= 10'd0; ad_v_34_q3 <= 10'd0;
             sad_c_planar <= 32'd0; sad_c_dc <= 32'd0; sad_c_hor <= 32'd0; sad_c_ver <= 32'd0; sad_c_34 <= 32'd0;
@@ -927,9 +936,9 @@ module intra_rmd (
                             ref_prev2_valid <= 1'b0;
                             post_ref_cnt <= 7'd0;
                             use_strong_r <= 1'b0;
-                            refT_N_r <= 10'd512; refL_N_r <= 10'd512;
-                            refT_N_u_r <= 10'd512; refL_N_u_r <= 10'd512;
-                            refT_N_v_r <= 10'd512; refL_N_v_r <= 10'd512;
+                            refT_N_r <= (1 << (PIXEL_WIDTH-1)); refL_N_r <= (1 << (PIXEL_WIDTH-1));
+                            refT_N_u_r <= (1 << (PIXEL_WIDTH-1)); refL_N_u_r <= (1 << (PIXEL_WIDTH-1));
+                            refT_N_v_r <= (1 << (PIXEL_WIDTH-1)); refL_N_v_r <= (1 << (PIXEL_WIDTH-1));
                             sad_c_planar <= 32'd0; sad_c_dc <= 32'd0;
                             sad_c_hor <= 32'd0; sad_c_ver <= 32'd0; sad_c_34 <= 32'd0;
                             best_chroma_pred_mode <= 3'd4;
@@ -997,13 +1006,13 @@ module intra_rmd (
                         if (post_ref_cnt == 7'd1)
                             ref_buf_flt[0] <= ref_buf[0];
                         begin : blk_strong_wr
-                            reg signed [17:0] bt, bl;
+                            reg signed [PIXEL_WIDTH+7:0] bt, bl;
                             bt = $signed({7'b0, ref_buf[0]}) +
                                  ((strong_delta_top_r  * $signed({1'b0, post_ref_cnt}) + 18'sd32) >>> 6);
                             bl = $signed({7'b0, ref_buf[0]}) +
                                  ((strong_delta_left_r * $signed({1'b0, post_ref_cnt}) + 18'sd32) >>> 6);
-                            ref_buf_flt[post_ref_cnt]          <= bt[9:0];
-                            ref_buf_flt[8'd64 + post_ref_cnt]  <= bl[9:0];
+                            ref_buf_flt[post_ref_cnt]          <= bt[PIXEL_WIDTH-1:0];
+                            ref_buf_flt[8'd64 + post_ref_cnt]  <= bl[PIXEL_WIDTH-1:0];
                         end
                         post_ref_cnt <= post_ref_cnt + 7'd1;
                     end
@@ -1178,10 +1187,10 @@ module intra_rmd (
                     end
 
                     if (had_done_p) begin
-                        satd_acc[0] <= satd_acc[0] + {16'd0, satd_0};
-                        satd_acc[1] <= satd_acc[1] + {16'd0, satd_1};
-                        satd_acc[2] <= satd_acc[2] + {16'd0, satd_2};
-                        satd_acc[3] <= satd_acc[3] + {16'd0, satd_3};
+                        satd_acc[0] <= satd_acc[0] + satd_0;
+                        satd_acc[1] <= satd_acc[1] + satd_1;
+                        satd_acc[2] <= satd_acc[2] + satd_2;
+                        satd_acc[3] <= satd_acc[3] + satd_3;
                         tiles_acc   <= tiles_acc + 7'd1;
                     end
                 end
@@ -1189,10 +1198,10 @@ module intra_rmd (
                 S_HADAMARD: begin
                     had_start <= 1'b0;
                     if (had_done_p) begin
-                        satd_acc[0] <= satd_acc[0] + {16'd0, satd_0};
-                        satd_acc[1] <= satd_acc[1] + {16'd0, satd_1};
-                        satd_acc[2] <= satd_acc[2] + {16'd0, satd_2};
-                        satd_acc[3] <= satd_acc[3] + {16'd0, satd_3};
+                        satd_acc[0] <= satd_acc[0] + satd_0;
+                        satd_acc[1] <= satd_acc[1] + satd_1;
+                        satd_acc[2] <= satd_acc[2] + satd_2;
+                        satd_acc[3] <= satd_acc[3] + satd_3;
                         tiles_acc   <= tiles_acc + 7'd1;
                     end else if (tiles_acc == eff_total_tiles) begin
                         rd_cost_r[0] <= eff_rd_0;

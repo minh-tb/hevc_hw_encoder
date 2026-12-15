@@ -2,7 +2,7 @@
 // Extension registers share the existing AXI-Lite write handshake.
 // A capability bit represents 3 * chroma_format_idc + bit_depth_code.
 module video_format_control #(
-    parameter [15:0] CAPABILITIES = 16'h0010
+    parameter [15:0] CAPABILITIES = 16'h0038  // 4:2:0 at 8, 10 and 12 bits
 )(
     input wire clk, rst_n, soft_reset, idle,
     input wire write_format, clear_status, start_request,

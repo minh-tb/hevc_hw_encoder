@@ -11,6 +11,7 @@
 `include "parameter_pkg.vh"
 
 module tb_inloop_filters;
+    wire [1:0] depth_code = 2'd1;
 
     //=========================================================================
     // Clock + reset

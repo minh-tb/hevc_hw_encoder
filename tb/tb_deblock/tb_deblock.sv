@@ -12,6 +12,7 @@
 `endif
 
 module tb_deblock #(parameter INDEXED_MOTION = 0);
+    wire [1:0] depth_code = 2'd1;
 
     // DUT Ports
     logic         clk;

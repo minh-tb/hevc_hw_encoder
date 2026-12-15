@@ -18,8 +18,9 @@
 
 `include "parameter_pkg.vh"
 
-module sao_band_offset (
+module sao_band_offset #(parameter PIXEL_WIDTH=10) (
     input  wire         clk,
+    input  wire [1:0] depth_code,
     input  wire         rst_n,
 
     // SAO parameters for this CTU/component (latched for full CTU)
@@ -29,27 +30,30 @@ module sao_band_offset (
     // Pixel stream input
     input  wire         in_valid,
     output wire         in_ready,
-    input  wire [`PIXEL_WIDTH-1:0] pixel_in,    // current pixel p
+    input  wire [PIXEL_WIDTH-1:0] pixel_in,    // current pixel p
     input  wire         in_last,
 
     // Pixel stream output
     output reg          out_valid,
     input  wire         out_ready,
-    output reg  [`PIXEL_WIDTH-1:0] pixel_out,
+    output reg  [PIXEL_WIDTH-1:0] pixel_out,
     output reg          out_last
 );
+    wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
+                              depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
+
 
     //-------------------------------------------------------------------------
     // Clip1
     //-------------------------------------------------------------------------
-    localparam signed [11:0] CLIP1_MAX = (1 << `BIT_DEPTH) - 1;
+    wire signed [PIXEL_WIDTH+1:0] CLIP1_MAX = (1 << sample_depth) - 1;
 
-    function automatic [`PIXEL_WIDTH-1:0] clip1;
-        input signed [11:0] val;
+    function automatic [PIXEL_WIDTH-1:0] clip1;
+        input signed [PIXEL_WIDTH+1:0] val;
         begin
-            if      (val > CLIP1_MAX) clip1 = CLIP1_MAX[`PIXEL_WIDTH-1:0];
-            else if (val < 12'sd0)    clip1 = {`PIXEL_WIDTH{1'b0}};
-            else                      clip1 = val[`PIXEL_WIDTH-1:0];
+            if      (val > CLIP1_MAX) clip1 = CLIP1_MAX[PIXEL_WIDTH-1:0];
+            else if (val < 12'sd0)    clip1 = {PIXEL_WIDTH{1'b0}};
+            else                      clip1 = val[PIXEL_WIDTH-1:0];
         end
     endfunction
 
@@ -59,7 +63,7 @@ module sao_band_offset (
     assign in_ready = out_ready | ~out_valid;
 
     // Extract upper 5 bits to get the band index
-    wire [4:0] band_idx = pixel_in[`BIT_DEPTH-1 : `BIT_DEPTH-5];
+    wire [4:0] band_idx = pixel_in >> (sample_depth-5);
     
     // Compute distance from the starting band position
     // 5-bit arithmetic natively handles the wrap-around at 32
@@ -77,8 +81,8 @@ module sao_band_offset (
     wire signed [4:0] sao_off = match ? offset_array[band_diff[1:0]] : 5'sd0;
 
     // Apply: p' = Clip1(p + offset)
-    wire signed [11:0] sum = $signed({2'b0, pixel_in}) + $signed({{7{sao_off[4]}}, sao_off});
-    wire [`PIXEL_WIDTH-1:0] pixel_filtered = clip1(sum);
+    wire signed [PIXEL_WIDTH+1:0] sum = $signed({2'b0, pixel_in}) + $signed({{(PIXEL_WIDTH-3){sao_off[4]}}, sao_off});
+    wire [PIXEL_WIDTH-1:0] pixel_filtered = clip1(sum);
 
     //-------------------------------------------------------------------------
     // Output register (1-cycle latency)
@@ -86,11 +90,11 @@ module sao_band_offset (
     always @(posedge clk) begin
         if (!rst_n) begin
             out_valid  <= 1'b0;
-            pixel_out  <= {`PIXEL_WIDTH{1'b0}};
+            pixel_out  <= {PIXEL_WIDTH{1'b0}};
             out_last   <= 1'b0;
         end else if (in_ready) begin
             out_valid  <= in_valid;
-            pixel_out  <= in_valid ? pixel_filtered : {`PIXEL_WIDTH{1'b0}};
+            pixel_out  <= in_valid ? pixel_filtered : {PIXEL_WIDTH{1'b0}};
             out_last   <= in_last;
         end
     end

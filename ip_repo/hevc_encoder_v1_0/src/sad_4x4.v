@@ -67,6 +67,7 @@ module sad_4x4 #(
     parameter SAD_WIDTH    = RAW_WIDTH - SAD_SHIFT // output:    12-bit
 )(
     input  wire                   clk,
+    input  wire [1:0] depth_code,
     input  wire                   rst_n,
     input  wire                   valid_in,
 
@@ -78,6 +79,11 @@ module sad_4x4 #(
     output wire                   valid_out,
     output wire [SAD_WIDTH-1:0]   sad_out       // HM-equivalent distortion value
 );
+    // The physical v2 lane holds any supported sample depth. Normalize the
+    // sum after all sixteen differences to keep HM's 12-bit distortion scale.
+    wire [2:0] shift = PIXEL_WIDTH != 12 ? SAD_SHIFT :
+                       depth_code == 0 ? 0 : depth_code == 1 ? 2 : SAD_SHIFT;
+
 
     // =========================================================================
     // Pixel extraction helper (combinational)
@@ -228,13 +234,13 @@ module sad_4x4 #(
                     valid_r <= s2_valid;
                     // Arithmetic right-shift by SAD_SHIFT (=2 for 10-bit)
                     // sad_raw is always non-negative, so logical == arithmetic
-                    sad_r   <= sad_raw_comb[RAW_WIDTH-1:SAD_SHIFT];
+                    sad_r   <= sad_raw_comb >> shift;
                 end
             end
         end else begin : combo_s3
             always @(*) begin
                 valid_r = s2_valid;
-                sad_r   = sad_raw_comb[RAW_WIDTH-1:SAD_SHIFT];
+                sad_r   = sad_raw_comb >> shift;
             end
         end
     endgenerate
