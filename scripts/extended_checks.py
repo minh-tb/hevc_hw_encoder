@@ -65,7 +65,12 @@ def directed(build):
         "tb_full_encoder/tb_chroma_angles": (None,),
         "tb_cabac/tb_chroma_pred": (None,),
         "tb_intra_pred_top/tb_chroma_filter": (None,),
-        "tb_cabac/tb_depth_headers": tuple(f"FORMAT={f},RDPCM={r}" for f in range(4) for r in (0, 1)),
+        "tb_cabac/tb_depth_headers": tuple(
+            f"FORMAT={f},RDPCM={r}" for f in range(4) for r in (0, 1)) + tuple(
+            f"FORMAT=3,CCP=1,RDPCM={r},TS={t}" for r in (0, 1) for t in (0, 1)),
+        "tb_transform/tb_ccp_luma_store": (None,),
+        "tb_transform/tb_ccp_residual": (None,),
+        "tb_cabac/tb_ccp_syntax": (None,),
         "tb_cabac/tb_rdpcm_syntax": (None,),
         "tb_ctx_model_store/tb_rdpcm_contexts": (None,),
         "tb_transform/tb_rdpcm_select": (None,),

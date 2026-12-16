@@ -236,6 +236,7 @@ module hevc_encoder_top #(
     wire monochrome = EXTENDED_PROFILE_EN && (active_format[1:0] == 0);
     wire chroma_422 = EXTENDED_PROFILE_EN && (active_format[1:0] == 2);
     wire chroma_444 = EXTENDED_PROFILE_EN && (active_format[1:0] == 3);
+    wire ccp_enabled = chroma_444 && active_format[5];
     wire chroma_full_height = chroma_422 || chroma_444;
     // The active picture owns its depth until all outstanding samples retire.
     wire [1:0] depth_code = EXTENDED_PROFILE_EN ? active_format[3:2] : 2'd1;
@@ -971,6 +972,7 @@ module hevc_encoder_top #(
         .cfg_sdh_en             (eff_sdh_en),
         .cfg_ts_en              (eff_ts_en),
         .cfg_rdpcm_en     (rdpcm_enabled),
+        .cfg_ccp_en       (ccp_enabled),
         .cfg_cu_qp_delta_en     (eff_dqp_en),
         .cfg_slice_chroma_qp_en (eff_slice_cqp_en),
         .cfg_pps_cb_qp_off      (eff_pps_cb_off),
@@ -3668,7 +3670,21 @@ module hevc_encoder_top #(
     reg signed [15:0] res_ram_q0, res_ram_q1;
     reg               dct_start;
     reg               dct_start_pre;
-    wire              dct_fwd_launch = (dct_start_pre || res_buf_ready) && !tq_stage_busy && !quant_pipe_busy && !rdoq_busy && !ts_rdo_busy;
+    // A CCP trial holds the residual buffer until its corrected replay.
+    // The last raw sample is still accepted on dct_start_pre.
+    reg ccp_allowed;
+    wire ccp_luma_cbf, ccp_valid, ccp_last;
+    wire [4:0] ccp_x, ccp_y;
+    wire signed [15:0] ccp_data;
+    wire [3:0] ccp_alpha;
+    reg [3:0] tq_ccp_alpha;
+    wire ccp_forward = ccp_allowed && reg_tu_comp != 0 && ccp_luma_cbf;
+    wire res_chosen_valid = ccp_forward ? ccp_valid : res_sub_valid;
+    wire [4:0] res_chosen_x = ccp_forward ? ccp_x : res_sub_x[4:0];
+    wire [4:0] res_chosen_y = ccp_forward ? ccp_y : res_sub_y[4:0];
+    wire signed [15:0] res_chosen = ccp_forward ? ccp_data : $signed(res_sub_data);
+    wire res_chosen_last = ccp_forward ? ccp_last : dct_start_pre;
+    wire dct_fwd_launch = (res_chosen_last || res_buf_ready) && !tq_stage_busy && !quant_pipe_busy && !rdoq_busy && !ts_rdo_busy;
 
 `ifndef SYNTHESIS
     integer r_idx;
@@ -3678,10 +3694,17 @@ module hevc_encoder_top #(
     end
 `endif
 
-    wire [9:0] res_ram_addr_a = res_sub_valid ? {res_sub_y[4:0], res_sub_x[4:0]} : dct_stream_in_addr0;
     always @(posedge clk) begin
-        if (res_sub_valid) begin
-            residual_ram[res_ram_addr_a] <= latched_cu_skip ? 16'sd0 : $signed(res_sub_data);
+        if (!rst_n || ctu_frame_start) ccp_allowed <= 0;
+        else if (trigger_leaf_cu)
+            ccp_allowed <= ccp_enabled && !md_eff_skip_flag && !leaf_pcm &&
+                           (!md_eff_is_intra || md_eff_chroma_pred_mode == 4);
+        if (dct_fwd_launch) tq_ccp_alpha <= ccp_forward ? ccp_alpha : 0;
+    end
+    wire [9:0] res_ram_addr_a = res_chosen_valid ? {res_chosen_y, res_chosen_x} : dct_stream_in_addr0;
+    always @(posedge clk) begin
+        if (res_chosen_valid) begin
+            residual_ram[res_ram_addr_a] <= latched_cu_skip ? 16'sd0 : res_chosen;
         end
         res_ram_q0 <= residual_ram[res_ram_addr_a];
     end
@@ -3946,7 +3969,7 @@ module hevc_encoder_top #(
                 tq_pred_bank        <= pred_wr_bank;
                 pred_wr_bank        <= ~pred_wr_bank;
             end else begin
-                if (dct_start_pre) begin
+                if (res_chosen_last) begin
                     res_buf_ready <= 1'b1;
                 end
                 if (commit_out_valid && commit_out_last) begin
@@ -5457,9 +5480,9 @@ module hevc_encoder_top #(
     wire [1:0] rdpcm_candidate;
     reg [1:0] tq_rdpcm;
     rdpcm_select u_rdpcm_select (
-        .clk(clk), .valid(res_sub_valid), .enabled(rdpcm_enabled),
+        .clk(clk), .valid(res_chosen_valid), .enabled(rdpcm_enabled),
         .intra(latched_cu_is_intra), .angle(active_tu_intra_mode),
-        .sample(res_sub_data), .x(res_sub_x[4:0]), .y(res_sub_y[4:0]),
+        .sample(res_chosen), .x(res_chosen_x), .y(res_chosen_y),
         .mode(rdpcm_candidate)
     );
     always @(posedge clk) begin
@@ -5794,8 +5817,8 @@ module hevc_encoder_top #(
     rdpcm_skip u_rdpcm_skip (
         .clk(clk), .rst_n(rst_n && !ctu_frame_start), .start(skip_trial_start),
         .vertical(tq_rdpcm[1]),
-        .load(rdpcm_enabled && res_sub_valid && reg_tu_size_log2 == 2),
-        .x(res_sub_x[1:0]), .y(res_sub_y[1:0]), .residual(res_sub_data),
+        .load(rdpcm_enabled && res_chosen_valid && reg_tu_size_log2 == 2),
+        .x(res_chosen_x[1:0]), .y(res_chosen_y[1:0]), .residual(res_chosen),
         .depth_code(depth_code), .chroma_format(active_format[1:0]), .comp(tq_tu_comp),
         .qp(rqt_cu_eff_qp), .cb_offset(eff_total_cb_off_r), .cr_offset(eff_total_cr_off_r),
         .scaling(|sl_mode), .weight(skip_weight), .pos(skip_pos),
@@ -6101,7 +6124,10 @@ module hevc_encoder_top #(
     reg [9:0]  idct_p2s_max;
     reg [2:0]  idct_p2s_log2;
     wire signed [15:0] idct_p2s_coeff_w = idct_zero_bypass ? 16'sd0 : dct_stream_out_rd_data0;
-    assign residual_data = idct_p2s_coeff_w; // Connect debug wire
+    wire signed [15:0] ccp_reconstructed;
+    wire signed [15:0] recon_residual = ccp_enabled && |tq_ccp_alpha ?
+                                               ccp_reconstructed : idct_p2s_coeff_w;
+    assign residual_data = recon_residual;
     
     wire [4:0] idct_p2s_x = (idct_p2s_log2 == 2) ? idct_p2s_idx[1:0] :
                             (idct_p2s_log2 == 3) ? idct_p2s_idx[2:0] :
@@ -6188,7 +6214,7 @@ module hevc_encoder_top #(
 
         .res_valid        (idct_p2s_active),
         .res_ready        (idct_p2s_ready),
-        .res_coeff        (idct_p2s_coeff_w),
+        .res_coeff        (recon_residual),
         .res_x_pu         ({1'b0, idct_p2s_x}),
         .res_y_pu         ({tq_pred_bank, idct_p2s_y}),
         .res_x_ctu        (tq_tu_x + {1'b0, idct_p2s_x}),  // CTU-relative for output positioning
@@ -6840,8 +6866,8 @@ module hevc_encoder_top #(
 
     // 2-bank distributed LUTRAMs for leaf metadata: {cbf(1), ts(1), scan(2), last_pos(10), cg_mask(64)} = 78 bits
     // Indexed by {comp[1:0], slot[3:0]} (64 entries per bank, 0 BRAMs, 0 TQ/CABAC contention)
-    (* ram_style = "distributed" *) reg [79:0] rqt_leaf_meta_ram_0 [0:(EXTENDED_PROFILE_EN ? 127 : 63)];
-    (* ram_style = "distributed" *) reg [79:0] rqt_leaf_meta_ram_1 [0:(EXTENDED_PROFILE_EN ? 127 : 63)];
+    (* ram_style = "distributed" *) reg [83:0] rqt_leaf_meta_ram_0 [0:(EXTENDED_PROFILE_EN ? 127 : 63)];
+    (* ram_style = "distributed" *) reg [83:0] rqt_leaf_meta_ram_1 [0:(EXTENDED_PROFILE_EN ? 127 : 63)];
 
     // 2-level non-aliasing BRAM scratch for Luma RQT parent save/restore (d0 <= 32x32, d1 <= 16x16)
     (* ram_style = "block" *) reg signed [15:0] d0_scr_coeff_e [0:511];
@@ -6851,8 +6877,8 @@ module hevc_encoder_top #(
     (* ram_style = "block" *) reg signed [15:0] d1_scr_coeff_o [0:511];
     (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] d1_scr_recon [0:1023];
 
-    reg [79:0] d0_saved_meta;
-    reg [79:0] d1_saved_meta;
+    reg [83:0] d0_saved_meta;
+    reg [83:0] d1_saved_meta;
 
     // RQT Controller FSM States
     localparam [4:0]
@@ -7111,7 +7137,7 @@ module hevc_encoder_top #(
         (rqt_sub_step == 2'd2 && (!chroma_422 || rqt_chroma_bottom));
 
     // Leaf meta LUTRAM write / read port sharing (TQ vs CABAC operate on disjoint banks!)
-    wire [79:0] tq_commit_meta_word = {rdpcm_applied, final_tu_nz, (ts_win_is_ts && final_tu_nz), tq_scan_mode_w, final_tu_last_idx, final_tu_cg_mask};
+    wire [83:0] tq_commit_meta_word = {tq_ccp_alpha, rdpcm_applied, final_tu_nz, (ts_win_is_ts && final_tu_nz), tq_scan_mode_w, final_tu_last_idx, final_tu_cg_mask};
     wire        rqt_rest_meta_we    = (rqt_state == RQT_RESTORE_TAIL);
     wire        rqt_commit_meta_we  = commit_out_valid && commit_out_last && !tq_cu_skip && !rqt_cu_skip;
     wire        meta_we_0 = !tq_cu_bank && (rqt_rest_meta_we || rqt_commit_meta_we);
@@ -7120,16 +7146,46 @@ module hevc_encoder_top #(
     wire [6:0] meta_write_key = rqt_rest_meta_we ? {3'd0,rqt_restore_slot_r} :
         {rqt_chroma_bottom,tq_tu_comp,rqt_cur_slot};
     wire [META_W-1:0] meta_waddr = meta_write_key[META_W-1:0];
-    wire [79:0] meta_wdata = rqt_rest_meta_we ? (rqt_restore_lvl ? d1_saved_meta : d0_saved_meta) : tq_commit_meta_word;
+    wire [83:0] meta_wdata = rqt_rest_meta_we ? (rqt_restore_lvl ? d1_saved_meta : d0_saved_meta) : tq_commit_meta_word;
 
     wire [6:0] cabac_meta_rd_addr;
     wire [META_W-1:0] meta_rd_addr_0 = (!tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ?
         {{(META_W-4){1'b0}},fl_slot} : cabac_meta_rd_addr[META_W-1:0];
     wire [META_W-1:0] meta_rd_addr_1 = ( tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ?
         {{(META_W-4){1'b0}},fl_slot} : cabac_meta_rd_addr[META_W-1:0];
-    wire [79:0] meta_rdata_0   = rqt_leaf_meta_ram_0[meta_rd_addr_0];
-    wire [79:0] meta_rdata_1   = rqt_leaf_meta_ram_1[meta_rd_addr_1];
-    reg  [79:0] rqt_flush_meta_q;
+    wire [83:0] meta_rdata_0   = rqt_leaf_meta_ram_0[meta_rd_addr_0];
+    wire [83:0] meta_rdata_1   = rqt_leaf_meta_ram_1[meta_rd_addr_1];
+    reg  [83:0] rqt_flush_meta_q;
+
+    // Forward luma reads align with residual_sub. Prefetch inverse sample
+    // zero on IDCT setup or the zero-CBF shortcut, then advance on accept.
+    wire ccp_first = idct_p2s_prep || tu_zero_cbf_bypass;
+    wire ccp_next = idct_p2s_active && idct_p2s_ready && (idct_p2s_idx != idct_p2s_max);
+    wire ccp_inv_read = (ccp_first || ccp_next) && |tq_ccp_alpha;
+    wire [5:0] ccp_rd_x = ccp_inv_read ?
+        tq_tu_x + (ccp_first ? 5'd0 : idct_p2s_x_next) : reg_tu_x + active_pred_x_q[4:0];
+    wire [5:0] ccp_rd_y = ccp_inv_read ?
+        tq_tu_y + (ccp_first ? 5'd0 : idct_p2s_y_next) : reg_tu_y + active_pred_y_q[4:0];
+    wire signed [15:0] ccp_luma;
+    ccp_luma_store u_ccp_luma (
+        .clk(clk), .rst_n(rst_n), .start_cu(trigger_leaf_cu), .large_cu(rqt_cu_l2 == 6),
+        .update((meta_we_0 || meta_we_1) && meta_write_key[5:4] == 0),
+        .cbf(meta_wdata[77]), .update_slot(meta_write_key[3:0]),
+        .slot(rqt_cur_slot), .available(ccp_luma_cbf),
+        .wr(ccp_allowed && idct_p2s_active && idct_p2s_ready && tq_tu_comp == 0),
+        .wr_x(tq_tu_x + idct_p2s_x), .wr_y(tq_tu_y + idct_p2s_y),
+        .wr_log2(idct_p2s_log2), .sample(idct_p2s_coeff_w),
+        .rd((ccp_forward && pred_valid_q) || ccp_inv_read),
+        .rd_x(ccp_rd_x), .rd_y(ccp_rd_y), .rd_log2(reg_tu_size_log2), .luma(ccp_luma)
+    );
+    ccp_residual u_ccp_residual (
+        .clk(clk), .rst_n(rst_n && !ctu_frame_start),
+        .in_valid(ccp_forward && res_sub_valid), .in_last(dct_start_pre),
+        .log2_size(reg_tu_size_log2), .x(res_sub_x[4:0]), .y(res_sub_y[4:0]),
+        .luma(ccp_luma), .chroma($signed(res_sub_data)), .alpha(ccp_alpha),
+        .out_x(ccp_x), .out_y(ccp_y), .out_valid(ccp_valid), .out_last(ccp_last),
+        .residual(ccp_data), .decoded(idct_p2s_coeff_w), .reconstructed(ccp_reconstructed)
+    );
 
     always @(posedge clk) begin
         if (meta_we_0) rqt_leaf_meta_ram_0[meta_waddr] <= meta_wdata;
@@ -7269,8 +7325,8 @@ module hevc_encoder_top #(
             d2_cost_sum            <= 36'd0;
             cur_tu_rd_cost         <= 36'd0;
             cur_tu_cbf             <= 1'b0;
-            d0_saved_meta          <= 80'd0;
-            d1_saved_meta          <= 80'd0;
+            d0_saved_meta          <= 84'd0;
+            d1_saved_meta          <= 84'd0;
             rqt_restore_lvl        <= 1'b0;
             rqt_restore_idx        <= 11'd0;
             rqt_restore_max_m1     <= 11'd0;
@@ -8568,6 +8624,8 @@ module hevc_encoder_top #(
     reg [2:0]  cabac_cur_chroma_l2;
     reg cabac_cur_dual, cabac_cur_cb_bottom, cabac_cur_cr_bottom;
     reg [3:0] cabac_pending_chroma;
+    reg cabac_leaf_ccp;
+    reg [3:0] cabac_cur_alpha;
 
     // Stack-top combinational decode
     wire [2:0] cabac_top_idx  = rqt_stk_ptr[2:0] - 3'd1;
@@ -8608,7 +8666,9 @@ module hevc_encoder_top #(
     wire [1:0] cabac_next_meta_comp = |cabac_pending_chroma[1:0] ? 2'd1 : 2'd2;
     assign cabac_meta_rd_addr = (cabac_state == CABAC_RQT_WAIT_COEFF) ?
         {cabac_next_bottom,cabac_next_meta_comp,cabac_cur_c_slot} : {3'd0,cabac_top_slot};
-    wire [79:0] cabac_meta_word = cabac_cu_coeff_bank ? meta_rdata_1 : meta_rdata_0;
+    wire [83:0] cabac_meta_word = cabac_cu_coeff_bank ? meta_rdata_1 : meta_rdata_0;
+    wire cabac_top_ccp = ccp_enabled && cabac_meta_word[77] &&
+                         (!cabac_cu_is_intra || cabac_cu_chroma_pm == 4);
     // Raw raster payload follows the same two-bank ownership as coefficients.
     localparam PCM_ADDR_BITS = EXTENDED_PROFILE_EN ? 12 : 11;
     (* ram_style="block" *) reg [PIXEL_WIDTH-1:0] pcm_store[0:(2<<PCM_ADDR_BITS)-1];
@@ -8682,7 +8742,9 @@ module hevc_encoder_top #(
             cabac_cur_slot        <= 4'd0;
             cabac_cur_cbf         <= 1'b0;
             cabac_cur_ts          <= 1'b0;
-            cabac_cur_rdpcm       <= 0;
+            cabac_cur_rdpcm <= 0;
+            cabac_cur_alpha <= 0;
+            cabac_leaf_ccp <= 0;
             cabac_cur_scan_mode   <= 2'd0;
             cabac_cur_last_pos    <= 10'd0;
             cabac_cur_cg_mask     <= 64'd0;
@@ -8857,7 +8919,10 @@ module hevc_encoder_top #(
                         cabac_cur_c_slot <= cabac_top_c_slot;
                         cabac_cur_chroma_l2 <= chroma_444 ? cabac_top_l2 :
                             (cabac_top_l2 > 3'd2) ? (cabac_top_l2 - 3'd1) : 3'd2;
-                        cabac_pending_chroma <= cabac_top_need_c ? cabac_chroma_flags : 4'd0;
+                        // Both CCP syntax elements are required even with zero chroma CBF.
+                        cabac_leaf_ccp <= cabac_top_ccp;
+                        cabac_pending_chroma <= cabac_top_ccp ? 4'b0101 :
+                                                cabac_top_need_c ? cabac_chroma_flags : 4'd0;
                     end
                     cabac_rqt_req <= 1'b1;
                     cabac_state   <= CABAC_RQT_WAIT_COEFF;
@@ -8873,6 +8938,7 @@ module hevc_encoder_top #(
                             cabac_pending_chroma <= cabac_remaining;
                             cabac_cur_bottom <= cabac_next_bottom;
                             cabac_cur_comp <= cabac_next_meta_comp;
+                            cabac_cur_alpha <= cabac_meta_word[83:80];
                             cabac_cur_tu_l2      <= cabac_cur_chroma_l2;
                             cabac_cur_slot       <= cabac_cur_c_slot;
                             cabac_cur_emit_split <= 1'b0;
@@ -9280,6 +9346,8 @@ module hevc_encoder_top #(
         .sdh_en              (eff_sdh_en && !cabac_bypass),
         .ts_en               (eff_ts_en && !cabac_bypass),
         .tu_ts_flag          (cabac_cur_ts),
+        .ccp_present         (cabac_leaf_ccp && cabac_cur_comp != 0),
+        .ccp_alpha           (cabac_cur_alpha),
         .rdpcm_enabled       (rdpcm_enabled), .rdpcm_mode(cabac_cur_rdpcm),
         .dqp_en              (eff_dqp_en),
         .cu_code_dqp         (cabac_rqt_dqp_pending),

@@ -1,6 +1,6 @@
 //=============================================================================
 // ctx_model_store.v
-// HEVC CABAC Context Model Store — 186 Main10 or 190 RExt contexts, 7 bits each
+// HEVC CABAC Context Model Store — 186 Main10 or 200 RExt contexts, 7 bits each
 //
 // Mapped from HM source:
 //   TLibCommon/ContextModel.h       :: ContextModel class, m_ucState

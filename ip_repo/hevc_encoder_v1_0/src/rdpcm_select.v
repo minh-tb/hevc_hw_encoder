@@ -4,21 +4,21 @@
 module rdpcm_select (
     input wire clk, valid, enabled, intra,
     input wire [5:0] angle,
-    input wire signed [12:0] sample,
+    input wire signed [15:0] sample,
     input wire [4:0] x, y,
     output wire [1:0] mode
 );
-    reg signed [12:0] left;
-    reg signed [12:0] above [0:31];
-    reg [22:0] raw, horizontal, vertical;
+    reg signed [15:0] left;
+    reg signed [15:0] above [0:31];
+    reg [26:0] raw, horizontal, vertical;
     wire first = x == 0 && y == 0;
-    function automatic [13:0] magnitude;
-        input signed [13:0] v;
+    function automatic [16:0] magnitude;
+        input signed [16:0] v;
         magnitude = v < 0 ? -v : v;
     endfunction
-    wire [13:0] direct = magnitude(sample);
-    wire [13:0] h = x == 0 ? direct : magnitude(sample - left);
-    wire [13:0] v = y == 0 ? direct : magnitude(sample - above[x]);
+    wire [16:0] direct = magnitude(sample);
+    wire [16:0] h = x == 0 ? direct : magnitude(sample - left);
+    wire [16:0] v = y == 0 ? direct : magnitude(sample - above[x]);
     always @(posedge clk) begin
         if (valid && enabled && !intra) begin
             left <= sample;

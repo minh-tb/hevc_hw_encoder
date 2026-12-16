@@ -361,10 +361,10 @@ module tb_runtime_resolution_axi;
         begin
             axi_read(12'h010, previous_qp);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
-            expect_csr(12'h054, EXTENDED ? 32'h1fff : 0);
+            expect_csr(12'h054, EXTENDED ? 32'h3fff : 0);
             expect_csr(12'h058, 0);
             axi_write(12'h054, 32'hffff_ffff);
-            expect_csr(12'h054, EXTENDED ? 32'h1fff : 0);
+            expect_csr(12'h054, EXTENDED ? 32'h3fff : 0);
             axi_write_strobed(12'h050, 32'hffff_ffff, 4'he);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
             axi_write(12'h050, 6);

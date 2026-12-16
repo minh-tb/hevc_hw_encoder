@@ -184,5 +184,8 @@
             8'd183: begin iv_I = 8'd139; iv_P = 8'd139; iv_B = 8'd139; end
             8'd184: begin iv_I = 8'd139; iv_P = 8'd139; iv_B = 8'd139; end
             8'd185: begin iv_I = 8'd154; iv_P = 8'd154; iv_B = 8'd154; end
+            // CCP uses five contexts per plane (four magnitude bins and the sign).
+            8'd190, 8'd191, 8'd192, 8'd193, 8'd194,
+            8'd195, 8'd196, 8'd197, 8'd198, 8'd199: begin iv_I = 8'd154; iv_P = 8'd154; iv_B = 8'd154; end
             // Explicit RDPCM presence and direction, each with Y and Cb/Cr contexts.
             8'd186, 8'd187, 8'd188, 8'd189: begin iv_I = 8'd154; iv_P = 8'd139; iv_B = 8'd139; end

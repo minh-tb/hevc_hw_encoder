@@ -2,7 +2,7 @@
 module tb_rdpcm_select;
     reg clk=0,valid=0,enabled,intra;
     reg [5:0] angle;
-    reg signed [12:0] sample;
+    reg signed [15:0] sample;
     reg [4:0] x,y;
     wire [1:0] mode;
     integer i,j,t,n,d,checks=0;
@@ -21,7 +21,7 @@ module tb_rdpcm_select;
             for(n=4;n<=32;n=n*2) for(t=0;t<3;t=t+1) begin
                 for(j=0;j<n;j=j+1) for(i=0;i<n;i=i+1) begin
                     @(negedge clk); valid=1; x=i; y=j;
-                    sample = ((t==1 ? j : t==2 ? i : i+j) & 1) ? 4095 : -4095;
+                    sample = ((t==1 ? j : t==2 ? i : i+j) & 1) ? (n==16 ? 8192 : 16383) : (n==16 ? -8192 : -16383);
                     if ((i+j)%5==0) begin @(negedge clk); valid=0; sample='x; end
                 end
                 @(negedge clk); valid=0;

@@ -538,6 +538,48 @@ module tb_b_frame_encoder;
     // upper/lower transform pairs. A launch alone is insufficient.
     // Count only accepted coefficient payloads, never an RQT trial or header.
     integer implicit_bypass=0, implicit_skip=0, explicit_bypass=0, explicit_skip=0;
+    // Count only accepted scale syntax, once per plane. Check the
+    // reconstruction separately, before the luma addition is clipped.
+    integer ccp_cb=0,ccp_cr=0,ccp_zero_cb=0,ccp_zero_cr=0,ccp_off=0;
+    integer ccp_intra=0,ccp_inter=0,ccp_negative=0,ccp_positive=0;
+    integer ccp_fix_cb=0,ccp_fix_cr=0,ccp_inverse=0,scale_ref,delta_ref;
+    always @(posedge clk) if (rst_n && act_format[5]) begin
+        if (uut.u_cabac_enc_top.u_sc.bin_valid && uut.u_cabac_enc_top.cu_bin_rdy &&
+            uut.u_cabac_enc_top.u_sc.state == uut.u_cabac_enc_top.u_sc.S_CCP_ABS &&
+            uut.u_cabac_enc_top.u_sc.scale_bin==0) begin
+            if (uut.cabac_cur_comp==0 || (uut.cabac_cu_is_intra && uut.cabac_cu_chroma_pm!=4))
+                $fatal(1,"CCP outside eligible TU");
+            if (uut.cabac_cur_alpha==0) ccp_off <= ccp_off+1;
+            else begin
+                if (uut.cabac_cu_is_intra) ccp_intra <= ccp_intra+1;
+                else ccp_inter <= ccp_inter+1;
+                if (uut.cabac_cur_alpha[3]) ccp_negative <= ccp_negative+1;
+                else ccp_positive <= ccp_positive+1;
+                if (uut.cabac_cur_comp==1) begin
+                    ccp_cb <= ccp_cb+1;
+                    if (!uut.cabac_cur_cbf) ccp_zero_cb <= ccp_zero_cb+1;
+                end else begin
+                    ccp_cr <= ccp_cr+1;
+                    if (!uut.cabac_cur_cbf) ccp_zero_cr <= ccp_zero_cr+1;
+                end
+            end
+        end
+        if (uut.tq_ccp_alpha!=0 && uut.idct_p2s_active && uut.idct_p2s_ready) begin
+            if (uut.tq_tu_comp==0 || !uut.ccp_luma_cbf) $fatal(1,"CCP without luma");
+            if (uut.idct_p2s_idx==0) ccp_inverse <= ccp_inverse+1;
+            scale_ref=1 << (uut.tq_ccp_alpha[2:0]-1);
+            if (uut.tq_ccp_alpha[3]) scale_ref=-scale_ref;
+            delta_ref=((scale_ref*$signed(uut.ccp_luma))>>>3)+$signed(uut.idct_p2s_coeff_w);
+            if (delta_ref>32767) delta_ref=32767;
+            if (delta_ref< -32768) delta_ref=-32768;
+            if (uut.recon_residual!==delta_ref[15:0]) $fatal(1,"CCP inverse");
+            if (uut.idct_zero_bypass && delta_ref!=0) begin
+                if (uut.tq_tu_comp==1) ccp_fix_cb <= ccp_fix_cb+1;
+                else ccp_fix_cr <= ccp_fix_cr+1;
+            end
+        end
+    end
+
     integer rdpcm_h=0, rdpcm_v=0, rdpcm_off=0, rdpcm_dirs=0;
     integer skip_trials=0, skip_wins=0, eligible_inter=0;
     reg [3:0] implicit_sizes=0;
@@ -756,7 +798,7 @@ module tb_b_frame_encoder;
     initial begin
         if (!$value$plusargs("FORMAT=%h", act_format)) act_format = 8'h05;
         if ((!EXTENDED && act_format != 5) ||
-            (act_format[7:5] != 0 || act_format[3:2] == 3))
+            (act_format[7:6] != 0 || act_format[3:2] == 3 || (act_format[5] && act_format[1:0]!=3)))
             $fatal(1, "Unsupported video format %h", act_format);
         sample_depth = 8 + 2 * act_format[3:2];
         if (!$value$plusargs("ACTIVE_W=%d", act_w)) act_w = TB_WIDTH[11:0];
@@ -1141,7 +1183,13 @@ module tb_b_frame_encoder;
     integer fd_hw, h_f, h_i;
     always @(posedge clk) begin
         if (encode_done) begin
-                if (act_format[4]) begin
+            if (act_format[5]) begin
+                $display("CCP cb=%0d cr=%0d zero_cb=%0d zero_cr=%0d fix_cb=%0d fix_cr=%0d intra=%0d inter=%0d pos=%0d neg=%0d off=%0d inverse=%0d",
+                    ccp_cb,ccp_cr,ccp_zero_cb,ccp_zero_cr,ccp_fix_cb,ccp_fix_cr,ccp_intra,ccp_inter,
+                    ccp_positive,ccp_negative,ccp_off,ccp_inverse);
+                if(ccp_inverse!=ccp_cb+ccp_cr) $fatal(1,"CCP syntax/reconstruction disagreement");
+            end
+            if (act_format[4]) begin
                 $display("RDPCM intra_bypass=%0d intra_ts=%0d inter_bypass=%0d inter_ts=%0d hor=%0d ver=%0d sizes=%0h off=%0d dirs=%0d trials=%0d wins=%0d",
                     implicit_bypass,implicit_skip,explicit_bypass,explicit_skip,rdpcm_h,rdpcm_v,
                     implicit_sizes,rdpcm_off,rdpcm_dirs,skip_trials,skip_wins);

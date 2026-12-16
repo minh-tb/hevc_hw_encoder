@@ -65,7 +65,7 @@ module param_set_writer #(
     input  wire [3:0]  cfg_num_ref_l1_m1,
     input  wire signed [6:0] cfg_init_qp_m26,
     input  wire        cfg_ts_en,
-    input  wire        cfg_rdpcm_en,
+    input  wire        cfg_rdpcm_en, cfg_ccp_en,
     input  wire        cfg_cu_qp_delta_en,
     input  wire [1:0]  cfg_diff_cu_qp_depth,
     input  wire signed [4:0] cfg_cb_qp_off,
@@ -152,6 +152,8 @@ module param_set_writer #(
     // Annex A permits RDPCM in the Main 4:4:4 family even when
     // chroma_format_idc signals a subsampled or luma-only picture.
     wire rdpcm = cfg_rdpcm_en === 1'b1;
+    wire ccp = (cfg_ccp_en === 1'b1) && chroma_format == 3;
+    wire range_extension = rdpcm || ccp;
     wire rext_profile = rdpcm || full_height || bit_depth == 12;
     wire [2:0] max_depth_flags = bit_depth == 12 ? 3'b100 :
         bit_depth == 10 || (!rdpcm && chroma_format == 2) ? 3'b110 : 3'b111;
@@ -387,9 +389,9 @@ module param_set_writer #(
                     6'd46: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // bitstream_restriction_flag = 0
                     6'd47: begin
                         next_cmd_type = CMD_BITS;
-                        next_cmd_nbits = rdpcm ? 6'd18 : 6'd1;
+                        next_cmd_nbits = range_extension ? 6'd18 : 6'd1;
                         // SPS extension present, range extension, implicit and explicit RDPCM.
-                        next_cmd_val = rdpcm ? {14'd0,1'b1,8'h80,9'b001100000} : 32'd0;
+                        next_cmd_val = range_extension ? {14'd0,1'b1,8'h80,2'd0,rdpcm,rdpcm,5'd0} : 32'd0;
                     end
                     default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
                 endcase
@@ -450,7 +452,15 @@ module param_set_writer #(
                         next_cmd_type=CMD_BITS; next_cmd_nbits=1; next_cmd_val=0; next_step=15;
                     end
                     6'd15: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // log2_parallel_merge_level_minus2
-                    6'd16: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd2;  next_cmd_val = 32'd0; next_step=21; end // slice_segment_header_ext=0, pps_ext=0
+                    6'd16: begin
+                        next_cmd_type = CMD_BITS;
+                        // slice header extension off. PPS range extension sets
+                        // only CCP. TS size and both SAO scales use ue(0).
+                        next_cmd_nbits = !ccp ? 6'd2 : eff_ts_en ? 6'd15 : 6'd14;
+                        next_cmd_val = !ccp ? 0 : eff_ts_en ?
+                            {2'b01,8'h80,1'b1,2'b10,2'b11} : {2'b01,8'h80,2'b10,2'b11};
+                        next_step=21;
+                    end
                     default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
                 endcase
             end

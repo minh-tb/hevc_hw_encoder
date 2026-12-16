@@ -1,5 +1,5 @@
 // Parse actual accepted bytes, including stalled packer output.
-module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1, RDPCM=0);
+module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1, RDPCM=0, CCP=0, TS=0);
     reg clk=0,rst_n=0,vps_req=0,sps_req=0,pcm=0;
     reg [1:0] depth_code;
     wire vps_done,sps_done,pps_done,sei_done,rbsp_valid;
@@ -13,7 +13,7 @@ module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1, RDPCM=0);
         cycle<=cycle+1;
         if(rbsp_valid && ready) begin data[bytes]<=rbsp_byte; bytes<=bytes+1; end
     end
-    param_set_writer dut(.cfg_rdpcm_en(RDPCM!=0),.clk(clk),.rst_n(rst_n),.depth_code(depth_code),.chroma_format(FORMAT[1:0]),
+    param_set_writer dut(.cfg_rdpcm_en(RDPCM!=0),.cfg_ccp_en(CCP!=0),.cfg_ts_en(TS!=0),.clk(clk),.rst_n(rst_n),.depth_code(depth_code),.chroma_format(FORMAT[1:0]),
         .vps_req(vps_req),.sps_req(sps_req),.pps_req(pps_req),.aud_req(1'b0),.sei_req(sei_req),
         .pps_done(pps_done),.sei_done(sei_done),.sei_hash_y(32'h546180a7),
         .sei_hash_cb(32'hbadbad01),.sei_hash_cr(32'hbadbad02),
@@ -80,15 +80,31 @@ module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1, RDPCM=0);
                     bits(3,1); bits(1,pcm);
                     if(pcm) begin bits(4,depth-1); bits(4,depth-1); ue(0); ue(2); bits(1,1); end
                     ue(1); ue(1); ue(0); ue(0); bits(1,1);
-                    bits(5,4+RDPCM); // long-term, TMVP, smoothing, VUI, extension
-                    if (RDPCM) begin
+                    bits(5,4+(RDPCM || (CCP && FORMAT==3))); // long-term, TMVP, smoothing, VUI, extension
+                    if (RDPCM || (CCP && FORMAT==3)) begin
                         bits(8,128);  // sps_range_extension_flag only
-                        bits(9,9'b001100000); // implicit + explicit RDPCM
+                        bits(9,RDPCM ? 9'b001100000 : 0); // implicit + explicit RDPCM
                     end
                     bits(1,1); // trailing bit
                     if(8*bytes-pos>7) $fatal(1,"unexpected syntax");
                     bits(8*bytes-pos,0);
                 end
+            end
+            if (FORMAT==3) begin
+                bytes=0; pps_req=1; @(negedge clk); pps_req=0;
+                while(!pps_done) @(negedge clk);
+                pos=0;
+                ue(0); ue(0); pos=pos+7; ue(0); ue(0); ue(0);
+                bits(3,2*TS); ue(5); ue(8); bits(8,8'h82);
+                bits(2,0); ue(0); bits(2,CCP);
+                if (CCP) begin
+                    bits(8,128);
+                    if (TS) ue(0);
+                    bits(2,2); ue(0); ue(0);
+                end
+                bits(1,1);
+                if (8*bytes-pos>7) $fatal(1,"unexpected PPS syntax");
+                bits(8*bytes-pos,0);
             end
             if (FORMAT==0) begin
                 bytes=0; pps_req=1; @(negedge clk); pps_req=0;

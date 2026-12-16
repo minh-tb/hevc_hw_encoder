@@ -51,6 +51,8 @@ module syntax_coeff #(
     input  wire                          ts_en,
     input  wire                          tu_ts_flag,
     input  wire                          rdpcm_enabled, tq_bypass,
+    input  wire                          ccp_present,
+    input  wire [3:0]                    ccp_alpha,
     input  wire [1:0]                    rdpcm_mode, // 0 off, 1 horizontal, 2 vertical
     input  wire                          dqp_en,
     input  wire                          cu_code_dqp,
@@ -347,7 +349,9 @@ module syntax_coeff #(
         S_DQP_EG0     = 5'd26,  // cu_qp_delta_abs EG0 suffix
         S_DQP_SIGN    = 5'd27,  // cu_qp_delta_sign_flag
         S_RDPCM_FLAG  = 5'd28,
-        S_RDPCM_DIR   = 5'd29;
+        S_RDPCM_DIR   = 5'd29,
+        S_CCP_ABS     = 5'd30,
+        S_CCP_SIGN    = 5'd31;
 
     reg [4:0]  state;
 
@@ -355,6 +359,8 @@ module syntax_coeff #(
     wire        eff_real_cbf_en = (real_cbf_en === 1'b1);
     wire        eff_cu_cbf_cb   = (cu_cbf_cb === 1'b1);
     wire        eff_cu_cbf_cr   = (cu_cbf_cr === 1'b1);
+    reg [3:0] alpha_r;
+    reg [1:0] scale_bin;
     reg [1:0] rdpcm_r;
     reg explicit_r;
     reg hide_signs_r;
@@ -393,6 +399,7 @@ module syntax_coeff #(
     reg        rqt_infer_luma_r;
     reg        rqt_valid_cbf_r;
     reg [1:0]  comp_r;
+    wire [7:0] scale_ctx = comp_r == 1 ? 8'd190 : 8'd195;
     reg        is_intra_r;
     reg [2:0]  tu_size_log2_r;
     reg        cbf_r;
@@ -689,6 +696,12 @@ module syntax_coeff #(
                 bin_ctx_id = (comp_r == 2'd0) ? 8'd183 : 8'd184;
             end
 
+            S_CCP_ABS, S_CCP_SIGN: begin
+                bin_valid = 1'b1;
+                bin_value = state == S_CCP_ABS ? scale_bin < alpha_r[2:0] : alpha_r[3];
+                bin_ctx_id = scale_ctx + (state == S_CCP_ABS ? {1'b0,scale_bin} : 3'd4);
+            end
+
             S_RDPCM_FLAG, S_RDPCM_DIR: begin
                 bin_valid = 1'b1;
                 bin_value = (state == S_RDPCM_FLAG) ? |rdpcm_r : rdpcm_r[1];
@@ -913,6 +926,8 @@ module syntax_coeff #(
             cr_bottom_r <= 0;
             any_cbf_r           <= 1'b0;
             tu_ts_r             <= 1'b0;
+            scale_bin <= 0;
+            alpha_r <= 0;
             rdpcm_r <= 0;
             explicit_r <= 0;
             hide_signs_r <= 0;
@@ -1043,7 +1058,11 @@ module syntax_coeff #(
                             if (eff_rqt_emit_root) begin
                                 state <= S_STUB_ROOT;
                             end else if ((comp_id != 2'd0) && !eff_rqt_hdr_only) begin
-                                state <= start_coeff;
+                                if (ccp_present === 1'b1) begin
+                                    scale_bin <= 0;
+                                    alpha_r <= ccp_alpha;
+                                    state <= S_CCP_ABS;
+                                end else state <= start_coeff;
                             end else if (eff_rqt_emit_split) begin
                                 state <= S_STUB_SPLIT;
                             end else if (eff_rqt_emit_cb) begin
@@ -1244,6 +1263,20 @@ module syntax_coeff #(
                 end
 
                 // --- transform_skip_flag (ctx 183 Luma / 184 Chroma) ---
+                // Truncated unary magnitude (maximum 4), then a sign
+                // for nonzero alpha. CBF gates only the residual syntax.
+                S_CCP_ABS: if (bin_rdy) begin
+                    if (alpha_r[2:0] == 0) begin
+                        state <= cbf_r ? resume_coeff : S_IDLE;
+                        coeff_done <= !cbf_r;
+                    end else if (scale_bin == 3 || scale_bin == alpha_r[2:0])
+                        state <= S_CCP_SIGN;
+                    else scale_bin <= scale_bin + 1'b1;
+                end
+                S_CCP_SIGN: if (bin_rdy) begin
+                    state <= cbf_r ? resume_coeff : S_IDLE;
+                    coeff_done <= !cbf_r;
+                end
                 S_TS_FLAG:    if (bin_rdy) state <= after_ts;
                 S_RDPCM_FLAG: if (bin_rdy) state <= |rdpcm_r ? S_RDPCM_DIR : S_LAST_X_PRE;
                 S_RDPCM_DIR:  if (bin_rdy) state <= S_LAST_X_PRE;

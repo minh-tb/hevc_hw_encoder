@@ -119,11 +119,17 @@ def fixture(case, depth, directory, mono=False, chroma=1):
                         value = ((61*x + 127*y + 823*plane + 79*poc) & 4095) >> (12-depth)
                         if case.name == "exact":
                             value = peak * ((x ^ y) & 1)
-                        elif case.pattern in ("stripe", "fine", "medium"):
+                        elif case.pattern == "ramp8":
+                            value = (value >> (depth-8)) << (depth-8)
+                        elif case.pattern in ("stripe", "fine", "medium", "opposed", "half"):
                             cell = 8 if case.pattern == "medium" else 16
                             a, b = (x, y) if (x*sx//cell + y*sy//cell) % 2 == 0 else (y, x)
-                            if case.pattern == "stripe":
+                            if case.pattern in ("stripe", "opposed", "half"):
                                 value = 36 + (a*97+11) % 155 + 16*((poc+b//4) % 2)
+                                if case.pattern == "opposed" and plane == 2:
+                                    value = 256 - value
+                                if case.pattern == "half" and plane:
+                                    value = 128 + (value-128)//(2*plane)
                             else:
                                 spacing = 16 if case.pattern == "medium" else 4
                                 value = 14 + (a*47 + 12*(b//spacing) + plane*25) % 183
@@ -204,7 +210,8 @@ def check_mono(decoder_log, log, case):
     return coverage
 
 
-def run_case(sim, root, depth, case, chroma=1, decoder=TAPP_DEC, *, rdpcm=False):
+def run_case(sim, root, depth, case, chroma=1, decoder=TAPP_DEC, *, rdpcm=False, ccp=False):
+    require(not ccp or chroma == 3, "CCP requires 4:4:4")
     mono = chroma == 0
     exe, env = sim
     name = f"{case.name}_{depth}"
@@ -214,7 +221,7 @@ def run_case(sim, root, depth, case, chroma=1, decoder=TAPP_DEC, *, rdpcm=False)
                      "hw_recon.yuv", "hw_recon_pre.yuv", "decoded.yuv", "decoder.log"):
         (directory / filename).unlink(missing_ok=True)
     source = fixture(case, depth, directory, mono, chroma)
-    code = chroma + 4 * ((depth - 8)//2) + 16 * rdpcm
+    code = chroma + 4 * ((depth - 8)//2) + 16 * rdpcm + 32 * ccp
     args = [exe, f"+FORMAT={code:x}", f"+ACTIVE_W={case.width}", f"+ACTIVE_H={case.height}",
             f"+FRAMES={case.frames}", f"+QP={case.qp}", "+RT_FAST=0", *case.plusargs(),
             *(f"+HEX_{c.upper()}=in_{c}.hex" for c in ("y" if mono else "yuv")),

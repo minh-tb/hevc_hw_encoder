@@ -36,7 +36,7 @@ module tb_syntax_coeff;
         .COEFF_W  (COEFF_W),
         .BLK_SIZE (BLK_SIZE),
         .N_COEFF  (N_COEFF)
-    ) dut (.rdpcm_enabled(1'b0),.rdpcm_mode(2'd0),.tq_bypass(1'b0),.*);
+    ) dut (.ccp_present(1'b0),.ccp_alpha(4'd0),.rdpcm_enabled(1'b0),.rdpcm_mode(2'd0),.tq_bypass(1'b0),.*);
 
     // =========================================================================
     // Clock & Reset Generation
