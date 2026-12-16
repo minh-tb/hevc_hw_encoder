@@ -73,6 +73,7 @@ module tb_frame_store;
 
     // DUT
     frame_store dut (
+        .chroma_format(2'd1),
         .clk(clk), .rst_n(rst_n),
         .wr_valid(wr_valid), .wr_ready(wr_ready), .wr_pixel(wr_pixel),
         .wr_x(wr_x), .wr_y(wr_y), .wr_comp(wr_comp), .wr_slot(wr_slot), .wr_last(wr_last),

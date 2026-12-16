@@ -11,7 +11,7 @@
 
 module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
     input  wire [1:0]  depth_code,
-    input wire monochrome,
+    input wire [1:0] chroma_format,
     input  wire        clk,
     input  wire        rst_n,
     input  wire        load,
@@ -42,10 +42,17 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
     output reg  [1:0]  comp
 );
 
-    wire mono = (monochrome === 1'b1);
+    wire mono = chroma_format == 0;
+    wire full_width = chroma_format == 3;
+    wire full_height = chroma_format != 1;
+    localparam C_BITS = PIXEL_WIDTH > 10 ? 12 : 10;
+    localparam C_RAM_STYLE = PIXEL_WIDTH > 10 ? "ultra" : "block";
+    wire [11:0] pcm_samples;
+    pcm_sample_count u_samples(.chroma_format(chroma_format),
+        .log2_size(size == 32 ? 3'd5 : size == 16 ? 3'd4 : 3'd3), .samples(pcm_samples));
     (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] lum [0:8191];
-    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cb  [0:2047];
-    (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cr  [0:2047];
+    (* ram_style = C_RAM_STYLE *) reg [PIXEL_WIDTH-1:0] cb [0:(2<<C_BITS)-1];
+    (* ram_style = C_RAM_STYLE *) reg [PIXEL_WIDTH-1:0] cr [0:(2<<C_BITS)-1];
 
     localparam [3:0]
         IDLE     = 4'd0,
@@ -66,20 +73,30 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
     reg       vld, first, eoc;
 
     wire       scanning = (state == SCAN) || (state == RAW);
-    wire [5:0] limit    = (plane == 2'd0) ? (side - 1'b1) : ((side >> 1) - 1'b1);
-    wire [5:0] ax       = ((plane == 2'd0) ? sx : (sx >> 1)) + xx;
-    wire [5:0] ay       = ((plane == 2'd0) ? sy : (sy >> 1)) + yy;
-    wire       tail     = (xx == limit) && (yy == limit) && (mono || plane == 2'd2);
+    wire sx_full = plane == 0 || full_width;
+    wire sy_full = plane == 0 || full_height;
+    wire [5:0] last_x = (sx_full ? side : side >> 1) - 1'b1;
+    wire [5:0] last_y = (sy_full ? side : side >> 1) - 1'b1;
+    wire [5:0] ax = (sx_full ? sx : sx >> 1) + xx;
+    wire [5:0] ay = (sy_full ? sy : sy >> 1) + yy;
+    wire tail = (xx == last_x) && (yy == last_y) && (mono || plane == 2'd2);
+    // Chroma rows have 32 entries for 4:2:0 and 4:2:2, 64 for 4:4:4.
+    wire [11:0] c_write = full_width ? wr_addr :
+                          full_height ? {1'b0, wr_addr[11:6], wr_addr[5:1]} :
+                                        {2'b0, wr_addr[11:7], wr_addr[5:1]};
+    wire [11:0] c_read = full_width ? {ay, ax} : {1'b0, ay, ax[4:0]};
 
     always @(posedge clk) begin
         if (load) begin
-            lum[{wr_bank, wr_addr}]                 <= y_in;
-            cb[{wr_bank, wr_addr[11:7], wr_addr[5:1]}] <= u_in;
-            cr[{wr_bank, wr_addr[11:7], wr_addr[5:1]}] <= v_in;
+            lum[{wr_bank, wr_addr}] <= y_in;
+            if (!mono) begin
+                cb[{wr_bank, c_write[C_BITS-1:0]}] <= u_in;
+                cr[{wr_bank, c_write[C_BITS-1:0]}] <= v_in;
+            end
         end
         ly    <= lum[{bank, ay, ax}];
-        lu    <= cb[{bank, ay[4:0], ax[4:0]}];
-        lv    <= cr[{bank, ay[4:0], ax[4:0]}];
+        lu    <= cb[{bank, c_read[C_BITS-1:0]}];
+        lv    <= cr[{bank, c_read[C_BITS-1:0]}];
         comp  <= plane;
         x     <= ax;
         y     <= ay;
@@ -169,11 +186,11 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
             plane      <= 2'd0;
         end else begin
             if (scanning) begin
-                if (xx != limit) begin
+                if (xx != last_x) begin
                     xx <= xx + 6'd1;
                 end else begin
                     xx <= 6'd0;
-                    if (yy != limit) begin
+                    if (yy != last_y) begin
                         yy <= yy + 6'd1;
                     end else begin
                         yy    <= 6'd0;
@@ -201,8 +218,7 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
                         shift <= qp / 6 + 1;
                         lam  <= lambda;
                         // Include flag, termination and alignment budget.
-                        raw_bits    <= (mono ? (size == 32 ? 16'd1024 : size == 16 ? 16'd256 : 16'd64) :
-                                              (size == 32 ? 16'd1536 : size == 16 ? 16'd384 : 16'd96)) * sample_depth + 16'd16;
+                        raw_bits    <= pcm_samples * sample_depth + 16'd16;
                         normal_bits <= 16'd12;
                         exact_bits  <= 16'd13;
                         distortion  <= 36'd0;

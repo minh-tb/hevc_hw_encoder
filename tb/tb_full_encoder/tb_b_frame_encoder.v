@@ -215,7 +215,7 @@ module tb_b_frame_encoder;
     localparam CTUS_Y          = (TB_HEIGHT + `CTU_SIZE - 1) / `CTU_SIZE;
     localparam TOTAL_CTUS      = CTUS_X * CTUS_Y;
     localparam FRAME_PIXELS_Y  = TB_WIDTH * TB_HEIGHT;
-    localparam FRAME_PIXELS_C  = (TB_WIDTH / 2) * (TB_HEIGHT / 2);
+    localparam FRAME_PIXELS_C  = EXTENDED ? FRAME_PIXELS_Y : (TB_WIDTH / 2) * (TB_HEIGHT / 2);
     localparam CHROMA_WIDTH    = TB_WIDTH / 2;
     localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
     localparam MAX_CTUS = ((TB_WIDTH + 63) / 64) * ((TB_HEIGHT + 63) / 64);
@@ -534,6 +534,38 @@ module tb_b_frame_encoder;
     // component at the request boundary before addresses lose plane identity.
     // Neighbor deblocking and SAO can rewrite border pixels. Track unique
     // coordinates separately from all writes accepted by frame_store.
+    // Count completed reconstruction transactions, including matching
+    // upper/lower transform pairs. A launch alone is insufficient.
+    integer dual_tus, full_tus;
+    reg upper_pending;
+    reg [1:0] upper_comp;
+    reg [5:0] upper_x, upper_y;
+    reg [2:0] upper_l2;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            dual_tus <= 0;
+            full_tus <= 0;
+            upper_pending <= 0;
+        end else if (uut.recon_out_valid && uut.recon_out_last && uut.recon_out_comp != 0) begin
+            if (act_format[1:0]==2) begin
+                if (uut.rqt_chroma_bottom) begin
+                    if (!upper_pending || upper_comp != uut.recon_out_comp || upper_l2 != uut.tq_tu_size_log2 ||
+                        upper_x != uut.tq_tu_x || upper_y + (6'd1 << upper_l2) != uut.tq_tu_y)
+                        $fatal(1,"Unpaired 4:2:2 chroma transform");
+                    dual_tus <= dual_tus+1;
+                    upper_pending <= 0;
+                end else begin
+                    if (upper_pending) $fatal(1,"Dropped bottom chroma TU");
+                    upper_pending <= 1;
+                    upper_comp <= uut.recon_out_comp;
+                    upper_l2 <= uut.tq_tu_size_log2;
+                    upper_x <= uut.tq_tu_x;
+                    upper_y <= uut.tq_tu_y;
+                end
+            end
+            if (act_format[1:0]==3 && uut.tq_tu_size_log2==5) full_tus <= full_tus+1;
+        end
+    end
     reg mono_seen [0:FRAME_PIXELS_Y-1];
     integer mono_i, mono_addr;
     integer mono_samples, mono_writes, mono_reads, mono_write_bytes, mono_frames;
@@ -687,12 +719,12 @@ module tb_b_frame_encoder;
     // File Output Stream
     integer fd_out;
     integer f_idx, ctu_idx, pix_idx;
-    integer lx, ly, fx, fy, cx, cy, fcx, fcy;
+    integer lx, ly, fx, fy, fcx, fcy;
     integer hi_init, hf_init, tmp_flag;
     initial begin
         if (!$value$plusargs("FORMAT=%h", act_format)) act_format = 8'h05;
         if ((!EXTENDED && act_format != 5) ||
-            (act_format[7:4] != 0 || act_format[3:2] == 3 || act_format[1:0] > 1))
+            (act_format[7:4] != 0 || act_format[3:2] == 3))
             $fatal(1, "Unsupported video format %h", act_format);
         sample_depth = 8 + 2 * act_format[3:2];
         if (!$value$plusargs("ACTIVE_W=%d", act_w)) act_w = TB_WIDTH[11:0];
@@ -723,8 +755,8 @@ module tb_b_frame_encoder;
 
         act_w_i        = act_w;
         act_h_i        = act_h;
-        act_cw         = act_w >> 1;
-        act_ch         = act_h >> 1;
+        act_cw         = (act_format[1:0] == 3) ? act_w : (act_w >> 1);
+        act_ch         = act_format[1] ? act_h : (act_h >> 1);
         act_ctus_x     = (act_w + `CTU_SIZE - 1) / `CTU_SIZE;
         act_ctus_y     = (act_h + `CTU_SIZE - 1) / `CTU_SIZE;
         act_total_ctus = act_ctus_x * act_ctus_y;
@@ -788,10 +820,8 @@ module tb_b_frame_encoder;
                     ly = pix_idx / `CTU_SIZE;
                     fx = (ctu_idx % act_ctus_x) * `CTU_SIZE + lx;
                     fy = (ctu_idx / act_ctus_x) * `CTU_SIZE + ly;
-                    cx = lx / 2;
-                    cy = ly / 2;
-                    fcx = (ctu_idx % act_ctus_x) * (`CTU_SIZE / 2) + cx;
-                    fcy = (ctu_idx / act_ctus_x) * (`CTU_SIZE / 2) + cy;
+                    fcx = act_format[1:0]==3 ? fx : fx/2;
+                    fcy = act_format[1] ? fy : fy/2;
 
                     in_valid   <= 1'b1;
                     in_pixel_y <= foreman_mem_y[f_idx*act_pixels_y + ((fy  < act_h_i) ? fy  : (act_h_i - 1)) * act_w_i + ((fx  < act_w_i) ? fx  : (act_w_i - 1))];
@@ -1079,6 +1109,10 @@ module tb_b_frame_encoder;
     integer fd_hw, h_f, h_i;
     always @(posedge clk) begin
         if (encode_done) begin
+                if (act_format[1]) begin
+                    if (upper_pending) $fatal(1,"Missing bottom TU at end");
+                    $display("CHROMA dual_422=%0d full_444=%0d",dual_tus,full_tus);
+                end
                 if (mono) begin
                     $display("MONO frames=%0d luma=%0d dpb_read_bursts=%0d dpb_write_bytes=%0d writes=%0d chroma=0",
                              mono_frames, mono_samples, mono_reads, mono_write_bytes, mono_writes);

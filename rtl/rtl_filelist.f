@@ -1,5 +1,5 @@
 // Centralized HEVC Hardware Encoder RTL Compilation Filelist
-// Canonical inventory: 3 headers (.vh) + 80 synthesizable Verilog modules (.v) = 83 files
+// Canonical inventory: 3 headers (.vh) + 82 synthesizable Verilog modules (.v) = 85 files
 +incdir+rtl/common
 
 // Common definitions & arbiters
@@ -17,6 +17,7 @@ rtl/entropy/coeff_buffer.v
 rtl/entropy/ctx_model_store.v
 rtl/entropy/ctu_read_budget.v
 rtl/entropy/param_set_writer.v
+rtl/entropy/pcm_sample_count.v
 rtl/entropy/pcm_output.v
 rtl/entropy/range_coder.v
 rtl/entropy/rbsp_bit_packer.v
@@ -92,6 +93,7 @@ rtl/recon/recon_unit.v
 rtl/recon/residual_sub.v
 
 // Transform & transpose
+rtl/transform/chroma_transform_walk.v
 rtl/transform/dct_top.v
 rtl/transform/transform_1d_core.v
 rtl/transform/transpose_ram_32x32.v

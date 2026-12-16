@@ -70,6 +70,7 @@ module ref_sample_filter #(parameter PIXEL_WIDTH = 10) (
     // PU context
     input  wire [2:0]   pu_size_log2,       // 2=4×4 .. 5=32×32
     input  wire [5:0]   intra_mode,         // 0=Planar,1=DC,2..34=Angular
+    input  wire         chroma_444,
     input  wire         is_luma,            // 1=luma, 0=chroma
 
     // Raw reference sample input (serial, ref[0..4N])
@@ -135,7 +136,9 @@ module ref_sample_filter #(parameter PIXEL_WIDTH = 10) (
     // Filter enable decision (from registered PU context)
     //-------------------------------------------------------------------------
     wire filter_dc      = 1'b0;   // DC: never filter
-    wire filter_planar  = (intra_mode_r == `INTRA_PLANAR) && is_luma_r &&
+    // The format is stable for the sequence. Only luma may use strong smoothing.
+    wire smooth_refs = is_luma_r || (chroma_444 === 1'b1);
+    wire filter_planar  = (intra_mode_r == `INTRA_PLANAR) && smooth_refs &&
                           (pu_size_log2_r >= 3'd3);  // N >= 8
 
     // Angular filter threshold (HEVC Table 8-3)
@@ -149,7 +152,7 @@ module ref_sample_filter #(parameter PIXEL_WIDTH = 10) (
     wire [5:0] dist_h = (intra_mode_r >= 6'd10) ? (intra_mode_r - 6'd10) : (6'd10 - intra_mode_r);
     wire [5:0] mode_dist = (dist_v < dist_h) ? dist_v : dist_h;
 
-    wire filter_angular = is_luma_r &&
+    wire filter_angular = smooth_refs &&
                           (intra_mode_r >= `INTRA_ANG_FIRST) &&
                           (intra_mode_r <= `INTRA_ANG_LAST) &&
                           (mode_dist > ang_thresh);

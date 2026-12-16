@@ -45,6 +45,8 @@ module syntax_coeff #(
     input  wire                          real_cbf_en,
     input  wire                          cu_cbf_cb,
     input  wire                          cu_cbf_cr,
+    input wire rqt_dual_chroma,
+    input wire cu_cbf_cb_bottom, cu_cbf_cr_bottom,
     input  wire                          sdh_en,
     input  wire                          ts_en,
     input  wire                          tu_ts_flag,
@@ -386,6 +388,7 @@ module syntax_coeff #(
     reg        cbf_r;
     reg        cbf_cb_r;
     reg        cbf_cr_r;
+    reg cb_bottom_r, cr_bottom_r, dual_chroma_r, second_cbf;
     reg        any_cbf_r;
     reg        tu_ts_r;
     reg        code_dqp_r;
@@ -617,12 +620,12 @@ module syntax_coeff #(
         case (state)
             S_STUB_CBFCB0: begin
                 bin_valid  = 1'b1;
-                bin_value  = rqt_mode_r ? cbf_cb_r : (eff_real_cbf_en ? cbf_cb_r : 1'b1);
+                bin_value  = rqt_mode_r ? (second_cbf ? cb_bottom_r : cbf_cb_r) : (eff_real_cbf_en ? cbf_cb_r : 1'b1);
                 bin_ctx_id = rqt_mode_r ? (8'd33 + {6'd0, rqt_tr_depth_r}) : 8'd33;
             end
             S_STUB_CBFCR0: begin
                 bin_valid  = 1'b1;
-                bin_value  = rqt_mode_r ? cbf_cr_r : (eff_real_cbf_en ? cbf_cr_r : 1'b1);
+                bin_value  = rqt_mode_r ? (second_cbf ? cr_bottom_r : cbf_cr_r) : (eff_real_cbf_en ? cbf_cr_r : 1'b1);
                 bin_ctx_id = rqt_mode_r ? (8'd33 + {6'd0, rqt_tr_depth_r}) : 8'd33;
             end
             S_STUB_SPLIT: begin
@@ -884,6 +887,10 @@ module syntax_coeff #(
             cbf_r               <= 1'b0;
             cbf_cb_r            <= 1'b1;
             cbf_cr_r            <= 1'b1;
+            dual_chroma_r <= 0;
+            second_cbf <= 0;
+            cb_bottom_r <= 0;
+            cr_bottom_r <= 0;
             any_cbf_r           <= 1'b0;
             tu_ts_r             <= 1'b0;
             rqt_mode_r          <= 1'b0;
@@ -989,6 +996,10 @@ module syntax_coeff #(
                         rqt_split_val_r <= eff_rqt_split_val;
                         rqt_emit_cb_r   <= eff_rqt_emit_cb;
                         rqt_emit_cr_r   <= eff_rqt_emit_cr;
+                    dual_chroma_r <= eff_rqt_mode && (rqt_dual_chroma === 1'b1);
+                    second_cbf <= 0;
+                    cb_bottom_r <= cu_cbf_cb_bottom;
+                    cr_bottom_r <= cu_cbf_cr_bottom;
                         rqt_infer_luma_r<= eff_rqt_infer_luma;
                         rqt_valid_cbf_r <= eff_rqt_valid_cbf;
 
@@ -1054,7 +1065,11 @@ module syntax_coeff #(
 
                 // --- Slice/CU TU Header States ---
                 S_STUB_CBFCB0: if (bin_rdy) begin
-                    if (rqt_mode_r) begin
+                    second_cbf <= dual_chroma_r && !second_cbf;
+                    if (dual_chroma_r && !second_cbf) begin
+                        // Repeat the same context for the lower 4:2:2 transform.
+                        state <= S_STUB_CBFCB0;
+                    end else if (rqt_mode_r) begin
                         if (rqt_emit_cr_r) begin
                             state <= S_STUB_CBFCR0;
                         end else if (rqt_hdr_only_r) begin
@@ -1075,7 +1090,11 @@ module syntax_coeff #(
                     end
                 end
                 S_STUB_CBFCR0: if (bin_rdy) begin
-                    if (rqt_mode_r) begin
+                    second_cbf <= dual_chroma_r && !second_cbf;
+                    if (dual_chroma_r && !second_cbf) begin
+                        // Repeat the same context for the lower 4:2:2 transform.
+                        state <= S_STUB_CBFCR0;
+                    end else if (rqt_mode_r) begin
                         if (rqt_hdr_only_r) begin
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;

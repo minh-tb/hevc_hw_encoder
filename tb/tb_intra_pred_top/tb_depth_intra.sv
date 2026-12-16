@@ -1,4 +1,5 @@
 module tb_depth_intra;
+    wire chroma_444 = 1'b0;
     reg clk=0,rst_n=0,ref_valid=0,ref_last=0,is_luma=1;
     reg [1:0] depth_code;
     reg [2:0] pu_size_log2;

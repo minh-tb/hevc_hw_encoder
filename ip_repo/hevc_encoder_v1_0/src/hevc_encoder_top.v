@@ -233,6 +233,9 @@ module hevc_encoder_top #(
     reg [32:0] active_orig_base, active_stage_base;
     reg [7:0] active_format;
     wire monochrome = EXTENDED_PROFILE_EN && (active_format[1:0] == 0);
+    wire chroma_422 = EXTENDED_PROFILE_EN && (active_format[1:0] == 2);
+    wire chroma_444 = EXTENDED_PROFILE_EN && (active_format[1:0] == 3);
+    wire chroma_full_height = chroma_422 || chroma_444;
     // The active picture owns its depth until all outstanding samples retire.
     wire [1:0] depth_code = EXTENDED_PROFILE_EN ? active_format[3:2] : 2'd1;
     wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
@@ -249,8 +252,20 @@ module hevc_encoder_top #(
         .slot_stride(layout_stride), .source_base(layout_source),
         .segment_base(layout_segment), .memory_end(layout_end)
     );
-    wire [11:0] active_w_c = {1'b0, active_w[11:1]};
-    wire [11:0] active_h_c = {1'b0, active_h[11:1]};
+    wire [11:0] active_w_c = chroma_444 ? active_w : {1'b0, active_w[11:1]};
+    wire [11:0] active_h_c = chroma_full_height ? active_h : {1'b0, active_h[11:1]};
+    wire [5:0] chroma_last_x = chroma_444 ? 6'd63 : 6'd31;
+    wire [5:0] chroma_last_y = chroma_full_height ? 6'd63 : 6'd31;
+    // Constant physical row pitch per wrapper, regardless of runtime format.
+    localparam C_PITCH_BITS = EXTENDED_PROFILE_EN ? 6 : 5;
+    localparam C_ADDR_BITS = 2*C_PITCH_BITS;
+    localparam C_RAM_STYLE = EXTENDED_PROFILE_EN ? "ultra" : "block";
+    function automatic [C_ADDR_BITS-1:0] ctu_chroma_addr;
+        input [5:0] row, col;
+        begin
+            ctu_chroma_addr = {row[C_PITCH_BITS-1:0],col[C_PITCH_BITS-1:0]};
+        end
+    endfunction
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -302,11 +317,11 @@ module hevc_encoder_top #(
                 active_stage_base  <= layout_segment;
                 active_memory_end  <= layout_end;
                 // RawMinCuBits * PicSizeInMinCbsY / 32 for 8x8 MinCBs.
-                // Each MinCB contributes 64 monochrome or 96 4:2:0 samples.
+                // A MinCB contributes 64, 96, 128 or 192 samples, respectively.
                 case (depth_code)
-                    0: active_raw_div32 <= active_luma_px[23:6] * (monochrome ? 16 : 24);
-                    2: active_raw_div32 <= active_luma_px[23:6] * (monochrome ? 24 : 36);
-                    default: active_raw_div32 <= active_luma_px[23:6] * (monochrome ? 20 : 30);
+                    0: active_raw_div32 <= active_luma_px[23:6] * (monochrome ? 7'd16 : chroma_422 ? 7'd32 : chroma_444 ? 7'd48 : 7'd24);
+                    2: active_raw_div32 <= active_luma_px[23:6] * (monochrome ? 7'd24 : chroma_422 ? 7'd48 : chroma_444 ? 7'd72 : 7'd36);
+                    default: active_raw_div32 <= active_luma_px[23:6] * (monochrome ? 7'd20 : chroma_422 ? 7'd40 : chroma_444 ? 7'd60 : 7'd30);
                 endcase
                 geo_d2             <= 1'b0;
                 core_encode_start  <= 1'b1;
@@ -608,8 +623,12 @@ module hevc_encoder_top #(
     reg         rqt_speculative_luma;
     reg  [1:0]  rqt_trial_level;
     reg  [4:0]  rqt_split_mask;
-    reg  [20:0] rqt_cbf_cb_node;
-    reg  [20:0] rqt_cbf_cr_node;
+    // Nodes 0..20 are the primary CBF tree. Nodes 21..41 hold only
+    // the second square at each 4:2:2 chroma leaf.
+    reg [4:0]  rqt_cur_node;
+    reg rqt_chroma_bottom;
+    reg [41:0] rqt_cbf_cb_node, rqt_cbf_cr_node;
+    wire [5:0] chroma_node_index = {1'b0,rqt_cur_node} + (rqt_chroma_bottom ? 6'd21 : 6'd0);
     reg         rqt_cu_any_luma_cbf;
     reg         rqt_cu_any_cb_cbf;
     reg         rqt_cu_any_cr_cbf;
@@ -922,7 +941,7 @@ module hevc_encoder_top #(
         .FRAME_HEIGHT     (FRAME_HEIGHT)
     ) u_slice_controller (
         .depth_code(depth_code),
-        .monochrome(monochrome),
+        .chroma_format(active_format[1:0]),
         .clk                (clk),
         .rst_n              (rst_n),
         .frame_start        (gop_frame_start),
@@ -3281,9 +3300,9 @@ module hevc_encoder_top #(
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_y_ram_rmd [0:(`CTU_LUMA_SAMPLES*2)-1];
     // 4 horizontal pixels packed per 40-bit word for dedicated 4-cycle 4x4 ME tile preloads
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [(PIXEL_WIDTH*4)-1:0] orig_y_ram_me [0:((`CTU_LUMA_SAMPLES*2)/4)-1];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_u_ram     [0:(`CTU_CB_SAMPLES*2)-1];
+    (* ram_style = C_RAM_STYLE *) reg [PIXEL_WIDTH-1:0] orig_u_ram [0:(2<<C_ADDR_BITS)-1];
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_u_ram_rmd [0:(`CTU_CB_SAMPLES*2)-1];
-    (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_v_ram     [0:(`CTU_CR_SAMPLES*2)-1];
+    (* ram_style = C_RAM_STYLE *) reg [PIXEL_WIDTH-1:0] orig_v_ram [0:(2<<C_ADDR_BITS)-1];
     (* ramstyle = "M10K, no_rw_check", ram_style = "block" *) reg [PIXEL_WIDTH-1:0] orig_v_ram_rmd [0:(`CTU_CR_SAMPLES*2)-1];
     reg [(PIXEL_WIDTH*3)-1:0] orig_me_pack_buf;
     reg [11:0] orig_write_ptr;
@@ -3293,8 +3312,8 @@ module hevc_encoder_top #(
     reg [15:0] orig_ctus_loaded;
     reg        frame_input_active;
     reg        fe_ctu_active;
-    reg [12:0] fe_recon_pix_cnt;
-    reg [12:0] fe_ctu_total_pix_m1;
+    reg [13:0] fe_recon_pix_cnt;
+    reg [13:0] fe_ctu_total_pix_m1;
     reg [1:0]  fe_ctus_before_trm;
     wire       ctu_trm_pulse_w;
 
@@ -3303,7 +3322,9 @@ module hevc_encoder_top #(
     wire [6:0]  fe_eff_w = (fe_rem_w >= 12'd64) ? 7'd64 : fe_rem_w[6:0];
     wire [6:0]  fe_eff_h = (fe_rem_h >= 12'd64) ? 7'd64 : fe_rem_h[6:0];
     wire [13:0] fe_eff_area_y = {7'd0, fe_eff_w} * {7'd0, fe_eff_h};
-    wire [12:0] next_fe_total_pix_m1 = fe_eff_area_y[12:0] + (monochrome ? 13'd0 : fe_eff_area_y[12:1]) - 13'd1;
+    wire [13:0] fe_chroma_samples = monochrome ? 0 :
+        chroma_444 ? (fe_eff_area_y << 1) : chroma_422 ? fe_eff_area_y : (fe_eff_area_y >> 1);
+    wire [13:0] next_fe_total_pix_m1 = fe_eff_area_y + fe_chroma_samples - 14'd1;
 
     assign rc_ctu_luma_var_w = ctu_luma_var_bank[orig_rd_bank];
 
@@ -3321,7 +3342,7 @@ module hevc_encoder_top #(
 
     cu_bypass_pcm_policy #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_leaf_policy (
         .depth_code(depth_code),
-        .monochrome(monochrome),
+        .chroma_format(active_format[1:0]),
         .clk(clk),.rst_n(rst_n),.load(core_in_valid && core_in_ready && (tq_enabled || pcm_enabled)),
         .wr_bank(orig_wr_bank),.rd_bank(orig_rd_bank),.wr_addr(orig_write_ptr),
         .y_in(core_in_pixel_y),.u_in(core_in_pixel_u),.v_in(core_in_pixel_v),
@@ -3418,9 +3439,12 @@ module hevc_encoder_top #(
         end
     end
 
+    wire [C_ADDR_BITS-1:0] orig_c_wa = ctu_chroma_addr(
+        chroma_full_height ? orig_write_ptr[11:6] : {1'b0,orig_write_ptr[11:7]},
+        chroma_444 ? orig_write_ptr[5:0] : {1'b0,orig_write_ptr[5:1]});
     always @(posedge clk) begin
         if (core_in_valid && core_in_ready) begin
-            orig_y_ram[{orig_wr_bank, orig_write_ptr}]     <= core_in_pixel_y;
+            orig_y_ram[{orig_wr_bank, orig_write_ptr}] <= core_in_pixel_y;
             orig_y_ram_rmd[{orig_wr_bank, orig_write_ptr}] <= core_in_pixel_y;
             case (orig_write_ptr[1:0])
                 2'd0: orig_me_pack_buf[0*PIXEL_WIDTH +: PIXEL_WIDTH] <= core_in_pixel_y;
@@ -3429,9 +3453,9 @@ module hevc_encoder_top #(
                 2'd3: orig_y_ram_me[{orig_wr_bank, orig_write_ptr[11:2]}] <= {core_in_pixel_y, orig_me_pack_buf};
             endcase
             if (!monochrome) begin
-                orig_u_ram[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}]     <= core_in_pixel_u;
+                orig_u_ram[{orig_wr_bank,orig_c_wa}]     <= core_in_pixel_u;
                 orig_u_ram_rmd[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}] <= core_in_pixel_u;
-                orig_v_ram[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}]     <= core_in_pixel_v;
+                orig_v_ram[{orig_wr_bank,orig_c_wa}]     <= core_in_pixel_v;
                 orig_v_ram_rmd[{orig_wr_bank, orig_write_ptr[11:7], orig_write_ptr[5:1]}] <= core_in_pixel_v;
             end
         end
@@ -3451,8 +3475,8 @@ module hevc_encoder_top #(
             orig_ctus_loaded     <= 16'd0;
             frame_input_active   <= 1'b0;
             fe_ctu_active        <= 1'b0;
-            fe_recon_pix_cnt     <= 13'd0;
-            fe_ctu_total_pix_m1  <= 13'd6143;
+            fe_recon_pix_cnt     <= 14'd0;
+            fe_ctu_total_pix_m1  <= 14'd6143;
             fe_ctu_recon_done_d1 <= 1'b0;
             fe_ctus_before_trm   <= 2'd0;
             ctu_luma_var_bank[0] <= 20'd0;
@@ -3465,8 +3489,8 @@ module hevc_encoder_top #(
             orig_ctus_loaded     <= 16'd0;
             frame_input_active   <= 1'b1;
             fe_ctu_active        <= 1'b0;
-            fe_recon_pix_cnt     <= 13'd0;
-            fe_ctu_total_pix_m1  <= 13'd6143;
+            fe_recon_pix_cnt     <= 14'd0;
+            fe_ctu_total_pix_m1  <= 14'd6143;
             fe_ctu_recon_done_d1 <= 1'b0;
             fe_ctus_before_trm   <= 2'd0;
             ctu_aq_valid_d1      <= 1'b0;
@@ -3494,10 +3518,10 @@ module hevc_encoder_top #(
 
             if (inloop_in_valid) begin
                 if (fe_recon_pix_cnt == fe_ctu_total_pix_m1) begin
-                    fe_recon_pix_cnt     <= 13'd0;
+                    fe_recon_pix_cnt     <= 14'd0;
                     fe_ctu_recon_done_d1 <= 1'b1;
                 end else begin
-                    fe_recon_pix_cnt <= fe_recon_pix_cnt + 13'd1;
+                    fe_recon_pix_cnt <= fe_recon_pix_cnt + 14'd1;
                 end
             end
 
@@ -3568,17 +3592,17 @@ module hevc_encoder_top #(
                              (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_x[5:0] : orig_res_rd_x;
     wire [5:0] orig_y_rd_y = pcm_recon ? pcm_y : rqt_flush_out_valid ? rqt_flush_out_y :
                              (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_y[5:0] : orig_res_rd_y;
-    wire [4:0] orig_u_rd_x = pcm_recon ? pcm_x[4:0] : recon_rd_u ? recon_out_x[4:0] : orig_res_rd_x[4:0];
-    wire [4:0] orig_u_rd_y = pcm_recon ? pcm_y[4:0] : recon_rd_u ? recon_out_y[4:0] : orig_res_rd_y[4:0];
-    wire [4:0] orig_v_rd_x = pcm_recon ? pcm_x[4:0] : recon_rd_v ? recon_out_x[4:0] : orig_res_rd_x[4:0];
-    wire [4:0] orig_v_rd_y = pcm_recon ? pcm_y[4:0] : recon_rd_v ? recon_out_y[4:0] : orig_res_rd_y[4:0];
+    wire [5:0] orig_u_rd_x = pcm_recon ? pcm_x[5:0] : recon_rd_u ? recon_out_x[5:0] : orig_res_rd_x[5:0];
+    wire [5:0] orig_u_rd_y = pcm_recon ? pcm_y[5:0] : recon_rd_u ? recon_out_y[5:0] : orig_res_rd_y[5:0];
+    wire [5:0] orig_v_rd_x = pcm_recon ? pcm_x[5:0] : recon_rd_v ? recon_out_x[5:0] : orig_res_rd_x[5:0];
+    wire [5:0] orig_v_rd_y = pcm_recon ? pcm_y[5:0] : recon_rd_v ? recon_out_y[5:0] : orig_res_rd_y[5:0];
 
     reg [PIXEL_WIDTH-1:0] orig_y_data_q, orig_u_data_q, orig_v_data_q;
     reg [PIXEL_WIDTH-1:0] rmd_orig_u_data_q, rmd_orig_v_data_q;
     always @(posedge clk) begin
         orig_y_data_q     <= orig_y_ram[{orig_rd_bank, orig_y_rd_y, orig_y_rd_x}];
-        orig_u_data_q     <= orig_u_ram[{orig_rd_bank, orig_u_rd_y, orig_u_rd_x}];
-        orig_v_data_q     <= orig_v_ram[{orig_rd_bank, orig_v_rd_y, orig_v_rd_x}];
+        orig_u_data_q     <= orig_u_ram[{orig_rd_bank,ctu_chroma_addr(orig_u_rd_y,orig_u_rd_x)}];
+        orig_v_data_q     <= orig_v_ram[{orig_rd_bank,ctu_chroma_addr(orig_v_rd_y,orig_v_rd_x)}];
         rmd_orig_u_data_q <= orig_u_ram_rmd[{orig_rd_bank, rmd_orig_c_rd_addr}];
         rmd_orig_v_data_q <= orig_v_ram_rmd[{orig_rd_bank, rmd_orig_c_rd_addr}];
     end
@@ -3725,12 +3749,12 @@ module hevc_encoder_top #(
     // CTU Neighbor Line & Column Buffers for Inter-CTU Intra Prediction
     // Duplicated single-read-port Simple Dual-Port BRAMs (ctu_sample_ram) for Intra + RMD
     localparam integer LINE_Y_BITS_I = $clog2(FRAME_WIDTH);
-    localparam integer LINE_C_BITS_I = $clog2(FRAME_WIDTH / 2);
+    localparam integer LINE_C_BITS_I = EXTENDED_PROFILE_EN ? LINE_Y_BITS_I : $clog2(FRAME_WIDTH / 2);
     localparam integer CORNER_BITS   = $clog2(CTU_COLS * 2);
 
     (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_y [0:255]; // four 64-sample columns
-    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_u [0:127];
-    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_v [0:127];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_u [0:(4<<C_PITCH_BITS)-1];
+    (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] col_buf_v [0:(4<<C_PITCH_BITS)-1];
 
     (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] ctu_corner_y_mem [0:(CTU_COLS*2)-1];
     (* ram_style = "distributed" *) reg [PIXEL_WIDTH-1:0] ctu_corner_u_mem [0:(CTU_COLS*2)-1];
@@ -3762,9 +3786,9 @@ module hevc_encoder_top #(
     end
 
     wire [11:0] abs_recon_x     = {6'd0, active_inloop_ctu_x, 6'd0} + {6'd0, inloop_in_x[5:0]};
-    wire [11:0] abs_recon_x_chr = {7'd0, active_inloop_ctu_x, 5'd0} + {7'd0, inloop_in_x[4:0]};
+    wire [11:0] abs_recon_x_chr = chroma_444 ? abs_recon_x : {7'd0, active_inloop_ctu_x, 5'd0} + {7'd0, inloop_in_x[4:0]};
     wire [11:0] abs_recon_y     = {6'd0, active_inloop_ctu_y, 6'd0} + {6'd0, inloop_in_y[5:0]};
-    wire [11:0] abs_recon_y_chr = {7'd0, active_inloop_ctu_y, 5'd0} + {7'd0, inloop_in_y[4:0]};
+    wire [11:0] abs_recon_y_chr = chroma_full_height ? abs_recon_y : {7'd0, active_inloop_ctu_y, 5'd0} + {7'd0, inloop_in_y[4:0]};
 
     // The first CTU takes 4096 accepted beats, enough to seed every
     // supported width before orig_bank_full releases the partitioner.
@@ -3774,28 +3798,28 @@ module hevc_encoder_top #(
     wire [CORNER_BITS-1:0] corner_wr_addr_y = seed_borders ? orig_write_ptr[CORNER_BITS-1:0] : corner_inloop_idx_full[CORNER_BITS-1:0];
     wire [CORNER_BITS-1:0] corner_wr_addr_c = seed_borders ? orig_write_ptr[CORNER_BITS-1:0] : corner_inloop_idx_full[CORNER_BITS-1:0];
     wire corner_y_we = (seed_borders && orig_write_ptr < (CTU_COLS * 2)) || (inloop_in_valid && inloop_in_comp == 2'd0 && inloop_in_x[5:0] == 6'd63 && inloop_in_y[5:0] == 6'd63);
-    wire corner_u_we = (seed_borders && orig_write_ptr < (CTU_COLS * 2)) || (inloop_in_valid && inloop_in_comp == 2'd1 && inloop_in_x[4:0] == 5'd31 && inloop_in_y[4:0] == 5'd31);
-    wire corner_v_we = (seed_borders && orig_write_ptr < (CTU_COLS * 2)) || (inloop_in_valid && inloop_in_comp == 2'd2 && inloop_in_x[4:0] == 5'd31 && inloop_in_y[4:0] == 5'd31);
+    wire corner_u_we = (seed_borders && orig_write_ptr < (CTU_COLS * 2)) || (inloop_in_valid && inloop_in_comp == 2'd1 && inloop_in_x == chroma_last_x && inloop_in_y == chroma_last_y);
+    wire corner_v_we = (seed_borders && orig_write_ptr < (CTU_COLS * 2)) || (inloop_in_valid && inloop_in_comp == 2'd2 && inloop_in_x == chroma_last_x && inloop_in_y == chroma_last_y);
     wire [LINE_Y_BITS_I-1:0] lb_y_wa = seed_borders ? orig_write_ptr[LINE_Y_BITS_I-1:0] : abs_recon_x[LINE_Y_BITS_I-1:0];
     wire [LINE_C_BITS_I-1:0] lb_c_wa = seed_borders ? orig_write_ptr[LINE_C_BITS_I-1:0] : abs_recon_x_chr[LINE_C_BITS_I-1:0];
     wire [PIXEL_WIDTH-1:0] lb_wd   = seed_borders ? mid_gray : inloop_in_pixel;
     wire       lb_y_we = (seed_borders && orig_write_ptr < FRAME_WIDTH)     || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd0) && (inloop_in_y == 6'd63));
-    wire       lb_u_we = (seed_borders && orig_write_ptr < (FRAME_WIDTH/2)) || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd1) && (inloop_in_y[4:0] == 5'd31));
-    wire       lb_v_we = (seed_borders && orig_write_ptr < (FRAME_WIDTH/2)) || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd2) && (inloop_in_y[4:0] == 5'd31));
+    wire       lb_u_we = (seed_borders && orig_write_ptr < (EXTENDED_PROFILE_EN ? FRAME_WIDTH : FRAME_WIDTH/2)) || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd1) && (inloop_in_y == chroma_last_y));
+    wire       lb_v_we = (seed_borders && orig_write_ptr < (EXTENDED_PROFILE_EN ? FRAME_WIDTH : FRAME_WIDTH/2)) || (!seed_borders && inloop_in_valid && (inloop_in_comp == 2'd2) && (inloop_in_y == chroma_last_y));
     always @(posedge clk) begin
         if (seed_borders) begin
             if (orig_write_ptr < 256) col_buf_y[orig_write_ptr[7:0]] <= mid_gray;
-            if (orig_write_ptr < 128) begin
-                col_buf_u[orig_write_ptr[6:0]] <= mid_gray;
-                col_buf_v[orig_write_ptr[6:0]] <= mid_gray;
+            if (orig_write_ptr < (4<<C_PITCH_BITS)) begin
+                col_buf_u[orig_write_ptr[C_PITCH_BITS+1:0]] <= mid_gray;
+                col_buf_v[orig_write_ptr[C_PITCH_BITS+1:0]] <= mid_gray;
             end
         end else if (inloop_in_valid) begin
             if (inloop_in_comp == 0) begin
                 if (inloop_in_x == 63) col_buf_y[{active_inloop_ctu_x[1:0],inloop_in_y[5:0]}] <= inloop_in_pixel;
             end else if (inloop_in_comp == 1) begin
-                if (inloop_in_x[4:0] == 31) col_buf_u[{active_inloop_ctu_x[1:0],inloop_in_y[4:0]}] <= inloop_in_pixel;
+                if (inloop_in_x == chroma_last_x) col_buf_u[{active_inloop_ctu_x[1:0],inloop_in_y[C_PITCH_BITS-1:0]}] <= inloop_in_pixel;
             end else if (inloop_in_comp == 2) begin
-                if (inloop_in_x[4:0] == 31) col_buf_v[{active_inloop_ctu_x[1:0],inloop_in_y[4:0]}] <= inloop_in_pixel;
+                if (inloop_in_x == chroma_last_x) col_buf_v[{active_inloop_ctu_x[1:0],inloop_in_y[C_PITCH_BITS-1:0]}] <= inloop_in_pixel;
             end
         end
         if (corner_y_we) ctu_corner_y_mem[corner_wr_addr_y] <= seed_borders ? mid_gray : inloop_in_pixel;
@@ -3827,11 +3851,11 @@ module hevc_encoder_top #(
     wire [PIXEL_WIDTH-1:0] ctu_y_wd = seed_ctu_ram ? mid_gray :
                           pcm_luma ? pcm_pixel :
                           rqt_restore_recon_we ? rqt_restore_recon_pix : recon_out_pixel;
-    wire seed_ctu_chr = seed_ctu_ram && (orig_write_ptr < 12'd1024);
+    wire seed_ctu_chr = seed_ctu_ram && (EXTENDED_PROFILE_EN || orig_write_ptr < 12'd1024);
     wire ctu_u_we = seed_ctu_chr || (pcm_recon ? pcm_comp == 1 : recon_out_valid && recon_out_comp == 1);
     wire ctu_v_we = seed_ctu_chr || (pcm_recon ? pcm_comp == 2 : recon_out_valid && recon_out_comp == 2);
-    wire [9:0] ctu_c_wa = seed_ctu_chr ? orig_write_ptr[9:0] :
-                          pcm_recon ? {pcm_y[4:0],pcm_x[4:0]} : {recon_out_y[4:0],recon_out_x[4:0]};
+    wire [C_ADDR_BITS-1:0] ctu_c_wa = seed_ctu_chr ? orig_write_ptr[C_ADDR_BITS-1:0] :
+        pcm_recon ? ctu_chroma_addr(pcm_y,pcm_x) : ctu_chroma_addr(recon_out_y,recon_out_x);
     wire [PIXEL_WIDTH-1:0] ctu_c_wd = seed_ctu_chr ? mid_gray :
                           pcm_recon ? pcm_pixel : recon_out_pixel;
 
@@ -4008,13 +4032,14 @@ module hevc_encoder_top #(
     // to break the 26-level reg_tu_comp -> recon_y_ram -> recon_ram_q critical path.
     wire        next_is_luma_comp = (tu_comp == 2'd0);
     wire [5:0]  next_tu_n         = 6'd1 << tu_size_log2;
-    wire [5:0]  next_tu_avail_x   = next_is_luma_comp ? tu_x : {tu_x[4:0], 1'b0};
-    wire [5:0]  next_tu_avail_y   = next_is_luma_comp ? tu_y : {tu_y[4:0], 1'b0};
-    wire [5:0]  next_tu_avail_n   = next_is_luma_comp ? next_tu_n : {next_tu_n[4:0], 1'b0};
+    wire [5:0] next_tu_avail_x = (next_is_luma_comp || chroma_444) ? tu_x : (tu_x << 1);
+    wire [5:0] next_tu_avail_y = (next_is_luma_comp || chroma_full_height) ? tu_y : (tu_y << 1);
+    wire [5:0] next_tu_avail_w = (next_is_luma_comp || chroma_444) ? next_tu_n : (next_tu_n << 1);
+    wire [5:0] next_tu_avail_h = (next_is_luma_comp || chroma_full_height) ? next_tu_n : (next_tu_n << 1);
     wire [11:0] next_tu_pic_x     = ({6'd0, latched_cu_ctu_x, 6'd0}) + {6'd0, next_tu_avail_x};
     wire [11:0] next_tu_pic_y     = ({6'd0, latched_cu_ctu_y, 6'd0}) + {6'd0, next_tu_avail_y};
-    wire        next_top_right_avail   = check_top_right_avail(next_tu_avail_x, next_tu_avail_y, next_tu_avail_n, next_tu_pic_x, latched_cu_ctu_y);
-    wire        next_bottom_left_avail = check_bottom_left_avail(next_tu_avail_x, next_tu_avail_y, next_tu_avail_n, next_tu_pic_y, latched_cu_ctu_x);
+    wire        next_top_right_avail   = check_top_right_avail(next_tu_avail_x, next_tu_avail_y, next_tu_avail_w, next_tu_pic_x, latched_cu_ctu_y);
+    wire        next_bottom_left_avail = check_bottom_left_avail(next_tu_avail_x, next_tu_avail_y, next_tu_avail_h, next_tu_pic_y, latched_cu_ctu_x);
 
     reg        reg_is_luma_comp;
     reg [5:0]  reg_tu_n;
@@ -4038,7 +4063,7 @@ module hevc_encoder_top #(
         end else if (tu_valid && tu_ready_signal) begin
             reg_is_luma_comp      <= next_is_luma_comp;
             reg_tu_n              <= next_tu_n;
-            reg_max_ctu_dim       <= next_is_luma_comp ? 6'd63 : 6'd31;
+            reg_max_ctu_dim       <= next_is_luma_comp ? 6'd63 : chroma_last_x;
             reg_top_right_avail   <= next_top_right_avail;
             reg_bottom_left_avail <= next_bottom_left_avail;
         end
@@ -4047,6 +4072,7 @@ module hevc_encoder_top #(
     wire       is_luma_comp      = reg_is_luma_comp;
     wire [5:0] tu_n              = reg_tu_n;
     wire [5:0] max_ctu_dim       = reg_max_ctu_dim;
+    wire [5:0] max_ctu_row = is_luma_comp ? 6'd63 : chroma_last_y;
     wire       top_right_avail   = reg_top_right_avail;
     wire       bottom_left_avail = reg_bottom_left_avail;
 
@@ -4061,7 +4087,7 @@ module hevc_encoder_top #(
     wire [6:0] left_row_unclamped = {1'b0, reg_tu_y} + {1'b0, left_idx_rel[5:0]};
     wire left_row_use_unclamped = (left_idx_rel < {2'b0, tu_n}) || bottom_left_avail;
     wire [6:0] left_row_effective = left_row_use_unclamped ? left_row_unclamped : ({1'b0, reg_tu_y} + {1'b0, tu_n} - 7'd1);
-    wire [5:0] left_row_clamped = (left_row_effective <= {1'b0, max_ctu_dim}) ? left_row_effective[5:0] : (reg_tu_y + tu_n - 6'd1);
+    wire [5:0] left_row_clamped = (left_row_effective <= {1'b0, max_ctu_row}) ? left_row_effective[5:0] : (reg_tu_y + tu_n - 6'd1);
 
     wire [5:0] ref_calc_row = (intra_ref_idx == 0) ? (reg_tu_y - 6'd1) :
                               (intra_ref_idx <= intra_ref_half) ? (reg_tu_y - 6'd1) :
@@ -4073,20 +4099,20 @@ module hevc_encoder_top #(
 
     reg [11:0] recon_rd_addr;
     always @(*) begin
-        if (is_luma_comp)
+        if (is_luma_comp || EXTENDED_PROFILE_EN)
             recon_rd_addr = {ref_calc_row[5:0], ref_calc_col[5:0]};
         else
             recon_rd_addr = {2'b0, ref_calc_row[4:0], ref_calc_col[4:0]};
     end
 
-    wire [11:0] abs_top_x_raw = is_luma_comp ? ({6'd0, latched_cu_ctu_x, 6'd0} + {5'd0, top_col_effective}) :
+    wire [11:0] abs_top_x_raw = (is_luma_comp || chroma_444) ? ({6'd0, latched_cu_ctu_x, 6'd0} + {5'd0, top_col_effective}) :
                                                ({7'd0, latched_cu_ctu_x, 5'd0} + {5'd0, top_col_effective});
     wire [11:0] abs_ref_top_x = is_luma_comp ? 
         ((abs_top_x_raw < active_w) ? abs_top_x_raw : (active_w - 12'd1)) :
         ((abs_top_x_raw < active_w_c) ? abs_top_x_raw : (active_w_c - 12'd1));
-    wire [11:0] abs_ref_corner_x = is_luma_comp ? ({6'd0, latched_cu_ctu_x, 6'd0} + {6'd0, reg_tu_x} - 12'd1) :
+    wire [11:0] abs_ref_corner_x = (is_luma_comp || chroma_444) ? ({6'd0, latched_cu_ctu_x, 6'd0} + {6'd0, reg_tu_x} - 12'd1) :
                                                   ({7'd0, latched_cu_ctu_x, 5'd0} + {7'd0, reg_tu_x[4:0]} - 12'd1);
-    wire [11:0] abs_ctu_corner_x = is_luma_comp ? ({6'd0, latched_cu_ctu_x, 6'd0} - 12'd1) :
+    wire [11:0] abs_ctu_corner_x = (is_luma_comp || chroma_444) ? ({6'd0, latched_cu_ctu_x, 6'd0} - 12'd1) :
                                                   ({7'd0, latched_cu_ctu_x, 5'd0} - 12'd1);
 
     wire top_available    = (reg_tu_y > 0) || (!top_blocked[latched_cu_ctu_y]);
@@ -4109,17 +4135,17 @@ module hevc_encoder_top #(
 
     wire [2:0]  first_top_src = (reg_tu_y > 0) ? INTRA_SRC_RECON :
                                 (!top_blocked[latched_cu_ctu_y]) ? INTRA_SRC_LINE : INTRA_SRC_CONST;
-    wire [11:0] first_top_recon_addr = is_luma_comp ? {reg_tu_y - 6'd1, reg_tu_x}
+    wire [11:0] first_top_recon_addr = (is_luma_comp || EXTENDED_PROFILE_EN) ? {reg_tu_y - 6'd1, reg_tu_x}
                                                     : {2'b0, reg_tu_y[4:0] - 5'd1, reg_tu_x[4:0]};
-    wire [11:0] first_top_line_x = is_luma_comp
+    wire [11:0] first_top_line_x = (is_luma_comp || chroma_444)
         ? ({6'd0, latched_cu_ctu_x, 6'd0} + {6'd0, reg_tu_x})
         : ({7'd0, latched_cu_ctu_x, 5'd0} + {7'd0, reg_tu_x[4:0]});
 
     wire [2:0]  first_left_src = (reg_tu_x > 0) ? INTRA_SRC_RECON :
                                  (!xheads[latched_cu_ctu_x]) ? INTRA_SRC_COL : INTRA_SRC_CONST;
-    wire [11:0] first_left_recon_addr = is_luma_comp ? {reg_tu_y, reg_tu_x - 6'd1}
+    wire [11:0] first_left_recon_addr = (is_luma_comp || EXTENDED_PROFILE_EN) ? {reg_tu_y, reg_tu_x - 6'd1}
                                                      : {2'b0, reg_tu_y[4:0], reg_tu_x[4:0] - 5'd1};
-    wire [5:0]  first_left_col_row = is_luma_comp ? reg_tu_y : {1'b0, reg_tu_y[4:0]};
+    wire [5:0]  first_left_col_row = (is_luma_comp || EXTENDED_PROFILE_EN) ? reg_tu_y : {1'b0, reg_tu_y[4:0]};
 
     reg [2:0]  s0_src_sel;
     reg [11:0] s0_recon_addr;
@@ -4139,7 +4165,7 @@ module hevc_encoder_top #(
                     s0_recon_addr = recon_rd_addr;
                 end else if (reg_tu_y > 0 && !xheads[latched_cu_ctu_x]) begin
                     s0_src_sel = INTRA_SRC_COL;
-                    s0_col_row = is_luma_comp ? (reg_tu_y - 6'd1) : {1'b0, reg_tu_y[4:0] - 5'd1};
+                    s0_col_row = (is_luma_comp || EXTENDED_PROFILE_EN) ? (reg_tu_y - 6'd1) : {1'b0, reg_tu_y[4:0] - 5'd1};
                 end else if (reg_tu_x > 0 && !top_blocked[latched_cu_ctu_y]) begin
                     s0_src_sel = INTRA_SRC_LINE;
                     s0_line_x  = abs_ref_corner_x;
@@ -4181,7 +4207,7 @@ module hevc_encoder_top #(
                     s0_recon_addr = recon_rd_addr;
                 end else begin
                     s0_src_sel = INTRA_SRC_COL;
-                    s0_col_row = is_luma_comp ? left_row_clamped : {1'b0, left_row_clamped[4:0]};
+                    s0_col_row = (is_luma_comp || EXTENDED_PROFILE_EN) ? left_row_clamped : {1'b0, left_row_clamped[4:0]};
                 end
             end else if (top_available) begin
                 s0_src_sel    = first_top_src;
@@ -4239,8 +4265,8 @@ module hevc_encoder_top #(
     // Keep the source selectors aligned with the BRAM outputs.
     wire [PIXEL_WIDTH-1:0] intra_y_q, intra_u_q, intra_v_q;
     ctu_sample_ram #(12, PIXEL_WIDTH) u_intra_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,intra_ref_s1_recon_addr,intra_y_q);
-    ctu_sample_ram #(10, PIXEL_WIDTH) u_intra_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[9:0],intra_u_q);
-    ctu_sample_ram #(10, PIXEL_WIDTH) u_intra_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[9:0],intra_v_q);
+    ctu_sample_ram #(C_ADDR_BITS, PIXEL_WIDTH) u_intra_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[C_ADDR_BITS-1:0],intra_u_q);
+    ctu_sample_ram #(C_ADDR_BITS, PIXEL_WIDTH) u_intra_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,intra_ref_s1_recon_addr[C_ADDR_BITS-1:0],intra_v_q);
     reg [1:0] intra_comp_q;
     reg intra_local_q, intra_src_line_q;
     wire [PIXEL_WIDTH-1:0] intra_line_y_q, intra_line_u_q, intra_line_v_q;
@@ -4262,8 +4288,8 @@ module hevc_encoder_top #(
         case (intra_ref_s1_src_sel)
             INTRA_SRC_COL: begin
                 recon_val_s2 = (intra_ref_s1_comp == 2'd0) ? col_buf_y[{intra_ref_s1_col_ctu_x,intra_ref_s1_col_row}] :
-                               (intra_ref_s1_comp == 2'd1) ? col_buf_u[{intra_ref_s1_col_ctu_x,intra_ref_s1_col_row[4:0]}] :
-                                                             col_buf_v[{intra_ref_s1_col_ctu_x,intra_ref_s1_col_row[4:0]}];
+                               (intra_ref_s1_comp == 2'd1) ? col_buf_u[{intra_ref_s1_col_ctu_x,intra_ref_s1_col_row[C_PITCH_BITS-1:0]}] :
+                                                             col_buf_v[{intra_ref_s1_col_ctu_x,intra_ref_s1_col_row[C_PITCH_BITS-1:0]}];
             end
             INTRA_SRC_CORNER: begin
                 recon_val_s2 = (intra_ref_s1_comp == 2'd0) ? ctu_corner_y_mem[intra_corner_raddr] :
@@ -4441,7 +4467,14 @@ module hevc_encoder_top #(
     wire [11:0] rmd_abs_ref_corner_x = {6'd0, rmd_latched_ctu_x, 6'd0} + {6'd0, rmd_eff_pu_x} - 12'd1;
     wire [11:0] rmd_abs_ctu_corner_x = {6'd0, rmd_latched_ctu_x, 6'd0} - 12'd1;
 
-    // Chroma RMD coordinate derivation (4:2:0 format)
+    // RMD scores a 32x32 subsampled grid in every color format.
+    // Match the last source beat written to each 2x2 luma group.
+    function automatic [C_PITCH_BITS-1:0] rmd_c_row;
+        input [4:0] row;
+        begin
+            rmd_c_row = chroma_full_height ? {row,1'b1} : {1'b0,row};
+        end
+    endfunction
     wire [5:0] rmd_N_c = rmd_N_r >> 1;
     wire [4:0] rmd_latched_pu_x_c = rmd_eff_pu_x[5:1];
     wire [4:0] rmd_latched_pu_y_c = rmd_eff_pu_y[5:1];
@@ -4460,7 +4493,7 @@ module hevc_encoder_top #(
     wire [4:0] rmd_left_row_c_clamped = (rmd_left_row_c_effective <= 6'd31) ? rmd_left_row_c_effective[4:0] : (rmd_latched_pu_y_c + rmd_N_c[4:0] - 5'd1);
 
     wire [11:0] rmd_abs_top_x_c_raw = {7'd0, rmd_latched_ctu_x, 5'd0} + {6'd0, rmd_top_col_c_effective};
-    wire [11:0] rmd_abs_ref_top_x_c = (rmd_abs_top_x_c_raw < active_w_c) ? rmd_abs_top_x_c_raw : (active_w_c - 12'd1);
+    wire [11:0] rmd_abs_ref_top_x_c = (rmd_abs_top_x_c_raw < (active_w >> 1)) ? rmd_abs_top_x_c_raw : ((active_w >> 1) - 12'd1);
     wire [11:0] rmd_abs_ref_corner_x_c = {7'd0, rmd_latched_ctu_x, 5'd0} + {7'd0, rmd_latched_pu_x_c} - 12'd1;
     wire [11:0] rmd_abs_ctu_corner_x_c = {7'd0, rmd_latched_ctu_x, 5'd0} - 12'd1;
 
@@ -4474,11 +4507,11 @@ module hevc_encoder_top #(
         mid_gray;
 
     wire [PIXEL_WIDTH-1:0] rmd_first_left_sample_u =
-        (!xheads[rmd_latched_ctu_x]) ? col_buf_u[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_latched_pu_y_c}] :
+        (!xheads[rmd_latched_ctu_x]) ? col_buf_u[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_c_row(rmd_latched_pu_y_c)}] :
         mid_gray;
 
     wire [PIXEL_WIDTH-1:0] rmd_first_left_sample_v =
-        (!xheads[rmd_latched_ctu_x]) ? col_buf_v[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_latched_pu_y_c}] :
+        (!xheads[rmd_latched_ctu_x]) ? col_buf_v[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_c_row(rmd_latched_pu_y_c)}] :
         mid_gray;
 
     wire [6:0] rmd_corner_idx_full = {rmd_latched_ctu_x - 6'd1, ~rmd_latched_ctu_y[0]};
@@ -4518,8 +4551,8 @@ module hevc_encoder_top #(
                         rmd_chroma_addr = {rmd_latched_pu_y_c - 5'd1, rmd_latched_pu_x_c - 5'd1};
                     end else if (rmd_eff_pu_y > 0 && !xheads[rmd_latched_ctu_x]) begin
                         rmd_recon_val_wire   = col_buf_y[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_eff_pu_y - 6'd1}];
-                        rmd_recon_val_u_wire = col_buf_u[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_latched_pu_y_c - 5'd1}];
-                        rmd_recon_val_v_wire = col_buf_v[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_latched_pu_y_c - 5'd1}];
+                        rmd_recon_val_u_wire = col_buf_u[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_c_row(rmd_latched_pu_y_c - 5'd1)}];
+                        rmd_recon_val_v_wire = col_buf_v[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_c_row(rmd_latched_pu_y_c - 5'd1)}];
                     end else if (rmd_eff_pu_x > 0 && !top_blocked[rmd_latched_ctu_y]) begin
                         rmd_line_y_addr = rmd_abs_ref_corner_x[LINE_Y_BITS_I-1:0];
                         rmd_line_c_addr = rmd_abs_ref_corner_x_c[LINE_C_BITS_I-1:0];
@@ -4605,8 +4638,8 @@ module hevc_encoder_top #(
                     end else if (!xheads[rmd_latched_ctu_x]) begin
                         rmd_recon_val_wire = col_buf_y[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_left_row_clamped}];
                         if (rmd_ref_idx <= (rmd_N_r << 1)) begin
-                            rmd_recon_val_u_wire = col_buf_u[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_left_row_c_clamped}];
-                            rmd_recon_val_v_wire = col_buf_v[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_left_row_c_clamped}];
+                            rmd_recon_val_u_wire = col_buf_u[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_c_row(rmd_left_row_c_clamped)}];
+                            rmd_recon_val_v_wire = col_buf_v[{rmd_latched_ctu_x[1:0] - 2'd1,rmd_c_row(rmd_left_row_c_clamped)}];
                         end
                     end
                 end else if (rmd_top_available) begin
@@ -4819,20 +4852,27 @@ module hevc_encoder_top #(
     assign md_intra_best_mode       = nxn_use_latched_chroma ? nxn_out_mode_r : rmd_best_mode;
     assign rmd_eff_is_nxn           = nxn_use_latched_chroma && nxn_win_r;
     assign rmd_eff_intra_modes_nxn  = {nxn_mode[3], nxn_mode[2], nxn_mode[1], nxn_mode[0]};
-    assign rmd_eff_chroma_pred_mode = nxn_use_latched_chroma ? nxn_out_chroma_pm_r  : rmd_best_chroma_pred_mode;
+    // For 4:4:4 NxN, code derived mode for each PU and use its own luma direction.
+    assign rmd_eff_chroma_pred_mode = (chroma_444 && rmd_eff_is_nxn) ? 3'd4 :
+                                      nxn_use_latched_chroma ? nxn_out_chroma_pm_r  : rmd_best_chroma_pred_mode;
     assign rmd_eff_chroma_dir       = nxn_use_latched_chroma ? nxn_out_chroma_dir_r : rmd_best_chroma_dir;
 
     // Pipeline for RMD ref samples (1-cycle SRAM latency)
     reg [PIXEL_WIDTH-1:0] rmd_recon_u_ram_q, rmd_recon_v_ram_q;
     wire [PIXEL_WIDTH-1:0] rmd_local_y_q, rmd_local_u_q, rmd_local_v_q;
     ctu_sample_ram #(12, PIXEL_WIDTH) u_rmd_local_y(clk,ctu_y_we,ctu_y_wa,ctu_y_wd,rmd_recon_rd_addr,rmd_local_y_q);
-    ctu_sample_ram #(10, PIXEL_WIDTH) u_rmd_local_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,rmd_chroma_addr,rmd_local_u_q);
-    ctu_sample_ram #(10, PIXEL_WIDTH) u_rmd_local_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,rmd_chroma_addr,rmd_local_v_q);
+    wire [C_ADDR_BITS-1:0] rmd_local_c_addr = ctu_chroma_addr(
+        chroma_full_height ? {rmd_chroma_addr[9:5],1'b1} : {1'b0,rmd_chroma_addr[9:5]},
+        chroma_444 ? {rmd_chroma_addr[4:0],1'b1} : {1'b0,rmd_chroma_addr[4:0]});
+    wire [LINE_C_BITS_I-1:0] rmd_line_c_native = chroma_444 ?
+        {rmd_line_c_addr[LINE_C_BITS_I-2:0],1'b1} : rmd_line_c_addr;
+    ctu_sample_ram #(C_ADDR_BITS, PIXEL_WIDTH) u_rmd_local_u(clk,ctu_u_we,ctu_c_wa,ctu_c_wd,rmd_local_c_addr,rmd_local_u_q);
+    ctu_sample_ram #(C_ADDR_BITS, PIXEL_WIDTH) u_rmd_local_v(clk,ctu_v_we,ctu_c_wa,ctu_c_wd,rmd_local_c_addr,rmd_local_v_q);
     reg rmd_local_q, rmd_local_chroma_q;
     wire [PIXEL_WIDTH-1:0] rmd_line_y_q, rmd_line_u_q, rmd_line_v_q;
     ctu_sample_ram #(LINE_Y_BITS_I, PIXEL_WIDTH) u_line_buf_y_rmd(clk, lb_y_we, lb_y_wa, lb_wd, rmd_line_y_addr, rmd_line_y_q);
-    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_u_rmd(clk, lb_u_we, lb_c_wa, lb_wd, rmd_line_c_addr, rmd_line_u_q);
-    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_v_rmd(clk, lb_v_we, lb_c_wa, lb_wd, rmd_line_c_addr, rmd_line_v_q);
+    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_u_rmd(clk, lb_u_we, lb_c_wa, lb_wd, rmd_line_c_native, rmd_line_u_q);
+    ctu_sample_ram #(LINE_C_BITS_I, PIXEL_WIDTH) u_line_buf_v_rmd(clk, lb_v_we, lb_c_wa, lb_wd, rmd_line_c_native, rmd_line_v_q);
     reg       rmd_line_y_sel_q, rmd_line_c_sel_q;
     wire rmd_chroma_tap = rmd_ref_idx <= rmd_ref_half_r ?
                           rmd_ref_idx <= rmd_N_r : rmd_ref_idx <= (rmd_N_r << 1);
@@ -5089,17 +5129,17 @@ module hevc_encoder_top #(
     wire [1:0] luma_frac_x = mc_active_mv_x[1:0];
     wire [1:0] luma_frac_y = mc_active_mv_y[1:0];
 
-    // Chroma: MV in 1/8 units equals luma MV in 1/4 units (Clause 8.5.3.2.1)
-    wire signed [11:0] mv_xc_int = $signed(mc_active_mv_x) >>> 3;
-    wire signed [11:0] mv_yc_int = $signed(mc_active_mv_y) >>> 3;
-    wire [2:0] chroma_frac_x = mc_active_mv_x[2:0];
-    wire [2:0] chroma_frac_y = mc_active_mv_y[2:0];
+    // A subsampled axis has eighth-sample phases. On a full-size axis
+    // use the quarter-sample displacement and even four-tap filter phases.
+    wire signed [11:0] mv_xc_int = chroma_444 ? mv_x_int : ($signed(mc_active_mv_x) >>> 3);
+    wire signed [11:0] mv_yc_int = chroma_full_height ? mv_y_int : ($signed(mc_active_mv_y) >>> 3);
+    wire [2:0] chroma_frac_x = chroma_444 ? {luma_frac_x,1'b0} : mc_active_mv_x[2:0];
+    wire [2:0] chroma_frac_y = chroma_full_height ? {luma_frac_y,1'b0} : mc_active_mv_y[2:0];
 
-    // TU origin coordinates in picture (general FRAME_WIDTH x FRAME_HEIGHT)
     wire [11:0] tu_abs_origin_x  = {latched_cu_ctu_x, 6'd0} + {6'd0, reg_tu_x}      + {6'd0, mc_sub_off_x};
     wire [11:0] tu_abs_origin_y  = {latched_cu_ctu_y, 6'd0} + {6'd0, reg_tu_y}      + {6'd0, mc_sub_off_y};
-    wire [11:0] tu_abs_origin_cx = {1'b0, latched_cu_ctu_x, 5'd0} + {7'd0, reg_tu_x[4:0]} + {6'd0, mc_sub_off_x};
-    wire [11:0] tu_abs_origin_cy = {1'b0, latched_cu_ctu_y, 5'd0} + {7'd0, reg_tu_y[4:0]} + {6'd0, mc_sub_off_y};
+    wire [11:0] tu_abs_origin_cx = chroma_444 ? tu_abs_origin_x : {1'b0, latched_cu_ctu_x, 5'd0} + {7'd0, reg_tu_x[4:0]} + {6'd0, mc_sub_off_x};
+    wire [11:0] tu_abs_origin_cy = chroma_full_height ? tu_abs_origin_y : {1'b0, latched_cu_ctu_y, 5'd0} + {7'd0, reg_tu_y[4:0]} + {6'd0, mc_sub_off_y};
 
     wire signed [12:0] luma_base_x   = $signed({1'b0, tu_abs_origin_x})  + mv_x_int;
     wire signed [12:0] luma_base_y   = $signed({1'b0, tu_abs_origin_y})  + mv_y_int;
@@ -5130,7 +5170,7 @@ module hevc_encoder_top #(
     wire signed [12:0] halo = reg_tu_comp==0 ? 13'sd3 : 13'sd1;
     reg mc_req, mc_filling, mc_run;
     reg [5:0] fill_x, fill_y;
-    wire [11:0] fill_addr = (reg_tu_comp==0) ? {fill_y,fill_x} : {1'b0,fill_y,fill_x[4:0]};
+    wire [11:0] fill_addr = (EXTENDED_PROFILE_EN || reg_tu_comp==0) ? {fill_y,fill_x} : {1'b0,fill_y,fill_x[4:0]};
     (* ram_style="block" *) reg [PIXEL_WIDTH-1:0] mc_pixels [0:2559];
     reg [PIXEL_WIDTH-1:0] mc_rd_data_a, mc_rd_data_b;
     always @(posedge clk) begin
@@ -5167,7 +5207,9 @@ module hevc_encoder_top #(
 
     mc_window_fetch #(
         .PW       (PIXEL_WIDTH),
-        .FRAME_W_Y(64), .FRAME_H_Y(64), .ADDR_W(12)
+        .FRAME_W_Y(64), .FRAME_H_Y(64), .ADDR_W(12),
+        .FRAME_W_C(EXTENDED_PROFILE_EN ? 64 : 32),
+        .FRAME_H_C(EXTENDED_PROFILE_EN ? 64 : 32)
     ) u_mc_window_fetch (
         .clk         (clk),
         .rst_n       (rst_n),
@@ -5267,13 +5309,13 @@ module hevc_encoder_top #(
 
     // Combinatorial sub-PU partition split check on incoming tu_x/tu_y/tu_comp/tu_size_log2
     wire [6:0] mc_tu_n_w     = (7'd1 << tu_size_log2);
-    wire [5:0] mc_tu_rel_x_w = (tu_comp == 2'd0) ? (tu_x - latched_cu_x) : (tu_x - {1'b0, latched_cu_x[5:1]});
-    wire [5:0] mc_tu_rel_y_w = (tu_comp == 2'd0) ? (tu_y - latched_cu_y) : (tu_y - {1'b0, latched_cu_y[5:1]});
+    wire [5:0] mc_tu_rel_x_w = (tu_comp == 2'd0 || chroma_444) ? (tu_x - latched_cu_x) : (tu_x - {1'b0, latched_cu_x[5:1]});
+    wire [5:0] mc_tu_rel_y_w = (tu_comp == 2'd0 || chroma_full_height) ? (tu_y - latched_cu_y) : (tu_y - {1'b0, latched_cu_y[5:1]});
     wire       mc_is_h_split = (latched_cu_part_mode == 3'd1) || (latched_cu_part_mode == 3'd4) || (latched_cu_part_mode == 3'd5);
     wire [5:0] mc_split_luma = (latched_cu_part_mode == 3'd4 || latched_cu_part_mode == 3'd6) ? {2'b00, latched_cu_size[6:2]} :
                                (latched_cu_part_mode == 3'd5 || latched_cu_part_mode == 3'd7) ? ({2'b00, latched_cu_size[6:2]} + {1'b0, latched_cu_size[6:1]}) :
                                                                                                 latched_cu_size[6:1];
-    wire [6:0] mc_split_comp = {1'b0, (tu_comp == 2'd0) ? mc_split_luma : {1'b0, mc_split_luma[5:1]}};
+    wire [6:0] mc_split_comp = {1'b0, (tu_comp == 2'd0 || chroma_444 || (mc_is_h_split && chroma_422)) ? mc_split_luma : {1'b0, mc_split_luma[5:1]}};
     wire [6:0] mc_tu_rel_p_w = {1'b0, mc_is_h_split ? mc_tu_rel_y_w : mc_tu_rel_x_w};
     wire [6:0] mc_tu_end_p_w = mc_tu_rel_p_w + mc_tu_n_w;
     wire       mc_in_pu0_w   = (latched_cu_part_mode == 3'd0) || (mc_tu_end_p_w <= mc_split_comp);
@@ -5368,8 +5410,45 @@ module hevc_encoder_top #(
     // intra_out_x, etc moved to top
     wire        intra_out_ready;
 
+    // 4:2:2 maps the signaled direction before both prediction and MDCS.
+    function automatic [5:0] chroma_angle_422;
+        input [5:0] mode;
+        begin
+            case (mode)
+                6'd0: chroma_angle_422 = 6'd0;
+                6'd1: chroma_angle_422 = 6'd1;
+                6'd2,6'd3,6'd4,6'd5: chroma_angle_422 = 6'd2;
+                6'd6: chroma_angle_422 = 6'd3;
+                6'd7: chroma_angle_422 = 6'd5;
+                6'd8: chroma_angle_422 = 6'd7;
+                6'd9: chroma_angle_422 = 6'd8;
+                6'd10: chroma_angle_422 = 6'd10;
+                6'd11: chroma_angle_422 = 6'd12;
+                6'd12: chroma_angle_422 = 6'd13;
+                6'd13: chroma_angle_422 = 6'd15;
+                6'd14: chroma_angle_422 = 6'd17;
+                6'd15: chroma_angle_422 = 6'd18;
+                6'd16: chroma_angle_422 = 6'd19;
+                6'd17: chroma_angle_422 = 6'd20;
+                6'd18: chroma_angle_422 = 6'd21;
+                6'd19: chroma_angle_422 = 6'd22;
+                6'd20,6'd21: chroma_angle_422 = 6'd23;
+                6'd22,6'd23: chroma_angle_422 = 6'd24;
+                6'd24,6'd25: chroma_angle_422 = 6'd25;
+                6'd26: chroma_angle_422 = 6'd26;
+                6'd27,6'd28: chroma_angle_422 = 6'd27;
+                6'd29,6'd30: chroma_angle_422 = 6'd28;
+                6'd31,6'd32: chroma_angle_422 = 6'd29;
+                6'd33: chroma_angle_422 = 6'd30;
+                6'd34: chroma_angle_422 = 6'd31;
+                default: chroma_angle_422 = 6'd1;
+            endcase
+        end
+    endfunction
+    wire [5:0] chroma_intra_mode = chroma_422 ? chroma_angle_422(latched_cu_chroma_dir) : latched_cu_chroma_dir;
+    wire nxn_chroma_dm = chroma_444 && latched_cu_is_nxn;
     wire [1:0] active_tu_nxn_k = {reg_tu_y[2], reg_tu_x[2]};
-    wire [5:0] active_tu_intra_mode = (reg_tu_comp != 2'd0) ? latched_cu_chroma_dir :
+    wire [5:0] active_tu_intra_mode = (reg_tu_comp != 2'd0 && !nxn_chroma_dm) ? chroma_intra_mode :
                                       latched_cu_is_nxn   ? latched_cu_intra_modes_nxn[active_tu_nxn_k*6 +: 6] :
                                                             latched_cu_intra_mode;
 
@@ -5380,6 +5459,7 @@ module hevc_encoder_top #(
         .pu_size_log2     (reg_tu_size_log2),
         .intra_mode       (active_tu_intra_mode), // Derived from Mode Decision
         .is_luma          (reg_tu_comp == 2'd0),
+        .chroma_444(chroma_444),
         
         .ref_valid        (intra_ref_active_q),
         .ref_ready        (),
@@ -5456,11 +5536,11 @@ module hevc_encoder_top #(
     // Derive scan_mode from intra mode per HEVC spec (diagonal=0, horiz=1, vert=2)
     // MDCS applies to Intra TUs: 4x4 and 8x8 for Luma, and 4x4 for Chroma (4:2:0 format) per Clause 7.4.9.11
     wire tu_mdcs_eligible = latched_cu_is_intra &&
-                            ((tq_tu_comp == 2'd0 && dct_out_tu_size_log2 <= 3'd3) ||
+                            (((tq_tu_comp == 2'd0 || chroma_444) && dct_out_tu_size_log2 <= 3'd3) ||
                              (tq_tu_comp != 2'd0 && dct_out_tu_size_log2 == 3'd2));
 
     wire [1:0] mdcs_nxn_k = {tq_tu_y[2], tq_tu_x[2]};
-    wire [5:0] mdcs_pred_mode_intra = (tq_tu_comp != 2'd0) ? latched_cu_chroma_dir :
+    wire [5:0] mdcs_pred_mode_intra = (tq_tu_comp != 2'd0 && !nxn_chroma_dm) ? chroma_intra_mode :
                                       latched_cu_is_nxn   ? latched_cu_intra_modes_nxn[mdcs_nxn_k*6 +: 6] :
                                                             latched_cu_intra_mode;
 
@@ -5558,6 +5638,7 @@ module hevc_encoder_top #(
     end
     fwd_quant #(.PREPARE_TU_SCALE(1)) u_fwd_quant_0 (
         .depth_code(depth_code),
+        .chroma_format(active_format[1:0]),
         .scaling_en(|sl_mode),.weight(fwd_weight0),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5586,6 +5667,7 @@ module hevc_encoder_top #(
 
     fwd_quant #(.PREPARE_TU_SCALE(1)) u_fwd_quant_1 (
         .depth_code(depth_code),
+        .chroma_format(active_format[1:0]),
         .scaling_en(|sl_mode),.weight(fwd_weight1),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5617,6 +5699,7 @@ module hevc_encoder_top #(
     //-------------------------------------------------------------------------
     rdoq_sdh_cg u_rdoq_sdh_cg (
         .depth_code(depth_code),
+        .chroma_format(active_format[1:0]),
         .clk              (clk),
         .rst_n            (rst_n),
         .tu_start         (dct_out_valid),
@@ -5807,6 +5890,7 @@ module hevc_encoder_top #(
 
     inv_quant #(.PREPARE_TU_SCALE(1)) u_inv_quant_0 (
         .depth_code(depth_code),
+        .chroma_format(active_format[1:0]),
         .scaling_en(|sl_mode),.weight(inv_weight0),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -5830,6 +5914,7 @@ module hevc_encoder_top #(
 
     inv_quant #(.PREPARE_TU_SCALE(1)) u_inv_quant_1 (
         .depth_code(depth_code),
+        .chroma_format(active_format[1:0]),
         .scaling_en(|sl_mode),.weight(inv_weight1),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -6179,7 +6264,7 @@ module hevc_encoder_top #(
     pic_hash_calc #(
         .PIXEL_WIDTH(PIXEL_WIDTH),.FRAME_WIDTH(FRAME_WIDTH),.FRAME_HEIGHT(FRAME_HEIGHT)) u_pic_hash_calc (
         .depth_code(depth_code),
-        .monochrome(monochrome),
+        .chroma_format(active_format[1:0]),
         .clk(clk), .rst_n(rst_n), .frame_clear(gop_frame_start),
         .start(eff_sei_hash_enable && recon_finished && frame_committed),
         .active(pic_hash_active), .request(hash_req), .ready(fs_req_ready),
@@ -6243,7 +6328,7 @@ module hevc_encoder_top #(
         .FRAME_HEIGHT     (FRAME_HEIGHT)
     ) u_inloop_filters (
         .depth_code(depth_code),
-        .monochrome(monochrome),
+        .monochrome(monochrome),.chroma_format(active_format[1:0]),
         .slice_heads      (top_blocked),.xheads(xheads),.yheads(yheads),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -6423,6 +6508,7 @@ module hevc_encoder_top #(
         .FRAME_WIDTH(FRAME_WIDTH),
         .FRAME_HEIGHT(FRAME_HEIGHT)
     ) u_frame_store (
+        .chroma_format(active_format[1:0]),
         .clk              (clk),
         .rst_n            (rst_n),
         .alloc_valid      (alloc_valid),
@@ -6602,7 +6688,17 @@ module hevc_encoder_top #(
     wire [12:0] commit_coeff_waddr = {tq_cu_bank, ((tq_tu_comp == 2'd0) ? tq_y_waddr_lo : tq_c_waddr_lo)};
 
     wire        coeff_buf_we0    = (commit_out_valid && !tq_cu_skip && !rqt_cu_skip) || rqt_restore_coeff_we;
-    wire [12:0] coeff_buf_waddr0 = rqt_restore_coeff_we ? rqt_restore_coeff_waddr : commit_coeff_waddr;
+    localparam COEFF_ADDR_W = EXTENDED_PROFILE_EN ? 15 : 14;
+    // Each extended plane has 4096 addresses per CU bank. For 4:2:2,
+    // use separate 1024-entry regions for top and bottom squares.
+    wire [11:0] tq_plane_off = (tq_tu_comp == 0 || chroma_444) ?
+        tq_y_off_w : {1'b0,rqt_chroma_bottom,tq_c_off_w};
+    wire [13:0] ext_waddr = rqt_restore_coeff_we ?
+        {tq_cu_bank,2'b00,rqt_restore_coeff_waddr[10:0]} :
+        {tq_cu_bank,tq_tu_comp,(tq_plane_off[11:1] | {2'b00,commit_out_scan_idx_0[9:1]})};
+    wire [12:0] base_waddr = rqt_restore_coeff_we ? rqt_restore_coeff_waddr : commit_coeff_waddr;
+    wire [COEFF_ADDR_W-2:0] coeff_buf_waddr0 = EXTENDED_PROFILE_EN ?
+        ext_waddr[COEFF_ADDR_W-2:0] : {{(COEFF_ADDR_W-14){1'b0}},base_waddr};
     wire signed [15:0] coeff_buf_wdata0 = rqt_restore_coeff_we ? rqt_restore_coeff_data0 : commit_out_level_0;
     wire signed [15:0] coeff_buf_wdata1 = rqt_restore_coeff_we ? rqt_restore_coeff_data1 : commit_out_level_1;
 
@@ -6617,10 +6713,18 @@ module hevc_encoder_top #(
                                      ? {1'b0, (cabac_y_off_w | {2'd0, coeff_buf_raddr[9:0]})}
                                      : {(cabac_cur_comp == 2'd1) ? 3'b100 : 3'b101, (cabac_c_off_w | {2'd0, coeff_buf_raddr[7:0]})};
 
+    reg cabac_cur_bottom;
+    wire [11:0] cabac_plane_off = (cabac_cur_comp == 0 || chroma_444) ?
+        cabac_y_off_w : {1'b0,cabac_cur_bottom,cabac_c_off_w};
+    wire [14:0] ext_raddr = {cabac_cu_coeff_bank,cabac_cur_comp,
+        (cabac_plane_off | {2'd0,coeff_buf_raddr[9:0]})};
+    wire [COEFF_ADDR_W-1:0] coeff_read_addr = EXTENDED_PROFILE_EN ?
+        ext_raddr[COEFF_ADDR_W-1:0] : {{(COEFF_ADDR_W-14){1'b0}},cabac_cu_coeff_bank,cabac_coeff_raddr_lo};
     coeff_buffer #(
         .DATA_W (16),
-        .DEPTH  (16384),
-        .ADDR_W (14)
+        .DEPTH (1 << COEFF_ADDR_W),
+        .ADDR_W (COEFF_ADDR_W),
+        .PACK_PAIRS (EXTENDED_PROFILE_EN)
     ) u_coeff_buffer (
         .clk    (clk),
         .we0    (coeff_buf_we0),
@@ -6630,7 +6734,7 @@ module hevc_encoder_top #(
         .waddr1 (coeff_buf_waddr0),
         .wdata1 (coeff_buf_wdata1),
         .re     (coeff_buf_re),
-        .raddr  ({cabac_cu_coeff_bank, cabac_coeff_raddr_lo}),
+        .raddr  (coeff_read_addr),
         .rdata  (coeff_buf_rdata)
     );
 
@@ -6653,8 +6757,8 @@ module hevc_encoder_top #(
 
     // 2-bank distributed LUTRAMs for leaf metadata: {cbf(1), ts(1), scan(2), last_pos(10), cg_mask(64)} = 78 bits
     // Indexed by {comp[1:0], slot[3:0]} (64 entries per bank, 0 BRAMs, 0 TQ/CABAC contention)
-    (* ram_style = "distributed" *) reg [77:0] rqt_leaf_meta_ram_0 [0:63];
-    (* ram_style = "distributed" *) reg [77:0] rqt_leaf_meta_ram_1 [0:63];
+    (* ram_style = "distributed" *) reg [77:0] rqt_leaf_meta_ram_0 [0:(EXTENDED_PROFILE_EN ? 127 : 63)];
+    (* ram_style = "distributed" *) reg [77:0] rqt_leaf_meta_ram_1 [0:(EXTENDED_PROFILE_EN ? 127 : 63)];
 
     // 2-level non-aliasing BRAM scratch for Luma RQT parent save/restore (d0 <= 32x32, d1 <= 16x16)
     (* ram_style = "block" *) reg signed [15:0] d0_scr_coeff_e [0:511];
@@ -6701,7 +6805,6 @@ module hevc_encoder_top #(
     reg [1:0]  rqt_d2_idx;
     reg [3:0]  rqt_walk_idx;
     reg [1:0]  rqt_chroma_comp;
-    reg [4:0]  rqt_cur_node;
 
     // RQT cost & rate/SSE accumulators
     reg [35:0] d0_cost;
@@ -6909,47 +7012,20 @@ module hevc_encoder_top #(
         end
     end
 
-    reg [4:0] cw_node;
-    reg [3:0] cw_slot;
-    reg [2:0] cw_l2;
-    reg [5:0] cw_x, cw_y;
-    reg [3:0] cw_next_walk;
-    reg       cw_last_leaf;
-    always @(*) begin
-        cw_node      = 5'd0;
-        cw_slot      = 4'd0;
-        cw_l2        = 3'd2;
-        cw_x         = {1'b0, rqt_cu_x[5:1]};
-        cw_y         = {1'b0, rqt_cu_y[5:1]};
-        cw_next_walk = 4'd0;
-        cw_last_leaf = 1'b1;
-        if ((rqt_cu_l2 == 3'd3) || !rqt_split_mask[0]) begin
-            cw_node      = 5'd0;
-            cw_slot      = 4'd0;
-            cw_l2        = rqt_cu_l2 - 3'd1;
-            cw_x         = {1'b0, rqt_cu_x[5:1]};
-            cw_y         = {1'b0, rqt_cu_y[5:1]};
-            cw_last_leaf = 1'b1;
-        end else if ((rqt_cu_l2 == 3'd4) || !rqt_split_mask[1 + rqt_walk_idx[3:2]]) begin
-            cw_node      = 5'd1 + {3'd0, rqt_walk_idx[3:2]};
-            cw_slot      = {rqt_walk_idx[3:2], 2'd0};
-            cw_l2        = rqt_cu_l2 - 3'd2;
-            cw_x         = {1'b0, rqt_cu_x[5:1]} + (rqt_walk_idx[2] ? ((rqt_cu_l2 == 3'd6) ? 6'd16 : (rqt_cu_l2 == 3'd5) ? 6'd8 : 6'd4) : 6'd0);
-            cw_y         = {1'b0, rqt_cu_y[5:1]} + (rqt_walk_idx[3] ? ((rqt_cu_l2 == 3'd6) ? 6'd16 : (rqt_cu_l2 == 3'd5) ? 6'd8 : 6'd4) : 6'd0);
-            cw_next_walk = rqt_walk_idx + 4'd4;
-            cw_last_leaf = (rqt_walk_idx[3:2] == 2'd3);
-        end else begin
-            cw_node      = 5'd5 + {1'b0, rqt_walk_idx};
-            cw_slot      = rqt_walk_idx;
-            cw_l2        = (rqt_cu_l2 == 3'd6) ? 3'd3 : 3'd2;
-            cw_x         = {1'b0, rqt_cu_x[5:1]} + (rqt_walk_idx[2] ? ((rqt_cu_l2 == 3'd6) ? 6'd16 : 6'd8) : 6'd0)
-                                                 + (rqt_walk_idx[0] ? ((rqt_cu_l2 == 3'd6) ? 6'd8  : 6'd4) : 6'd0);
-            cw_y         = {1'b0, rqt_cu_y[5:1]} + (rqt_walk_idx[3] ? ((rqt_cu_l2 == 3'd6) ? 6'd16 : 6'd8) : 6'd0)
-                                                 + (rqt_walk_idx[1] ? ((rqt_cu_l2 == 3'd6) ? 6'd8  : 6'd4) : 6'd0);
-            cw_next_walk = rqt_walk_idx + 4'd1;
-            cw_last_leaf = (rqt_walk_idx == 4'd15);
-        end
-    end
+    wire [4:0] cw_node;
+    wire [3:0] cw_slot, cw_next_walk;
+    wire [2:0] cw_l2;
+    wire [5:0] cw_x, cw_y;
+    wire cw_last_leaf;
+    chroma_transform_walk u_chroma_walk (
+        .chroma_format(active_format[1:0]), .cu_l2(rqt_cu_l2),
+        .cu_x(rqt_cu_x), .cu_y(rqt_cu_y), .split_mask(rqt_split_mask),
+        .walk_idx(rqt_walk_idx), .bottom(rqt_chroma_bottom),
+        .node(cw_node), .slot(cw_slot), .log2_size(cw_l2),
+        .x(cw_x), .y(cw_y), .next_walk(cw_next_walk), .last_leaf(cw_last_leaf)
+    );
+    wire rqt_last_plane = monochrome ||
+        (rqt_sub_step == 2'd2 && (!chroma_422 || rqt_chroma_bottom));
 
     // Leaf meta LUTRAM write / read port sharing (TQ vs CABAC operate on disjoint banks!)
     wire [77:0] tq_commit_meta_word = {final_tu_nz, (ts_win_is_ts && final_tu_nz), tq_scan_mode_w, final_tu_last_idx, final_tu_cg_mask};
@@ -6957,12 +7033,17 @@ module hevc_encoder_top #(
     wire        rqt_commit_meta_we  = commit_out_valid && commit_out_last && !tq_cu_skip && !rqt_cu_skip;
     wire        meta_we_0 = !tq_cu_bank && (rqt_rest_meta_we || rqt_commit_meta_we);
     wire        meta_we_1 =  tq_cu_bank && (rqt_rest_meta_we || rqt_commit_meta_we);
-    wire [5:0]  meta_waddr = rqt_rest_meta_we ? {2'd0, rqt_restore_slot_r} : {tq_tu_comp, rqt_cur_slot};
+    localparam META_W = EXTENDED_PROFILE_EN ? 7 : 6;
+    wire [6:0] meta_write_key = rqt_rest_meta_we ? {3'd0,rqt_restore_slot_r} :
+        {rqt_chroma_bottom,tq_tu_comp,rqt_cur_slot};
+    wire [META_W-1:0] meta_waddr = meta_write_key[META_W-1:0];
     wire [77:0] meta_wdata = rqt_rest_meta_we ? (rqt_restore_lvl ? d1_saved_meta : d0_saved_meta) : tq_commit_meta_word;
 
-    reg [5:0]   cabac_meta_rd_addr;
-    wire [5:0]  meta_rd_addr_0 = (!tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ? {2'd0, fl_slot} : cabac_meta_rd_addr;
-    wire [5:0]  meta_rd_addr_1 = ( tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ? {2'd0, fl_slot} : cabac_meta_rd_addr;
+    wire [6:0] cabac_meta_rd_addr;
+    wire [META_W-1:0] meta_rd_addr_0 = (!tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ?
+        {{(META_W-4){1'b0}},fl_slot} : cabac_meta_rd_addr[META_W-1:0];
+    wire [META_W-1:0] meta_rd_addr_1 = ( tq_cu_bank && (rqt_state == RQT_LUMA_FLUSH_MAP_RD)) ?
+        {{(META_W-4){1'b0}},fl_slot} : cabac_meta_rd_addr[META_W-1:0];
     wire [77:0] meta_rdata_0   = rqt_leaf_meta_ram_0[meta_rd_addr_0];
     wire [77:0] meta_rdata_1   = rqt_leaf_meta_ram_1[meta_rd_addr_1];
     reg  [77:0] rqt_flush_meta_q;
@@ -6976,24 +7057,29 @@ module hevc_encoder_top #(
     end
 
     // Bottom-up 21-node Chroma CBF OR-tree finalized at RQT_CU_FIN
-    reg [20:0] rqt_cbf_cb_final_w, rqt_cbf_cr_final_w;
-    integer cb_d1_k;
-    always @(*) begin
-        rqt_cbf_cb_final_w = rqt_cbf_cb_node;
-        rqt_cbf_cr_final_w = rqt_cbf_cr_node;
-        if ((rqt_cu_l2 >= 3'd5) && rqt_split_mask[0]) begin
-            for (cb_d1_k = 0; cb_d1_k < 4; cb_d1_k = cb_d1_k + 1) begin
-                if (rqt_split_mask[1 + cb_d1_k]) begin
-                    rqt_cbf_cb_final_w[1 + cb_d1_k] = |rqt_cbf_cb_node[(5 + (cb_d1_k*4)) +: 4];
-                    rqt_cbf_cr_final_w[1 + cb_d1_k] = |rqt_cbf_cr_node[(5 + (cb_d1_k*4)) +: 4];
-                end
+    // A split parent has one flag per plane, even if its children
+    // each have two. An 8x8 split in a subsampled plane keeps its own flags.
+    function automatic [41:0] reduce_chroma_cbf;
+        input [41:0] flags;
+        input [4:0] splits;
+        input [2:0] root_l2;
+        input full_width;
+        integer k;
+        reg [41:0] tree;
+        begin
+            tree = flags;
+            if (splits[0] && (root_l2 >= 3'd5 || (full_width && root_l2 == 3'd4))) begin
+                for (k=0; k<4; k=k+1)
+                    if (splits[k+1])
+                        tree[k+1] = |flags[5+k*4 +: 4] || |flags[26+k*4 +: 4];
             end
+            if (splits[0] && (root_l2 >= 3'd4 || full_width))
+                tree[0] = |tree[4:1] || |tree[25:22];
+            reduce_chroma_cbf = tree;
         end
-        if ((rqt_cu_l2 >= 3'd4) && rqt_split_mask[0]) begin
-            rqt_cbf_cb_final_w[0] = rqt_cbf_cb_final_w[1] | rqt_cbf_cb_final_w[2] | rqt_cbf_cb_final_w[3] | rqt_cbf_cb_final_w[4];
-            rqt_cbf_cr_final_w[0] = rqt_cbf_cr_final_w[1] | rqt_cbf_cr_final_w[2] | rqt_cbf_cr_final_w[3] | rqt_cbf_cr_final_w[4];
-        end
-    end
+    endfunction
+    wire [41:0] rqt_cbf_cb_final_w = reduce_chroma_cbf(rqt_cbf_cb_node,rqt_split_mask,rqt_cu_l2,chroma_444);
+    wire [41:0] rqt_cbf_cr_final_w = reduce_chroma_cbf(rqt_cbf_cr_node,rqt_split_mask,rqt_cu_l2,chroma_444);
 
     // CU finish / dQP / promoted skip control signals (single-cycle in RQT_CU_FIN)
     wire        rqt_leaf_any_cbf     = rqt_cu_any_luma_cbf | rqt_cu_any_cb_cbf | rqt_cu_any_cr_cbf;
@@ -7004,7 +7090,7 @@ module hevc_encoder_top #(
 
     assign rqt_cu_fin_push    = (rqt_state == RQT_CU_FIN);
     assign rqt_cu_done_pulse  = (rqt_state == RQT_CU_FIN) ||
-                                ((rqt_state == RQT_SKIP_WAIT) && recon_out_valid && recon_out_last && (monochrome || rqt_sub_step == 2'd2) && ((rqt_cu_size != 7'd64) || (rqt_skip64_q == 2'd3)));
+                                ((rqt_state == RQT_SKIP_WAIT) && recon_out_valid && recon_out_last && rqt_last_plane && ((rqt_cu_size != 7'd64) || (rqt_skip64_q == 2'd3)));
     assign rqt_cu_ready       = (rqt_state == RQT_IDLE) && tq_cu_idle && (md_eff_skip_flag || !cu_bank_in_use[tq_cu_bank]);
 
     assign rqt_map_update_valid    = (rqt_state == RQT_LUMA_FLUSH_MAP_EM) || ((rqt_state == RQT_CU_FIN) && eff_dqp_en);
@@ -7066,8 +7152,9 @@ module hevc_encoder_top #(
             rqt_speculative_luma   <= 1'b0;
             rqt_trial_level        <= 2'd0;
             rqt_split_mask         <= 5'd0;
-            rqt_cbf_cb_node        <= 21'd0;
-            rqt_cbf_cr_node        <= 21'd0;
+            rqt_chroma_bottom <= 1'b0;
+            rqt_cbf_cb_node        <= 42'd0;
+            rqt_cbf_cr_node        <= 42'd0;
             rqt_cu_any_luma_cbf    <= 1'b0;
             rqt_cu_any_cb_cbf      <= 1'b0;
             rqt_cu_any_cr_cbf      <= 1'b0;
@@ -7208,10 +7295,10 @@ module hevc_encoder_top #(
                     if (ts_win_is_ts && final_tu_nz) stat_luma_ts_cnt <= stat_luma_ts_cnt + 32'd1;
 `endif
                 end else if (tq_tu_comp == 2'd1) begin
-                    rqt_cbf_cb_node[rqt_cur_node] <= final_tu_nz;
+                    rqt_cbf_cb_node[chroma_node_index] <= final_tu_nz;
                     rqt_cu_any_cb_cbf             <= rqt_cu_any_cb_cbf | final_tu_nz;
                 end else if (tq_tu_comp == 2'd2) begin
-                    rqt_cbf_cr_node[rqt_cur_node] <= final_tu_nz;
+                    rqt_cbf_cr_node[chroma_node_index] <= final_tu_nz;
                     rqt_cu_any_cr_cbf             <= rqt_cu_any_cr_cbf | final_tu_nz;
                 end
             end
@@ -7258,8 +7345,9 @@ module hevc_encoder_top #(
                         endcase
 `endif
                         rqt_split_mask      <= 5'd0;
-                        rqt_cbf_cb_node     <= 21'd0;
-                        rqt_cbf_cr_node     <= 21'd0;
+                        rqt_chroma_bottom <= 1'b0;
+                        rqt_cbf_cb_node     <= 42'd0;
+                        rqt_cbf_cr_node     <= 42'd0;
                         rqt_cu_any_luma_cbf <= 1'b0;
                         rqt_cu_any_cb_cbf   <= 1'b0;
                         rqt_cu_any_cr_cbf   <= 1'b0;
@@ -7307,10 +7395,12 @@ module hevc_encoder_top #(
                     skip_tu_qx       = (rqt_cu_size == 7'd64) ? {rqt_skip64_q[0], 5'd0} : rqt_cu_x;
                     skip_tu_qy       = (rqt_cu_size == 7'd64) ? {rqt_skip64_q[1], 5'd0} : rqt_cu_y;
                     tu_comp          <= rqt_sub_step;
-                    tu_size_log2     <= (rqt_sub_step == 2'd0) ? skip_base_l2 : (skip_base_l2 - 3'd1);
-                    tu_x             <= (rqt_sub_step == 2'd0) ? skip_tu_qx   : {1'b0, skip_tu_qx[5:1]};
-                    tu_y             <= (rqt_sub_step == 2'd0) ? skip_tu_qy   : {1'b0, skip_tu_qy[5:1]};
-                    tu_is_last_in_cu <= (monochrome || rqt_sub_step == 2'd2) && ((rqt_cu_size != 7'd64) || (rqt_skip64_q == 2'd3));
+                    tu_size_log2 <= (rqt_sub_step == 2'd0 || chroma_444) ? skip_base_l2 : skip_base_l2 - 3'd1;
+                    tu_x <= (rqt_sub_step == 2'd0 || chroma_444) ? skip_tu_qx : (skip_tu_qx >> 1);
+                    tu_y <= (rqt_sub_step == 2'd0 || chroma_full_height) ?
+                            (skip_tu_qy | (rqt_chroma_bottom ? (6'd1 << (skip_base_l2 - 3'd1)) : 6'd0)) :
+                            (skip_tu_qy >> 1);
+                    tu_is_last_in_cu <= rqt_last_plane && ((rqt_cu_size != 7'd64) || (rqt_skip64_q == 2'd3));
                     if (tu_valid && tu_ready_signal) begin
                         tu_valid  <= 1'b0;
                         rqt_state <= RQT_SKIP_WAIT;
@@ -7320,7 +7410,11 @@ module hevc_encoder_top #(
                 end
                 RQT_SKIP_WAIT: begin
                     if (recon_out_valid && recon_out_last) begin
-                        if (!monochrome && rqt_sub_step < 2'd2) begin
+                        rqt_chroma_bottom <= 1'b0;
+                        if (chroma_422 && rqt_sub_step != 0 && !rqt_chroma_bottom) begin
+                            rqt_chroma_bottom <= 1'b1;
+                            rqt_state <= RQT_SKIP_LAUNCH;
+                        end else if (!monochrome && rqt_sub_step < 2'd2) begin
                             rqt_sub_step <= rqt_sub_step + 2'd1;
                             rqt_state    <= RQT_SKIP_LAUNCH;
                         end else if ((rqt_cu_size == 7'd64) && (rqt_skip64_q < 2'd3)) begin
@@ -7338,10 +7432,12 @@ module hevc_encoder_top #(
                     rqt_cur_slot     <= 4'd0;
                     rqt_cur_node     <= 5'd0;
                     tu_comp          <= rqt_sub_step;
-                    tu_size_log2     <= (rqt_sub_step == 2'd0) ? rqt_cu_l2 : (rqt_cu_l2 - 3'd1);
-                    tu_x             <= (rqt_sub_step == 2'd0) ? rqt_cu_x  : {1'b0, rqt_cu_x[5:1]};
-                    tu_y             <= (rqt_sub_step == 2'd0) ? rqt_cu_y  : {1'b0, rqt_cu_y[5:1]};
-                    tu_is_last_in_cu <= (monochrome || rqt_sub_step == 2'd2);
+                    tu_size_log2 <= (rqt_sub_step == 2'd0 || chroma_444) ? rqt_cu_l2 : rqt_cu_l2 - 3'd1;
+                    tu_x <= (rqt_sub_step == 2'd0 || chroma_444) ? rqt_cu_x : (rqt_cu_x >> 1);
+                    tu_y <= (rqt_sub_step == 2'd0 || chroma_full_height) ?
+                            (rqt_cu_y | (rqt_chroma_bottom ? (6'd1 << (rqt_cu_l2 - 3'd1)) : 6'd0)) :
+                            (rqt_cu_y >> 1);
+                    tu_is_last_in_cu <= rqt_last_plane;
                     if (tu_valid && tu_ready_signal) begin
                         tu_valid  <= 1'b0;
                         rqt_state <= RQT_FAST_WAIT;
@@ -7351,7 +7447,11 @@ module hevc_encoder_top #(
                 end
                 RQT_FAST_WAIT: begin
                     if (recon_out_valid && recon_out_last) begin
-                        if (!monochrome && rqt_sub_step < 2'd2) begin
+                        rqt_chroma_bottom <= 1'b0;
+                        if (chroma_422 && rqt_sub_step != 0 && !rqt_chroma_bottom) begin
+                            rqt_chroma_bottom <= 1'b1;
+                            rqt_state <= RQT_FAST_LAUNCH;
+                        end else if (!monochrome && rqt_sub_step < 2'd2) begin
                             rqt_sub_step <= rqt_sub_step + 2'd1;
                             rqt_state    <= RQT_FAST_LAUNCH;
                         end else begin
@@ -7581,7 +7681,7 @@ module hevc_encoder_top #(
                     tu_size_log2     <= cw_l2;
                     tu_x             <= cw_x;
                     tu_y             <= cw_y;
-                    tu_is_last_in_cu <= cw_last_leaf && (rqt_chroma_comp == 2'd2);
+                    tu_is_last_in_cu <= cw_last_leaf && (rqt_chroma_comp == 2'd2) && (!chroma_422 || rqt_chroma_bottom);
                     if (tu_valid && tu_ready_signal) begin
                         tu_valid  <= 1'b0;
                         rqt_state <= RQT_CHROMA_WAIT;
@@ -7591,7 +7691,11 @@ module hevc_encoder_top #(
                 end
                 RQT_CHROMA_WAIT: begin
                     if (recon_out_valid && recon_out_last) begin
-                        if (rqt_chroma_comp == 2'd1) begin
+                        rqt_chroma_bottom <= 1'b0;
+                        if (chroma_422 && !rqt_chroma_bottom) begin
+                            rqt_chroma_bottom <= 1'b1;
+                            rqt_state <= RQT_CHROMA_LAUNCH;
+                        end else if (rqt_chroma_comp == 2'd1) begin
                             rqt_chroma_comp <= 2'd2;
                             rqt_state       <= RQT_CHROMA_LAUNCH;
                         end else if (!cw_last_leaf) begin
@@ -7889,8 +7993,8 @@ module hevc_encoder_top #(
     reg [2:0]   cu_fifo_cu_l2           [0:3];
     reg [1:0]   cu_fifo_max_depth       [0:3];
     reg [4:0]   cu_fifo_split_mask      [0:3];
-    reg [20:0]  cu_fifo_cbf_cb_node     [0:3];
-    reg [20:0]  cu_fifo_cbf_cr_node     [0:3];
+    reg [41:0]  cu_fifo_cbf_cb_node     [0:3];
+    reg [41:0]  cu_fifo_cbf_cr_node     [0:3];
     reg         cu_fifo_any_cbf         [0:3];
 
     reg [1:0]   cu_fifo_wr_ptr;
@@ -7943,8 +8047,8 @@ module hevc_encoder_top #(
     reg         cabac_cu_uses_bank;
     reg [1:0]   cabac_cu_max_depth;
     reg [4:0]   cabac_cu_split_mask;
-    reg [20:0]  cabac_cu_cbf_cb_node;
-    reg [20:0]  cabac_cu_cbf_cr_node;
+    reg [41:0]  cabac_cu_cbf_cb_node;
+    reg [41:0]  cabac_cu_cbf_cr_node;
     reg         cabac_cu_any_cbf;
 
     wire        cu_fifo_push_imm = trigger_cu && (node_split_start || md_eff_skip_flag);
@@ -8016,8 +8120,8 @@ module hevc_encoder_top #(
             cabac_cu_l2             <= 3'd5;
             cabac_cu_max_depth      <= 2'd2;
             cabac_cu_split_mask     <= 5'd0;
-            cabac_cu_cbf_cb_node    <= 21'd0;
-            cabac_cu_cbf_cr_node    <= 21'd0;
+            cabac_cu_cbf_cb_node    <= 42'd0;
+            cabac_cu_cbf_cr_node    <= 42'd0;
             cabac_cu_any_cbf        <= 1'b0;
             pend_cu_depth           <= 2'd1;
             pend_cu_split_ctx       <= 2'd0;
@@ -8110,8 +8214,8 @@ module hevc_encoder_top #(
                 cu_fifo_cu_l2[cf_i]          <= 3'd5;
                 cu_fifo_max_depth[cf_i]      <= 2'd2;
                 cu_fifo_split_mask[cf_i]     <= 5'd0;
-                cu_fifo_cbf_cb_node[cf_i]    <= 21'd0;
-                cu_fifo_cbf_cr_node[cf_i]    <= 21'd0;
+                cu_fifo_cbf_cb_node[cf_i]    <= 42'd0;
+                cu_fifo_cbf_cr_node[cf_i]    <= 42'd0;
                 cu_fifo_any_cbf[cf_i]        <= 1'b0;
             end
         end else if (ctu_frame_start) begin
@@ -8219,8 +8323,8 @@ module hevc_encoder_top #(
                 cu_fifo_cu_l2[cu_fifo_wr_ptr]          <= next_trigger_cu_l2;
                 cu_fifo_max_depth[cu_fifo_wr_ptr]      <= eff_rqt_max_depth;
                 cu_fifo_split_mask[cu_fifo_wr_ptr]     <= 5'd0;
-                cu_fifo_cbf_cb_node[cu_fifo_wr_ptr]    <= 21'd0;
-                cu_fifo_cbf_cr_node[cu_fifo_wr_ptr]    <= 21'd0;
+                cu_fifo_cbf_cb_node[cu_fifo_wr_ptr]    <= 42'd0;
+                cu_fifo_cbf_cr_node[cu_fifo_wr_ptr]    <= 42'd0;
                 cu_fifo_any_cbf[cu_fifo_wr_ptr]        <= 1'b0;
                 cu_fifo_wr_ptr                         <= cu_fifo_wr_ptr + 2'd1;
             end else if (rqt_cu_fin_push) begin
@@ -8378,7 +8482,8 @@ module hevc_encoder_top #(
     reg        cabac_cur_node_cr;
     reg [3:0]  cabac_cur_c_slot;
     reg [2:0]  cabac_cur_chroma_l2;
-    reg        cabac_cur_need_chroma;
+    reg cabac_cur_dual, cabac_cur_cb_bottom, cabac_cur_cr_bottom;
+    reg [3:0] cabac_pending_chroma;
 
     // Stack-top combinational decode
     wire [2:0] cabac_top_idx  = rqt_stk_ptr[2:0] - 3'd1;
@@ -8395,33 +8500,42 @@ module hevc_encoder_top #(
     wire       cabac_top_cr         = !monochrome && (cabac_cu_cbf_cr_node[cabac_top_node]);
     wire       cabac_top_emit_split = (cabac_top_l2 > 3'd2) && (cabac_top_l2 <= 3'd5) && (cabac_top_td < cabac_cu_max_depth) &&
                                       !(cabac_cu_is_intra && cabac_cu_is_nxn && (cabac_top_td == 2'd0));
-    wire       cabac_top_emit_cb    = !monochrome && ((cabac_top_l2 > 3'd2) && ((cabac_top_td == 2'd0) || cabac_top_pcb));
-    wire       cabac_top_emit_cr    = !monochrome && ((cabac_top_l2 > 3'd2) && ((cabac_top_td == 2'd0) || cabac_top_pcr));
-    wire       cabac_top_eff_cb     = !monochrome && ((cabac_top_l2 > 3'd2) ? cabac_top_cb : cabac_top_pcb);
-    wire       cabac_top_eff_cr     = !monochrome && ((cabac_top_l2 > 3'd2) ? cabac_top_cr : cabac_top_pcr);
-    wire [3:0] cabac_top_c_slot     = (cabac_cu_l2 == 3'd3)  ? 4'd0 :
-                                      (cabac_top_l2 == 3'd2) ? {cabac_top_slot[3:2], 2'd0} : cabac_top_slot;
-    wire       cabac_top_need_c     = !monochrome && ((cabac_top_l2 > 3'd2) || (cabac_top_blk == 2'd3));
+    // 4:4:4 follows the luma tree to 4x4. Subsampled chroma at
+    // four 4x4 luma leaves inherits its 8x8 parent and codes at index 3.
+    wire cabac_own_chroma = chroma_444 || cabac_top_l2 > 3'd2;
+    wire cabac_top_emit_cb = !monochrome && cabac_own_chroma && (cabac_top_td == 0 || cabac_top_pcb);
+    wire cabac_top_emit_cr = !monochrome && cabac_own_chroma && (cabac_top_td == 0 || cabac_top_pcr);
+    wire cabac_top_eff_cb = !monochrome && (cabac_own_chroma ? cabac_top_cb : cabac_top_pcb);
+    wire cabac_top_eff_cr = !monochrome && (cabac_own_chroma ? cabac_top_cr : cabac_top_pcr);
+    wire [3:0] cabac_top_c_slot = cabac_own_chroma ? cabac_top_slot :
+        (cabac_cu_l2 == 3'd3) ? 4'd0 : {cabac_top_slot[3:2],2'd0};
+    wire cabac_top_need_c = !monochrome && (cabac_own_chroma || cabac_top_blk == 2'd3);
+    wire cabac_top_dual = chroma_422 && cabac_own_chroma && (!cabac_top_split || cabac_top_l2 == 3'd3);
+    wire [4:0] cabac_chroma_node = cabac_own_chroma ? cabac_top_node : ((cabac_top_node - 5'd1) >> 2);
+    wire [5:0] cabac_lower_idx = 6'd21 + {1'b0,cabac_chroma_node};
+    wire cabac_cb_bottom = chroma_422 && cabac_cu_cbf_cb_node[cabac_lower_idx];
+    wire cabac_cr_bottom = chroma_422 && cabac_cu_cbf_cr_node[cabac_lower_idx];
+    wire [3:0] cabac_chroma_flags = {cabac_cr_bottom,cabac_top_eff_cr,cabac_cb_bottom,cabac_top_eff_cb};
 
-    wire [1:0] cabac_next_meta_comp = (cabac_state == CABAC_RQT_WAIT_COEFF && cabac_coeff_done && !cabac_cur_hdr_only)
-                                    ? (((cabac_cur_comp == 2'd0) && cabac_cur_need_chroma && cabac_cur_node_cb) ? 2'd1 : 2'd2)
-                                    : 2'd0;
-    wire [3:0] cabac_next_meta_slot = (cabac_state == CABAC_RQT_WAIT_COEFF) ? cabac_cur_c_slot : cabac_top_slot;
-    always @(*) cabac_meta_rd_addr = {cabac_next_meta_comp, cabac_next_meta_slot};
-
+    // Visit only coded transforms, in Cb0, Cb1, Cr0, Cr1 order.
+    wire [3:0] cabac_remaining = cabac_pending_chroma & (cabac_pending_chroma - 4'd1);
+    wire cabac_next_bottom = !cabac_pending_chroma[0] &&
+        (cabac_pending_chroma[1] || !cabac_pending_chroma[2]);
+    wire [1:0] cabac_next_meta_comp = |cabac_pending_chroma[1:0] ? 2'd1 : 2'd2;
+    assign cabac_meta_rd_addr = (cabac_state == CABAC_RQT_WAIT_COEFF) ?
+        {cabac_next_bottom,cabac_next_meta_comp,cabac_cur_c_slot} : {3'd0,cabac_top_slot};
     wire [77:0] cabac_meta_word = cabac_cu_coeff_bank ? meta_rdata_1 : meta_rdata_0;
-
-    wire cabac_wait_has_cb   = (cabac_cur_comp == 2'd0) && cabac_cur_need_chroma && cabac_cur_node_cb;
-    wire cabac_wait_has_cr   = (cabac_cur_comp != 2'd2) && cabac_cur_need_chroma && cabac_cur_node_cr;
     // Raw raster payload follows the same two-bank ownership as coefficients.
-    (* ram_style="block" *) reg [PIXEL_WIDTH-1:0] pcm_store[0:4095];
-    reg [10:0] pcm_wp,pcm_rp;
+    localparam PCM_ADDR_BITS = EXTENDED_PROFILE_EN ? 12 : 11;
+    (* ram_style="block" *) reg [PIXEL_WIDTH-1:0] pcm_store[0:(2<<PCM_ADDR_BITS)-1];
+    reg [PCM_ADDR_BITS-1:0] pcm_wp,pcm_rp;
     reg [PIXEL_WIDTH-1:0] pcm_rd;
     wire pcm_fe_flag=cabac_state==CABAC_PCM_FLAG;
     wire pcm_fe_send=cabac_state==CABAC_PCM_SEND;
-    wire [10:0] pcm_last_idx = monochrome ?
-        (cabac_cu_l2 == 5 ? 11'd1023 : cabac_cu_l2 == 4 ? 11'd255 : 11'd63) :
-        (cabac_cu_l2 == 5 ? 11'd1535 : cabac_cu_l2 == 4 ? 11'd383 : 11'd95);
+    wire [11:0] pcm_sample_total;
+    pcm_sample_count u_pcm_samples(.chroma_format(active_format[1:0]),
+        .log2_size(cabac_cu_l2), .samples(pcm_sample_total));
+    wire [PCM_ADDR_BITS-1:0] pcm_last_idx = pcm_sample_total[PCM_ADDR_BITS-1:0] - 1'b1;
     wire pcm_fe_last = pcm_rp == pcm_last_idx;
     wire pcm_fe_done=pcm_fe_send && cabac_bin_wr_ready && pcm_fe_last;
     always @(posedge clk) begin
@@ -8437,7 +8551,7 @@ module hevc_encoder_top #(
     wire cabac_cu_finishing  = pcm_fe_done || ((cabac_state == CABAC_WAIT_CU_DONE) && cabac_cu_done && (cabac_cu_is_split || cabac_cu_skip)) ||
                                ((cabac_state == CABAC_RQT_ROOT)     && cabac_coeff_done && !cabac_cu_any_cbf) ||
                                ((cabac_state == CABAC_RQT_WAIT_COEFF) && cabac_coeff_done && !cabac_cur_hdr_only &&
-                                !cabac_wait_has_cb && !cabac_wait_has_cr && (rqt_stk_ptr == 4'd0));
+                                !(|cabac_pending_chroma) && (rqt_stk_ptr == 4'd0));
 
     // 2-bank coeff/meta ownership tracking (TQ allocates on RQT_CU_FIN, CABAC_FE releases on cabac_cu_finishing)
     wire cu_bank_set_en = rqt_cu_fin_push && !rqt_leaf_promoted_skip;
@@ -8501,7 +8615,11 @@ module hevc_encoder_top #(
             cabac_cur_node_cr     <= 1'b0;
             cabac_cur_c_slot      <= 4'd0;
             cabac_cur_chroma_l2   <= 3'd4;
-            cabac_cur_need_chroma <= 1'b0;
+            cabac_cur_bottom <= 1'b0;
+            cabac_cur_dual <= 1'b0;
+            cabac_cur_cb_bottom <= 1'b0;
+            cabac_cur_cr_bottom <= 1'b0;
+            cabac_pending_chroma <= 4'd0;
             for (stk_i = 0; stk_i < 8; stk_i = stk_i + 1) begin
                 rqt_stk_node[stk_i]     <= 5'd0;
                 rqt_stk_tr_depth[stk_i] <= 2'd0;
@@ -8604,8 +8722,12 @@ module hevc_encoder_top #(
                     end
                 end
                 CABAC_RQT_NODE: begin
-                    cabac_cur_emit_root  <= 1'b0;
-                    cabac_cur_comp       <= 2'd0;
+                    cabac_cur_emit_root <= 1'b0;
+                    cabac_cur_comp <= 2'd0;
+                    cabac_cur_bottom <= 1'b0;
+                    cabac_cur_dual <= cabac_top_dual;
+                    cabac_cur_cb_bottom <= cabac_cb_bottom;
+                    cabac_cur_cr_bottom <= cabac_cr_bottom;
                     cabac_cur_tu_l2      <= cabac_top_l2;
                     cabac_cur_tr_depth   <= cabac_top_td;
                     cabac_cur_emit_split <= cabac_top_emit_split;
@@ -8618,7 +8740,7 @@ module hevc_encoder_top #(
                         cabac_cur_node_cr     <= cabac_top_cr;
                         cabac_cur_infer_luma  <= 1'b0;
                         cabac_cur_valid_cbf   <= 1'b0;
-                        cabac_cur_need_chroma <= 1'b0;
+                        cabac_pending_chroma <= 4'd0;
                         // Replace popped node with children 3, 2, 1, 0 (child 0 on top)
                         rqt_stk_ptr <= rqt_stk_ptr + 4'd3;
                         for (stk_i = 0; stk_i < 4; stk_i = stk_i + 1) begin : push_children
@@ -8644,11 +8766,12 @@ module hevc_encoder_top #(
                         cabac_cur_cg_mask     <= cabac_meta_word[63:0];
                         cabac_cur_node_cb     <= cabac_top_eff_cb;
                         cabac_cur_node_cr     <= cabac_top_eff_cr;
-                        cabac_cur_infer_luma  <= (!cabac_cu_is_intra && (cabac_top_td == 2'd0) && !cabac_top_eff_cb && !cabac_top_eff_cr);
-                        cabac_cur_valid_cbf   <= cabac_meta_word[77] | cabac_top_eff_cb | cabac_top_eff_cr;
-                        cabac_cur_c_slot      <= cabac_top_c_slot;
-                        cabac_cur_chroma_l2   <= (cabac_top_l2 > 3'd2) ? (cabac_top_l2 - 3'd1) : 3'd2;
-                        cabac_cur_need_chroma <= cabac_top_need_c;
+                        cabac_cur_infer_luma <= !cabac_cu_is_intra && cabac_top_td == 0 && !(|cabac_chroma_flags);
+                        cabac_cur_valid_cbf <= cabac_meta_word[77] || |cabac_chroma_flags;
+                        cabac_cur_c_slot <= cabac_top_c_slot;
+                        cabac_cur_chroma_l2 <= chroma_444 ? cabac_top_l2 :
+                            (cabac_top_l2 > 3'd2) ? (cabac_top_l2 - 3'd1) : 3'd2;
+                        cabac_pending_chroma <= cabac_top_need_c ? cabac_chroma_flags : 4'd0;
                     end
                     cabac_rqt_req <= 1'b1;
                     cabac_state   <= CABAC_RQT_WAIT_COEFF;
@@ -8660,21 +8783,10 @@ module hevc_encoder_top #(
                         end
                         if (cabac_cur_hdr_only) begin
                             cabac_state <= CABAC_RQT_NODE;
-                        end else if (cabac_wait_has_cb) begin
-                            cabac_cur_comp       <= 2'd1;
-                            cabac_cur_tu_l2      <= cabac_cur_chroma_l2;
-                            cabac_cur_slot       <= cabac_cur_c_slot;
-                            cabac_cur_emit_split <= 1'b0;
-                            cabac_cur_emit_cb    <= 1'b0;
-                            cabac_cur_emit_cr    <= 1'b0;
-                            cabac_cur_cbf        <= cabac_meta_word[77];
-                            cabac_cur_ts         <= cabac_meta_word[76];
-                            cabac_cur_scan_mode  <= cabac_meta_word[75:74];
-                            cabac_cur_last_pos   <= cabac_meta_word[73:64];
-                            cabac_cur_cg_mask    <= cabac_meta_word[63:0];
-                            cabac_state          <= CABAC_RQT_NEXT_C;
-                        end else if (cabac_wait_has_cr) begin
-                            cabac_cur_comp       <= 2'd2;
+                        end else if (|cabac_pending_chroma) begin
+                            cabac_pending_chroma <= cabac_remaining;
+                            cabac_cur_bottom <= cabac_next_bottom;
+                            cabac_cur_comp <= cabac_next_meta_comp;
                             cabac_cur_tu_l2      <= cabac_cur_chroma_l2;
                             cabac_cur_slot       <= cabac_cur_c_slot;
                             cabac_cur_emit_split <= 1'b0;
@@ -8999,7 +9111,7 @@ module hevc_encoder_top #(
         .CTX_ID_W(8)
     ) u_cabac_enc_top (
         .depth_code(depth_code),
-        .monochrome(monochrome),
+        .chroma_format(active_format[1:0]),
         .ctx_init_busy    (cabac_ctx_init_busy),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -9075,6 +9187,9 @@ module hevc_encoder_top #(
         .real_cbf_en         (1'b1),
         .cu_cbf_cb           (cabac_cur_node_cb),
         .cu_cbf_cr           (cabac_cur_node_cr),
+        .rqt_dual_chroma     (cabac_cur_dual),
+        .cu_cbf_cb_bottom    (cabac_cur_cb_bottom),
+        .cu_cbf_cr_bottom    (cabac_cur_cr_bottom),
         .sdh_en              (eff_sdh_en && !cabac_bypass),
         .ts_en               (eff_ts_en && !cabac_bypass),
         .tu_ts_flag          (cabac_cur_ts),

@@ -1,4 +1,4 @@
-module tb_frame_read_lanes #(parameter W=10);
+module tb_frame_read_lanes #(parameter W=10, FORMAT=1);
     reg clk = 0, rst_n = 0;
     always #5 clk = ~clk;
     reg request = 0, accept = 0, arready = 0, rvalid = 0;
@@ -12,9 +12,12 @@ module tb_frame_read_lanes #(parameter W=10);
     reg [6:0] bw, bh;
     reg [1:0] plane;
     wire [31:0] pixels = w*h;
+    wire [31:0] cpixels = FORMAT==3 ? pixels : FORMAT==2 ? pixels/2 : pixels/4;
+    reg [11:0] wx, wy;
     frame_store #(.PIXEL_WIDTH(W),.FRAME_WIDTH(1920),.FRAME_HEIGHT(1080)) dut(
-        .clk(clk),.rst_n(rst_n),.active_frame_width(w),.active_frame_height(h),
-        .active_cb_off(pixels*2),.active_cr_off(pixels*5/2),.active_slot_stride(pixels*3),
+        .clk(clk),.rst_n(rst_n),.chroma_format(FORMAT[1:0]),.active_frame_width(w),.active_frame_height(h),
+        .active_cb_off(pixels*2),.active_cr_off((pixels+cpixels)*2),.active_slot_stride((pixels+2*cpixels)*2),
+        .wr_x(wx),.wr_y(wy),.wr_slot(slot),.wr_comp(plane),.wr_valid(1'b0),
         .rd_req_valid(request),.rd_req_ready(ready),.rd_x(sx),.rd_y(sy),
         .rd_slot(slot),.rd_comp(plane),.rd_blk_w(bw),.rd_blk_h(bh),
         .rd_resp_valid(valid),.rd_resp_ready(accept),.rd_resp_pixel(sample),.rd_resp_last(last),
@@ -43,9 +46,14 @@ module tb_frame_read_lanes #(parameter W=10);
         begin
             @(negedge clk);
             sx=x0; sy=y0; bw=width; bh=height; plane=c; slot=index;
-            pw=c ? w/2 : w;
-            ph=c ? h/2 : h;
-            base=index*w*h*3/2 + (c==0 ? 0 : c==1 ? w*h : w*h*5/4);
+            pw=c && FORMAT!=3 ? w/2 : w;
+            ph=c && FORMAT==1 ? h/2 : h;
+            base=index*(w*h + 2*(FORMAT==3 ? w*h : FORMAT==2 ? w*h/2 : w*h/4));
+            if (c!=0) base=base+w*h+(c-1)*pw*ph;
+            wx=pw-1; wy=ph-1;
+            #1;
+            if (dut.wr_pixel_addr!==2*(base+pw*ph-1))
+                $fatal(1,"Last write address format=%d component=%d",FORMAT,c);
             request=1;
             @(posedge clk);
             if (!ready) $fatal(1,"Unexpected request stall");
@@ -86,6 +94,8 @@ module tb_frame_read_lanes #(parameter W=10);
         check_block(1879,1074,64,9,0,5);
         check_block(919,534,64,9,1,4);
         check_block(0,539,64,1,2,3);
+        if (FORMAT>=2) check_block(937,1073,64,12,2,7);
+        if (FORMAT==3) check_block(1905,1073,35,9,1,7);
         if(seen!==16'hffff || stalls==0 || beats>=received) $fatal(1,"No coverage");
         $display("PASS all 16 lanes, %0d samples, %0d stalled cycles, %0d DDR reads",received,stalls,beats);
         $finish;

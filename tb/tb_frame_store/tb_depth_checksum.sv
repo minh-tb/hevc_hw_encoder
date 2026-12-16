@@ -1,6 +1,6 @@
 // D.3.19 checksum, including the low/high coordinate bytes and a short tail.
-module tb_depth_checksum #(parameter MONO=0);
-    wire monochrome=MONO;
+module tb_depth_checksum #(parameter MONO=0, FORMAT=MONO ? 0 : 1);
+    wire [1:0] chroma_format=FORMAT;
     reg clk=0, rst_n=0, frame_clear=0, start=0, ready=0, valid=0, last=0;
     reg [1:0] depth_code;
     reg [11:0] pixel;
@@ -22,9 +22,9 @@ module tb_depth_checksum #(parameter MONO=0);
             start=1; @(negedge clk); start=0;
             stall=0;
             ref_sum[1]=0; ref_sum[2]=0;
-            for(c=0;c<(MONO ? 1 : 3);c=c+1) begin
-                w=c==0 ? 264 : 132;
-                h=c==0 ? 8 : 4;
+            for(c=0;c<(FORMAT==0 ? 1 : 3);c=c+1) begin
+                w=(c==0 || FORMAT==3) ? 264 : 132;
+                h=(c==0 || FORMAT!=1) ? 8 : 4;
                 ref_sum[c]=0;
                 for(j=0;j<h;j=j+1) for(i=0;i<w;i=i+1) begin
                     if(i%64==0) begin

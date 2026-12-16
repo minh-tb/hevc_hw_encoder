@@ -25,7 +25,10 @@ module mc_window_fetch #(
     parameter PW        = 10,
     parameter FRAME_W_Y = 128,
     parameter FRAME_H_Y = 128,
-    parameter ADDR_W    = 14
+    parameter ADDR_W    = 14,
+    // The extended wrapper uses a local 64-wide scratchpad for all planes.
+    parameter FRAME_W_C = FRAME_W_Y / 2,
+    parameter FRAME_H_C = FRAME_H_Y / 2
 )(
     input  wire                   clk,
     input  wire                   rst_n,
@@ -60,8 +63,6 @@ module mc_window_fetch #(
     input  wire [5:0]             win_h
 );
 
-    localparam integer FRAME_W_C = FRAME_W_Y / 2;
-    localparam integer FRAME_H_C = FRAME_H_Y / 2;
     localparam [ADDR_W-1:0] STRIDE_Y = FRAME_W_Y;
     localparam [ADDR_W-1:0] STRIDE_C = FRAME_W_C;
     localparam signed [12:0] MAX_X_LUMA   = FRAME_W_Y - 1;

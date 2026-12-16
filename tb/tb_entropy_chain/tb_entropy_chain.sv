@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
 
 module tb_entropy_chain;
-    wire monochrome = 1'b0;
+    wire [1:0] chroma_format = 2'd1;
+    wire rqt_dual_chroma = 0, cu_cbf_cb_bottom = 0, cu_cbf_cr_bottom = 0;
 
     // =========================================================================
     // Parameters

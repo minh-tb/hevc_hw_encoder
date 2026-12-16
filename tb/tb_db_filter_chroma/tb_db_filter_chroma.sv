@@ -8,6 +8,7 @@
 
 `include "parameter_pkg.vh"
 module tb_db_filter_chroma;
+    wire [1:0] chroma_format = 2'd1;
     wire [1:0] depth_code = 2'd1;
 
     // DUT Ports

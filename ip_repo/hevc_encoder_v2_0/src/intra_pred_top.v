@@ -43,6 +43,7 @@ module intra_pred_top #(parameter PIXEL_WIDTH = 10) (
     // PU context (from CU_INFO_BUS)
     input  wire [2:0]   pu_size_log2,       // 2=4×4 .. 5=32×32
     input  wire [5:0]   intra_mode,         // 0=Planar, 1=DC, 2..34=Angular
+    input  wire         chroma_444,
     input  wire         is_luma,            // 1=luma, 0=chroma
 
     // Raw reference samples input (from CTU neighbor buffer)
@@ -127,6 +128,7 @@ module intra_pred_top #(parameter PIXEL_WIDTH = 10) (
         .pu_size_log2   (eff_pu_size_log2),
         .intra_mode     (eff_intra_mode),
         .is_luma        (eff_is_luma),
+        .chroma_444(chroma_444),
         .in_valid       (ref_valid),
         .in_ready       (ref_ready),
         .in_sample      (ref_sample),

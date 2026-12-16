@@ -4,7 +4,7 @@ module tb_phase6_restart;
     reg clk=0,rst_n=0,init=0,restart=0,trm=0,flush=0,trm_value=1;
     always #1 clk=~clk;
     wire busy,done,init_busy;
-    cabac_enc_top dut(.clk(clk),.rst_n(rst_n),.slice_init(init),
+    cabac_enc_top dut(.clk(clk),.chroma_format(2'd1),.rst_n(rst_n),.slice_init(init),
         .snapshot(snapshot),.restore(restore),.subset_trm(1'b0),
         .arithmetic_restart(restart),.slice_type(2'd2),.qp_in(7'd22),
         .cu_req(1'b0),.pred_req(1'b0),.coeff_req(1'b0),.sao_req(1'b0),

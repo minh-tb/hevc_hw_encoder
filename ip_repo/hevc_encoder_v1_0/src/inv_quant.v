@@ -61,6 +61,7 @@ module inv_quant #(
     input  wire         rst_n,
 
     input  wire [1:0]   depth_code,
+    input wire [1:0] chroma_format,
     input  wire         tq_bypass,
     input  wire [5:0]   qp,
     input  wire [1:0]   tu_comp,            // 0=Y, 1=Cb, 2=Cr
@@ -108,6 +109,7 @@ module inv_quant #(
     wire [4:0] cQP_per;
     wire [2:0] qp_mod6;
     quant_parameters u_parameters (
+        .chroma_format(chroma_format),
         .depth_code(depth_code), .sample_depth(sample_depth), .tu_comp(tu_comp), .qp(qp),
         .cb_qp_offset(cb_qp_offset), .cr_qp_offset(cr_qp_offset),
         .qp_prime(), .qp_per(cQP_per), .qp_rem(qp_mod6)

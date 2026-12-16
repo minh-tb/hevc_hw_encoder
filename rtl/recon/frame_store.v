@@ -160,6 +160,7 @@ module frame_store #(
     input  wire [1:0]   cache_comp,
 
     // runtime resolution (X/Z/0-safe)
+    input wire [1:0] chroma_format,
     input  wire [11:0]  active_frame_width,
     input  wire [11:0]  active_frame_height,
     input  wire [31:0]  active_cb_off,
@@ -301,9 +302,11 @@ module frame_store #(
     reg [31:0] flush_strb;
 
     // Compute AXI byte address for current write pixel
+    wire full_width = chroma_format === 2'd3;
+    wire full_height = (chroma_format[1] === 1'b1);
     wire [11:0] wr_cx = wr_x; // coordinates are natively in component scale
     wire [11:0] wr_cy = wr_y;
-    wire [11:0] wr_stride = (wr_comp != 2'd0) ? {1'b0, eff_fw[11:1]} : eff_fw;
+    wire [11:0] wr_stride = (wr_comp != 2'd0 && !full_width) ? {1'b0, eff_fw[11:1]} : eff_fw;
 
     wire [31:0] wr_comp_base = (wr_comp == 2'd0) ? 32'd0 :
                                 (wr_comp == 2'd1) ? eff_cb_off :
@@ -454,8 +457,8 @@ module frame_store #(
     wire signed [12:0] rd_cur_x_raw = rd_base_x + $signed({6'b0, rd_px});
     wire signed [12:0] rd_cur_y_raw = rd_base_y + $signed({6'b0, rd_py});
 
-    wire signed [12:0] max_x = (rd_comp_r != 2'd0) ? {2'b0, eff_fw[11:1]} : {1'b0, eff_fw};
-    wire signed [12:0] max_y = (rd_comp_r != 2'd0) ? {2'b0, eff_fh[11:1]} : {1'b0, eff_fh};
+    wire signed [12:0] max_x = (rd_comp_r != 2'd0 && !full_width) ? {2'b0, eff_fw[11:1]} : {1'b0, eff_fw};
+    wire signed [12:0] max_y = (rd_comp_r != 2'd0 && !full_height) ? {2'b0, eff_fh[11:1]} : {1'b0, eff_fh};
 
     wire [11:0] rd_cur_x = (rd_cur_x_raw < 13'sd0)                         ? 12'd0 :
                             (rd_cur_x_raw >= max_x)                         ? (max_x[11:0] - 12'd1) :
@@ -466,7 +469,7 @@ module frame_store #(
 
     wire [11:0] rd_eff_x = rd_cur_x;
     wire [11:0] rd_eff_y = rd_cur_y;
-    wire [11:0] rd_stride = (rd_comp_r != 2'd0) ? {1'b0, eff_fw[11:1]} : eff_fw;
+    wire [11:0] rd_stride = (rd_comp_r != 2'd0 && !full_width) ? {1'b0, eff_fw[11:1]} : eff_fw;
 
     wire [31:0] rd_comp_base = (rd_comp_r == 2'd0) ? 32'd0 :
                                 (rd_comp_r == 2'd1) ? eff_cb_off :
@@ -598,31 +601,32 @@ module frame_store #(
     localparam CACHE_HEIGHT  = 64;
     localparam CACHE_DEPTH   = CACHE_WIDTH * CACHE_HEIGHT;  // 245,760 words
 
-    // 3 components stored sequentially
-    // Luma: [0..245759], Cb: [245760..306239], Cr: [306240..366719]
-    localparam CACHE_CB_OFF  = CACHE_DEPTH;
-    localparam CACHE_CR_OFF  = CACHE_DEPTH + CACHE_DEPTH/4;
-
+    // Optional 64-luma-line cache. Fold the chroma row number at 32
+    // only for vertically subsampled pictures. The wrapper leaves this
+    // port unused and synthesis removes it in that configuration.
+    localparam CACHE_C_DEPTH = PIXEL_WIDTH > 10 ? CACHE_DEPTH : CACHE_DEPTH/4;
+    localparam CACHE_CB_OFF = CACHE_DEPTH;
+    localparam CACHE_CR_OFF = CACHE_DEPTH + CACHE_C_DEPTH;
     (* ram_style = "block" *)
-    reg [PIXEL_WIDTH-1:0] line_cache [0:CACHE_DEPTH + CACHE_DEPTH/2 - 1];
-
-    // Cache write from recon_unit (for luma: x,y direct; chroma: x/2, y/2)
-    wire [18:0] cache_wr_addr =
-        (wr_comp == 2'd0) ? ({13'b0, wr_y[5:0]} * CACHE_WIDTH + {7'b0, wr_x})     :
-        (wr_comp == 2'd1) ? (CACHE_CB_OFF + {13'b0, wr_y[5:0]} * (CACHE_WIDTH/2) + {7'b0, wr_x}) :
-                            (CACHE_CR_OFF + {13'b0, wr_y[5:0]} * (CACHE_WIDTH/2) + {7'b0, wr_x});
+    reg [PIXEL_WIDTH-1:0] line_cache [0:CACHE_DEPTH + 2*CACHE_C_DEPTH - 1];
+    function automatic [19:0] line_address;
+        input [1:0] plane;
+        input [11:0] px, py;
+        input wide, tall;
+        reg [5:0] row;
+        begin
+            row = plane==0 || tall ? py[5:0] : {1'b0,py[4:0]};
+            line_address = (plane==0 ? 0 : plane==1 ? CACHE_CB_OFF : CACHE_CR_OFF)
+                         + row * (plane==0 || wide ? CACHE_WIDTH : CACHE_WIDTH/2) + px;
+        end
+    endfunction
+    wire [19:0] cache_wr_addr = line_address(wr_comp,wr_x,wr_y,full_width,full_height);
+    wire [19:0] cache_rd_addr = line_address(cache_comp,cache_x,cache_y,full_width,full_height);
 
     always @(posedge clk) begin
         if (wr_valid && wr_ready)
             line_cache[cache_wr_addr] <= wr_pixel;
     end
-
-    // Cache read for deblocking (driven externally via cache_x, cache_y, cache_comp)
-    // Simple registered read — 1 cycle latency
-    wire [18:0] cache_rd_addr =
-        (cache_comp == 2'd0) ? ({13'b0, cache_y[5:0]} * CACHE_WIDTH + {7'b0, cache_x}) :
-        (cache_comp == 2'd1) ? (CACHE_CB_OFF + {13'b0, cache_y[5:0]} * (CACHE_WIDTH/2) + {7'b0, cache_x}) :
-                               (CACHE_CR_OFF + {13'b0, cache_y[5:0]} * (CACHE_WIDTH/2) + {7'b0, cache_x});
 
     reg [PIXEL_WIDTH-1:0] cache_pixel_r;
     always @(posedge clk)

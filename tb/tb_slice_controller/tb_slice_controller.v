@@ -29,6 +29,7 @@ module tb_slice_controller();
     wire        rbsp_last;
 
     slice_controller uut (
+        .chroma_format(2'd1),
         .clk(clk),
         .rst_n(rst_n),
         .frame_start(frame_start),

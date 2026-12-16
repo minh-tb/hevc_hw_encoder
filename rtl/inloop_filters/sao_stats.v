@@ -14,6 +14,7 @@ module sao_stats #(
     input  wire [63:0]  protect_map,
     input  wire         clk,
     input  wire [1:0] depth_code,
+    input wire [1:0] chroma_format,
     input wire monochrome,
     input  wire         rst_n,
 
@@ -72,6 +73,8 @@ module sao_stats #(
     output reg          sao_merge_up
 );
     wire mono = (monochrome === 1'b1);
+    wire full_x = (chroma_format === 2'd3);
+    wire full_y = (chroma_format[1] === 1'b1);
     wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
                               depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
     // The existing signed five-bit offset records support +/-15. The
@@ -142,8 +145,8 @@ module sao_stats #(
     // Skip un-deblocked border columns/rows for non-last CTUs to maintain single-pass causality
     wire [6:0] active_w_y = is_last_col ? ctu_w_y : ((ctu_w_y > 7'd60) ? 7'd60 : ctu_w_y);
     wire [6:0] active_h_y = is_last_row ? ctu_h_y : ((ctu_h_y > 7'd60) ? 7'd60 : ctu_h_y);
-    wire [6:0] active_w_c = is_last_col ? ctu_w_c : ((ctu_w_c > 7'd28) ? 7'd28 : ctu_w_c);
-    wire [6:0] active_h_c = is_last_row ? ctu_h_c : ((ctu_h_c > 7'd30) ? 7'd30 : ctu_h_c);
+    wire [6:0] active_w_c = full_x ? active_w_y : is_last_col ? ctu_w_c : ((ctu_w_c > 7'd28) ? 7'd28 : ctu_w_c);
+    wire [6:0] active_h_c = full_y ? active_h_y : is_last_row ? ctu_h_c : ((ctu_h_c > 7'd30) ? 7'd30 : ctu_h_c);
 
     reg [6:0] valid_w;
     reg [6:0] valid_h;
@@ -303,9 +306,9 @@ module sao_stats #(
     // including protected taps, only disable the centre's statistics.
     wire [5:0] center_x=rd_x_d2-1'b1,center_y=rd_y_d2-1'b1;
     wire bo_skip_y=protect_map[{rd_y_d2[5:3],rd_x_d2[5:3]}]===1'b1;
-    wire bo_skip_c=protect_map[{rd_y_d2[4:2],rd_x_d2[4:2]}]===1'b1;
+    wire bo_skip_c=protect_map[{(full_y ? rd_y_d2[5:3] : rd_y_d2[4:2]),(full_x ? rd_x_d2[5:3] : rd_x_d2[4:2])}]===1'b1;
     wire eo_skip_y=protect_map[{center_y[5:3],center_x[5:3]}]===1'b1;
-    wire eo_skip_c=protect_map[{center_y[4:2],center_x[4:2]}]===1'b1;
+    wire eo_skip_c=protect_map[{(full_y ? center_y[5:3] : center_y[4:2]),(full_x ? center_x[5:3] : center_x[4:2])}]===1'b1;
     reg [1:0] flush_cnt;
 
     wire signed [PIXEL_WIDTH:0] pix_diff    = $signed({1'b0, org_resp_data}) - $signed({1'b0, rec_resp_data});
@@ -338,12 +341,12 @@ module sao_stats #(
     reg [2:0]         eo_win_cat_q0, eo_win_cat_q1, eo_win_cat_q2, eo_win_cat_q3;
 
     // Parallel Chroma line buffers & 3x3 EO windows (when PARALLEL_YCBCR_MODE != 0)
-    reg [PIXEL_WIDTH-1:0]         row_m1_rec_cb  [0:31];
-    reg [PIXEL_WIDTH-1:0]         row_m2_rec_cb  [0:31];
-    reg signed [PIXEL_WIDTH:0] row_m1_diff_cb [0:31];
-    reg [PIXEL_WIDTH-1:0]         row_m1_rec_cr  [0:31];
-    reg [PIXEL_WIDTH-1:0]         row_m2_rec_cr  [0:31];
-    reg signed [PIXEL_WIDTH:0] row_m1_diff_cr [0:31];
+    reg [PIXEL_WIDTH-1:0]         row_m1_rec_cb  [0:63];
+    reg [PIXEL_WIDTH-1:0]         row_m2_rec_cb  [0:63];
+    reg signed [PIXEL_WIDTH:0] row_m1_diff_cb [0:63];
+    reg [PIXEL_WIDTH-1:0]         row_m1_rec_cr  [0:63];
+    reg [PIXEL_WIDTH-1:0]         row_m2_rec_cr  [0:63];
+    reg signed [PIXEL_WIDTH:0] row_m1_diff_cr [0:63];
 
     reg [PIXEL_WIDTH-1:0]         w_t_m2_cb, w_t_m1_cb;
     reg [PIXEL_WIDTH-1:0]         w_m_m2_cb, w_m_m1_cb;
@@ -420,15 +423,15 @@ module sao_stats #(
     wire [PIXEL_WIDTH-1:0]         cur_b_in      = rec_resp_data;
     wire signed [PIXEL_WIDTH:0] cur_m_diff_in = row_m1_diff[rd_x_d2];
 
-    wire [PIXEL_WIDTH-1:0]         cur_t_in_cb      = row_m2_rec_cb[rd_x_d2[4:0]];
-    wire [PIXEL_WIDTH-1:0]         cur_m_in_cb      = row_m1_rec_cb[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_t_in_cb      = row_m2_rec_cb[rd_x_d2];
+    wire [PIXEL_WIDTH-1:0]         cur_m_in_cb      = row_m1_rec_cb[rd_x_d2];
     wire [PIXEL_WIDTH-1:0]         cur_b_in_cb      = rec_cb_resp_data;
-    wire signed [PIXEL_WIDTH:0] cur_m_diff_in_cb = row_m1_diff_cb[rd_x_d2[4:0]];
+    wire signed [PIXEL_WIDTH:0] cur_m_diff_in_cb = row_m1_diff_cb[rd_x_d2];
 
-    wire [PIXEL_WIDTH-1:0]         cur_t_in_cr      = row_m2_rec_cr[rd_x_d2[4:0]];
-    wire [PIXEL_WIDTH-1:0]         cur_m_in_cr      = row_m1_rec_cr[rd_x_d2[4:0]];
+    wire [PIXEL_WIDTH-1:0]         cur_t_in_cr      = row_m2_rec_cr[rd_x_d2];
+    wire [PIXEL_WIDTH-1:0]         cur_m_in_cr      = row_m1_rec_cr[rd_x_d2];
     wire [PIXEL_WIDTH-1:0]         cur_b_in_cr      = rec_cr_resp_data;
-    wire signed [PIXEL_WIDTH:0] cur_m_diff_in_cr = row_m1_diff_cr[rd_x_d2[4:0]];
+    wire signed [PIXEL_WIDTH:0] cur_m_diff_in_cr = row_m1_diff_cr[rd_x_d2];
 
     wire               chroma_in_bounds = !mono && ({1'b0, rd_x_d2} < active_w_c) && ({1'b0, rd_y_d2} < active_h_c);
 
@@ -773,9 +776,9 @@ module sao_stats #(
                         w_b_m2_cb   <= w_b_m1_cb;
                         w_b_m1_cb   <= cur_b_in_cb;
                         w_c_diff_cb <= cur_m_diff_in_cb;
-                        row_m2_rec_cb[rd_x_d2[4:0]]  <= cur_m_in_cb;
-                        row_m1_rec_cb[rd_x_d2[4:0]]  <= cur_b_in_cb;
-                        row_m1_diff_cb[rd_x_d2[4:0]] <= pix_diff_cb;
+                        row_m2_rec_cb[rd_x_d2]  <= cur_m_in_cb;
+                        row_m1_rec_cb[rd_x_d2]  <= cur_b_in_cb;
+                        row_m1_diff_cb[rd_x_d2] <= pix_diff_cb;
 
                         w_t_m2_cr   <= w_t_m1_cr;
                         w_t_m1_cr   <= cur_t_in_cr;
@@ -784,9 +787,9 @@ module sao_stats #(
                         w_b_m2_cr   <= w_b_m1_cr;
                         w_b_m1_cr   <= cur_b_in_cr;
                         w_c_diff_cr <= cur_m_diff_in_cr;
-                        row_m2_rec_cr[rd_x_d2[4:0]]  <= cur_m_in_cr;
-                        row_m1_rec_cr[rd_x_d2[4:0]]  <= cur_b_in_cr;
-                        row_m1_diff_cr[rd_x_d2[4:0]] <= pix_diff_cr;
+                        row_m2_rec_cr[rd_x_d2]  <= cur_m_in_cr;
+                        row_m1_rec_cr[rd_x_d2]  <= cur_b_in_cr;
+                        row_m1_diff_cr[rd_x_d2] <= pix_diff_cr;
 
                         if ((rd_x_d2 >= 6'd2) && (rd_y_d2 >= 6'd2)) begin
                             eo_win_valid_c_q <= !eo_skip_c;

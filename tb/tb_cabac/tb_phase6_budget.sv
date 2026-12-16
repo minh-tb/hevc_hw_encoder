@@ -1,6 +1,6 @@
-module tb_phase6_budget #(parameter W=10, MONO=0);
-    localparam integer LIMIT=5*(MONO ? 4096 : 6144)*W/3;
-    wire monochrome=MONO;
+module tb_phase6_budget #(parameter W=10, MONO=0, FORMAT=MONO ? 0 : 1);
+    localparam integer LIMIT=5*(FORMAT==0 ? 4096 : FORMAT==1 ? 6144 : FORMAT==2 ? 8192 : 12288)*W/3;
+    wire [1:0] chroma_format=FORMAT;
     wire [1:0] depth_code=(W-8)/2;
     reg clk=0,rst_n=0,init=0,end_ctu=0;
     reg [2:0] read_step=0;

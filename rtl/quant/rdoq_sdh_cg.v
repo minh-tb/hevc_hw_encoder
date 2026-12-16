@@ -20,6 +20,7 @@ module rdoq_sdh_cg (
 
     // TU control (pulse tu_start before streaming each TU)
     input  wire [1:0]   depth_code,
+    input wire [1:0] chroma_format,
     input  wire         tu_start,
     input  wire [1:0]   slice_type,       // 0=B, 1=P, 2=I
     input  wire [1:0]   tu_comp,          // 0=Y, 1=Cb, 2=Cr
@@ -189,6 +190,7 @@ module rdoq_sdh_cg (
     assign busy = (bank_full != 2'b00) || (state != S_PROC_IDLE) || out_valid || (cap_ptr != 3'd0);
     wire [2:0] qp_mod6;
     quant_parameters u_parameters (
+        .chroma_format(chroma_format),
         .depth_code(depth_code), .tu_comp(tu_comp), .qp(qp),
         .cb_qp_offset(cb_qp_offset), .cr_qp_offset(cr_qp_offset),
         .sample_depth(), .qp_prime(), .qp_per(), .qp_rem(qp_mod6)

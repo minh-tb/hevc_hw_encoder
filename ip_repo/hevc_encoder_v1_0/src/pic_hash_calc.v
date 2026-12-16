@@ -12,11 +12,11 @@ module pic_hash_calc #(
     output wire request, input wire ready, valid, last,
     input wire [PIXEL_WIDTH-1:0] pixel,
     input wire [1:0] depth_code,
-    input wire monochrome,
+    input wire [1:0] chroma_format,
     input wire [11:0] active_width,
     input wire [11:0] active_height
 );
-    wire mono = (monochrome === 1'b1);
+    wire mono = chroma_format == 0;
 `ifdef SYNTHESIS
     wire [11:0] eff_w = (active_width  != 12'd0) ? active_width  : FRAME_WIDTH[11:0];
     wire [11:0] eff_h = (active_height != 12'd0) ? active_height : FRAME_HEIGHT[11:0];
@@ -27,8 +27,8 @@ module pic_hash_calc #(
     wire [11:0] eff_h = (ah_k && (active_height != 12'd0)) ? active_height : FRAME_HEIGHT[11:0];
 `endif
     reg streaming;
-    wire [11:0] width = (comp == 2'd0) ? eff_w : {1'b0, eff_w[11:1]};
-    wire [11:0] height = (comp == 2'd0) ? eff_h : {1'b0, eff_h[11:1]};
+    wire [11:0] width = (comp == 2'd0 || chroma_format == 3) ? eff_w : {1'b0, eff_w[11:1]};
+    wire [11:0] height = (comp == 2'd0 || chroma_format != 1) ? eff_h : {1'b0, eff_h[11:1]};
     wire [11:0] remaining = width-x;
     assign count = remaining > 64 ? 7'd64 : remaining[6:0];
     assign request = active && !streaming;

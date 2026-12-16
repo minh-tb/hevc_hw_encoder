@@ -2,6 +2,7 @@ module tb_phase5_scaling;
     reg clk=0,rst_n=0;
     always #5 clk=~clk;
     reg [4:0] x,y;
+    reg [1:0] comp=0;
     reg [2:0] l;
     reg [5:0] qp;
     reg [7:0] w;
@@ -9,7 +10,7 @@ module tb_phase5_scaling;
     wire signed [15:0] result;
     wire [9:0] addr;
     reg intra;
-    scaling_list_lookup look(.mode(2'd2),.log2_size(l),.comp(2'd0),.intra(intra),
+    scaling_list_lookup look(.mode(2'd2),.log2_size(l),.comp(comp),.intra(intra),
         .x(x),.y(y),.addr(addr),.data(w));
     inv_quant dut(.clk(clk),.rst_n(rst_n),.qp(qp),.tu_size_log2(l),
         .scaling_en(1'b1),.weight(w),.tu_comp(2'd0),.out_coeff(result),.in_level(level),.in_valid(1'b1),
@@ -24,6 +25,16 @@ module tb_phase5_scaling;
                             (i==4 ? j ? 480 : 672 : j ? 864 : 928);
             #1 if (addr!==expected) $fatal(1,"DC or upsampled AC address");
         end
+        // Matrix IDs 1,2,4,5 at sizeId 3 derive the coefficients and DC
+        // from the 16x16 matrix with the same ID, expanded in 4x4 groups.
+        for (i=0;i<6;i=i+1) for (j=0;j<1024;j=j+1) begin
+            l=5; intra=i<3; comp=i%3; x=j%32; y=j/32;
+            expected=(i%3==0 ? 864+64*(i/3) : 480+64*i) + (y/4)*8 + x/4;
+            if (j==0) expected=i%3==0 ? 998+(i/3) : 992+i;
+            #1;
+            if (addr!==expected) $fatal(1,"Matrix %d pos=%d got %d expected %d",i,j,addr,expected);
+        end
+        comp=0;
         @(negedge clk);
         rst_n=1;
         for (i=2;i<=5;i=i+1) for (j=0;j<=51;j=j+1) for (k=0;k<5;k=k+1) begin

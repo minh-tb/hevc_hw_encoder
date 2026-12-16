@@ -27,6 +27,7 @@ module tb_hls_packer;
         .FRAME_WIDTH  (128),
         .FRAME_HEIGHT (128)
     ) u_psw (
+        .chroma_format(2'd1),
         .clk               (clk),
         .rst_n             (rst_n),
         .vps_req           (vps_req),
@@ -100,6 +101,7 @@ module tb_hls_packer;
         .FRAME_WIDTH  (128),
         .FRAME_HEIGHT (128)
     ) u_sc (
+        .chroma_format(2'd1),
         .clk               (clk),
         .rst_n             (rst_n),
         .frame_start       (sc_frame_start),

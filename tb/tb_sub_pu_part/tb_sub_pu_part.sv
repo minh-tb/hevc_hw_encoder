@@ -151,6 +151,7 @@ module tb_sub_pu_part;
     logic [7:0]  ct_byte_out;
 
     cabac_enc_top #(.CTX_ID_W(8), .COEFF_W(16), .MVD_W(12), .N_COEFF(16)) u_cabac (
+        .chroma_format(2'd1),
         .clk                  (clk),
         .rst_n                (rst_n),
         .slice_init           (ct_slice_init),

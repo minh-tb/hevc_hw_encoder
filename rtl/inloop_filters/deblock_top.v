@@ -20,6 +20,7 @@ module deblock_top #(
 ) (
     input  wire         clk,
     input  wire [1:0] depth_code,
+    input wire [1:0] chroma_format,
     input wire monochrome,
     input  wire         rst_n,
 
@@ -135,6 +136,8 @@ module deblock_top #(
     input  wire [72:0]    motion_p, motion_q
 );
     wire mono = (monochrome === 1'b1);
+    wire full_x = (chroma_format === 2'd3);
+    wire full_y = (chroma_format[1] === 1'b1);
 
 
     //-------------------------------------------------------------------------
@@ -204,21 +207,21 @@ module deblock_top #(
     wire [11:0] rem_h_y      = (eff_frame_h > cur_ctu_px_y) ? (eff_frame_h - cur_ctu_px_y) : 12'd64;
     wire [6:0]  ctu_w_y      = (rem_w_y >= 12'd64) ? 7'd64 : rem_w_y[6:0];
     wire [6:0]  ctu_h_y      = (rem_h_y >= 12'd64) ? 7'd64 : rem_h_y[6:0];
-    wire [5:0]  ctu_w_c      = ctu_w_y[6:1];
-    wire [5:0]  ctu_h_c      = ctu_h_y[6:1];
+    wire [6:0] ctu_w_c = full_x ? ctu_w_y : {1'b0,ctu_w_y[6:1]};
+    wire [6:0] ctu_h_c = full_y ? ctu_h_y : {1'b0,ctu_h_y[6:1]};
     wire [6:0]  pic_w_ctus   = eff_frame_w[11:6] + (|eff_frame_w[5:0] ? 7'd1 : 7'd0);
 
     wire [6:0] ctu_w_y_m1 = (ctu_w_y > 7'd0) ? (ctu_w_y - 7'd1) : 7'd0;
     wire [6:0] ctu_h_y_m1 = (ctu_h_y > 7'd0) ? (ctu_h_y - 7'd1) : 7'd0;
-    wire [5:0] ctu_w_c_m1 = (ctu_w_c > 6'd0) ? (ctu_w_c - 6'd1) : 6'd0;
-    wire [5:0] ctu_h_c_m1 = (ctu_h_c > 6'd0) ? (ctu_h_c - 6'd1) : 6'd0;
+    wire [6:0] ctu_w_c_m1 = (ctu_w_c > 0) ? ctu_w_c - 7'd1 : 7'd0;
+    wire [6:0] ctu_h_c_m1 = (ctu_h_c > 0) ? ctu_h_c - 7'd1 : 7'd0;
 
-    wire [3:0] max_edge_stage_vert  = is_luma ? {1'b0, ctu_w_y_m1[5:3]} : {2'b00, ctu_w_c_m1[4:3]};
-    wire [3:0] max_edge_stage_horiz = is_luma ? {1'b0, ctu_h_y_m1[5:3]} : {2'b00, ctu_h_c_m1[4:3]};
+    wire [3:0] max_edge_stage_vert  = is_luma ? {1'b0, ctu_w_y_m1[5:3]} : {1'b0, ctu_w_c_m1[5:3]};
+    wire [3:0] max_edge_stage_horiz = is_luma ? {1'b0, ctu_h_y_m1[5:3]} : {1'b0, ctu_h_c_m1[5:3]};
     wire [2:0] max_edge_stage       = is_vert ? max_edge_stage_vert[2:0] : max_edge_stage_horiz[2:0];
     wire [3:0] cur_edge_block       = {edge_stage, 1'b0}; // 0, 2, 4, 6, 8, 10, 12, 14
-    wire [4:0] max_pos_vert         = is_luma ? (ctu_h_y[6:2] - 5'd1) : {1'b0, (ctu_h_c[5:2] - 4'd1)};
-    wire [4:0] max_pos_horiz        = is_luma ? (ctu_w_y[6:2] - 5'd1) : {1'b0, (ctu_w_c[5:2] - 4'd1)};
+    wire [4:0] max_pos_vert         = is_luma ? (ctu_h_y[6:2] - 5'd1) : (ctu_h_c[6:2] - 5'd1);
+    wire [4:0] max_pos_horiz        = is_luma ? (ctu_w_y[6:2] - 5'd1) : (ctu_w_c[6:2] - 5'd1);
     wire [3:0] max_pos              = is_vert ? max_pos_vert[3:0] : max_pos_horiz[3:0];
 
     wire has_left_neighbor    = (cur_ctu_x > 10'd0);
@@ -230,7 +233,7 @@ module deblock_top #(
     // When !is_vert:
     //   If is_corner_stage: edge_col is column 15 (Luma) / 7 (Chroma) of left neighbor full CTU (never current partial CTU width)
     //   Else: edge_col is edge_pos (0..max_col_pos), edge_row is fixed
-    wire [3:0] corner_col = is_luma ? 4'd15 : 4'd7;
+    wire [3:0] corner_col = (is_luma || full_x) ? 4'd15 : 4'd7;
     wire [3:0] edge_col   = is_vert ? cur_edge_block :
                             (is_corner_stage ? corner_col : edge_pos);
     wire [3:0] edge_row = is_vert ? edge_pos : cur_edge_block;
@@ -243,15 +246,15 @@ module deblock_top #(
     wire next_has_ctu_boundary = next_is_vert ? (cur_ctu_x > 10'd0) : (cur_ctu_y > 10'd0);
     wire [2:0] next_start_edge = next_has_ctu_boundary ? 3'd0 : 3'd1;
     wire [3:0] next_max_edge_stage_w = next_is_vert
-        ? (next_is_luma ? {1'b0, ctu_w_y_m1[5:3]} : {2'b00, ctu_w_c_m1[4:3]})
-        : (next_is_luma ? {1'b0, ctu_h_y_m1[5:3]} : {2'b00, ctu_h_c_m1[4:3]});
+        ? (next_is_luma ? {1'b0, ctu_w_y_m1[5:3]} : {1'b0, ctu_w_c_m1[5:3]})
+        : (next_is_luma ? {1'b0, ctu_h_y_m1[5:3]} : {1'b0, ctu_h_c_m1[5:3]});
     wire [2:0] next_max_edge_stage = next_max_edge_stage_w[2:0];
 
     // CU Map coordinates (Scale chroma 8x8 grid to 16x16 luma grid)
     wire [3:0] edge_col_cu;
     wire [3:0] edge_row_cu;
-    assign edge_col_cu = is_chroma ? {edge_col[2:0], 1'b0} : edge_col;
-    assign edge_row_cu = is_chroma ? {edge_row[2:0], 1'b0} : edge_row;
+    assign edge_col_cu = (is_chroma && !full_x) ? {edge_col[2:0], 1'b0} : edge_col;
+    assign edge_row_cu = (is_chroma && !full_y) ? {edge_row[2:0], 1'b0} : edge_row;
 
 `ifdef SYNTHESIS
     wire [255:0] eff_cu_map_tu_edge_ver  = cu_map_tu_edge_ver;
@@ -477,7 +480,7 @@ module deblock_top #(
         .clk(clk), .rst_n(rst_n),
         .in_valid(chr_in_valid), .in_ready(chr_in_ready),
         .bs(latched_bs), .edge_qp(latched_edge_qp),
-        .comp(cur_comp),
+        .comp(cur_comp), .chroma_format(chroma_format),
         .tc_offset_div2(tc_offset_div2),
         .pps_cb_qp_offset(pps_cb_qp_offset),
         .pps_cr_qp_offset(pps_cr_qp_offset),

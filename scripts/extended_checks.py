@@ -36,22 +36,37 @@ def directed(build):
     both = ("EXTENDED=0", "EXTENDED=1")
     lanes = ("W=10", "W=12")
     depths = ("W=8", "W=10", "W=12")
-    planes = depths + tuple(f"{mode},MONO=1" for mode in depths)
+    formats = tuple(f"{mode},FORMAT={fmt}" for fmt in range(4) for mode in depths)
     benches = {
+        "tb_cabac/tb_pcm_sample_count": (None,),
         "tb_full_encoder/tb_mono_control": (None,),
         "tb_full_encoder/tb_mono_slice": (None,),
         "tb_cabac/tb_mono_pred": (None,),
         "tb_axi_top/tb_video_format": (None,),
-        "tb_frame_store/tb_frame_read_lanes": lanes,
+        "tb_frame_store/tb_frame_read_lanes": (*lanes, "W=12,FORMAT=2", "W=12,FORMAT=3"),
+        "tb_mc_window_fetch/tb_mc_chroma_window": (None,),
+        "tb_full_encoder/tb_chroma_motion": (None,),
         "tb_full_encoder/tb_source_reorder": both,
         "tb_full_encoder/tb_intra_reference_reset": (None,),
         "tb_cabac/tb_phase6_entries": both,
         "tb_cabac/tb_phase6_records": lanes,
-        "tb_cabac/tb_phase6_pcm": planes,
-        "tb_cabac/tb_phase6_budget": planes,
-        "tb_cabac/tb_cu_bypass_pcm_policy": planes,
-        "tb_cabac/tb_depth_headers": (None, "MONO=1"),
-        "tb_frame_store/tb_depth_checksum": (None, "MONO=1"),
+        "tb_cabac/tb_packed_records": (None,),
+        "tb_cabac/tb_chroma_cbf": (None,),
+        "tb_cabac/tb_coeff_planes": (None,),
+        "tb_transform/tb_chroma_transform_walk": (None,),
+        "tb_cabac/tb_phase6_dense": ("FULL_CHROMA=1",),
+        "tb_cabac/tb_phase6_pcm": formats,
+        "tb_cabac/tb_phase6_budget": formats,
+        "tb_cabac/tb_cu_bypass_pcm_policy": formats,
+        "tb_cabac/tb_pcm_planes": (None,),
+        "tb_full_encoder/tb_chroma_control": (None,),
+        "tb_full_encoder/tb_chroma_schedule": (None,),
+        "tb_full_encoder/tb_chroma_samples": (None,),
+        "tb_full_encoder/tb_chroma_angles": (None,),
+        "tb_cabac/tb_chroma_pred": (None,),
+        "tb_intra_pred_top/tb_chroma_filter": (None,),
+        "tb_cabac/tb_depth_headers": tuple(f"FORMAT={f}" for f in range(4)),
+        "tb_frame_store/tb_depth_checksum": tuple(f"FORMAT={f}" for f in range(4)),
         "tb_quant/tb_quant_parameters": (None,),
         "tb_quant/tb_depth_quant": (None,),
         "tb_transform/tb_depth_transform": (None,),
@@ -59,7 +74,8 @@ def directed(build):
         "tb_intra_pred_top/tb_depth_intra": (None,),
         "tb_intra_rmd/tb_depth_satd": (None,),
         "tb_deblock/tb_depth_deblock": (None,),
-        "tb_sao_top/tb_depth_sao": (None, "MONO=1"),
+        "tb_sao_top/tb_depth_sao": (None, "MONO=1", "FORMAT=2", "FORMAT=3"),
+        "tb_deblock/tb_chroma_edges": (None,),
         "tb_mc_unit/tb_depth_cache": lanes,
         "tb_mc_unit/tb_depth_interpolation": (None,),
         "tb_mc_unit/tb_depth_sad": (None,),
@@ -98,15 +114,18 @@ def directed(build):
             name = Path(path).name
             for fixture in fixtures.get(name, ()):
                 shutil.copyfile(ROOT / "tb" / Path(path).parent / fixture, Path(temp) / fixture)
-            modes = [(w, False) for w in widths]
+            modes = [(w, 1) for w in widths]
             if name == "tb_inloop_full_eo_merge":
-                modes.extend((w, True) for w in widths)
-            for width, mono in modes:
+                modes.extend((w, fmt) for fmt in (0, 2, 3) for w in widths)
+            for width, fmt in modes:
                 args = [] if width is None else [f"-gW={width}"]
                 label = name if width is None else f"{name}_W{width}"
-                if mono:
+                if fmt == 0:
                     args.append("-gMONO=1")
                     label += "_MONO1"
+                elif fmt > 1:
+                    args.append(f"-gFORMAT={fmt}")
+                    label += f"_FORMAT{fmt}"
                 output = run(["vsim", "-c", "-quiet", "-do", "run -all; quit -f",
                               *args, name], cwd=temp)
                 check(build / f"{label}.log", output)

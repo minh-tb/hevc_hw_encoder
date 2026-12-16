@@ -8,7 +8,7 @@ module tb_mono_slice;
     integer lists, fields, sao, cycle=0, n;
     always #1 clk=~clk;
     wire ready=cycle%5!=1;
-    slice_controller dut(.clk(clk),.rst_n(rst_n),.depth_code(2'd1),.monochrome(1'b1),
+    slice_controller dut(.clk(clk),.rst_n(rst_n),.depth_code(2'd1),.chroma_format(2'd0),
         .frame_start(start),.frame_poc(16'd2),.frame_slice_type(kind),.frame_qp(6'd27),
         .temporal_id(3'd0),.nal_type(6'd1),.sao_enable(1'b1),.cfg_mvd_l1_zero(1'b1),
         .cfg_slice_chroma_qp_en(1'b1),.cfg_slice_cb_qp_off(5'sd4),.cfg_slice_cr_qp_off(-5'sd4),

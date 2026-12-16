@@ -6,17 +6,25 @@
 module ctu_read_budget(
     input wire clk,rst_n,init,end_ctu,
     input wire [1:0] depth_code,
-    input wire monochrome,
+    input wire [1:0] chroma_format,
     input wire [2:0] read_step,
     output reg error
 );
-    wire mono = (monochrome === 1'b1);
-    // Floor of 5 * RawCtuBits / 3 for 4096 or 6144 samples.
-    wire [16:0] mono_reads = depth_code == 0 ? 17'd54613 :
-                             depth_code == 2 ? 17'd81920 : 17'd68266;
-    wire [16:0] max_reads = mono ? mono_reads : depth_code == 0 ? 17'd81920 :
-                            depth_code == 2 ? 17'd122880 : 17'd102400;
-    reg [16:0] reads;
+    // Floor of 5 * RawCtuBits / 3. The 12-bit 4:4:4 bound is
+    // 245760 read bits, leaving enough headroom for the final read_step.
+    reg [17:0] max_reads, reads;
+    always @* begin
+        case (chroma_format)
+            0: max_reads = depth_code == 0 ? 18'd54613 :
+                           depth_code == 2 ? 18'd81920 : 18'd68266;
+            2: max_reads = depth_code == 0 ? 18'd109226 :
+                           depth_code == 2 ? 18'd163840 : 18'd136533;
+            3: max_reads = depth_code == 0 ? 18'd163840 :
+                           depth_code == 2 ? 18'd245760 : 18'd204800;
+            default: max_reads = depth_code == 0 ? 18'd81920 :
+                                 depth_code == 2 ? 18'd122880 : 18'd102400;
+        endcase
+    end
     reg ended;
     always @(posedge clk) begin
         if(!rst_n || init) begin

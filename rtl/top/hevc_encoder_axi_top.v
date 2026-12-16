@@ -247,9 +247,10 @@ module hevc_encoder_axi_top #(
                         (eff_active_h < 16'd16) || (eff_active_h > FRAME_HEIGHT[15:0]) || (eff_active_h[2:0] != 3'd0);
     wire invalid_grid = ({tile_columns, 8'd0} > {1'b0, eff_active_w}) || ({2'd0, tile_rows, 6'd0} > {1'b0, eff_active_h});
     wire [7:0] reg_format, reg_ext_status;
-    wire mono_crop = EXTENDED_PROFILE_EN && reg_format[1:0] == 0;
-    wire [11:0] crop_right = {reg_crop_right_px[11:1], mono_crop && reg_crop_right_px[0]};
-    wire [11:0] crop_bottom = {reg_crop_bottom_px[11:1], mono_crop && reg_crop_bottom_px[0]};
+    wire single_crop_x = EXTENDED_PROFILE_EN && (reg_format[1:0] == 0 || reg_format[1:0] == 3);
+    wire single_crop_y = EXTENDED_PROFILE_EN && reg_format[1:0] != 1;
+    wire [11:0] crop_right = {reg_crop_right_px[11:1], single_crop_x && reg_crop_right_px[0]};
+    wire [11:0] crop_bottom = {reg_crop_bottom_px[11:1], single_crop_y && reg_crop_bottom_px[0]};
     wire invalid_crop = ({4'd0, crop_right} >= eff_active_w) || ({4'd0, crop_bottom} >= eff_active_h);
     wire [15:0] format_capabilities;
     wire invalid_format, segment_overflow;
@@ -455,9 +456,9 @@ module hevc_encoder_axi_top #(
                         end
                     end
                     4'hB: begin // 0x2C: Conformance Crop Window (even for 4:2:0; [11:0]=right, [27:16]=bottom)
-                        if (s_axi_lite_wstrb[0]) reg_crop_right_px[7:0]  <= {s_axi_lite_wdata[7:1], mono_crop && s_axi_lite_wdata[0]};
+                        if (s_axi_lite_wstrb[0]) reg_crop_right_px[7:0]  <= {s_axi_lite_wdata[7:1], single_crop_x && s_axi_lite_wdata[0]};
                         if (s_axi_lite_wstrb[1]) reg_crop_right_px[11:8] <= s_axi_lite_wdata[11:8];
-                        if (s_axi_lite_wstrb[2]) reg_crop_bottom_px[7:0] <= {s_axi_lite_wdata[23:17], mono_crop && s_axi_lite_wdata[16]};
+                        if (s_axi_lite_wstrb[2]) reg_crop_bottom_px[7:0] <= {s_axi_lite_wdata[23:17], single_crop_y && s_axi_lite_wdata[16]};
                         if (s_axi_lite_wstrb[3]) reg_crop_bottom_px[11:8]<= s_axi_lite_wdata[27:24];
                     end
                     4'hE: if (!reg_busy && !encode_start_pulse && s_axi_lite_wstrb[0]) begin

@@ -2,7 +2,7 @@
 module tb_depth_quant;
     reg clk=0, rst_n=0, valid=0, ready=1, bypass, lists, intra;
     always #5 clk=~clk;
-    reg [1:0] depth, comp;
+    reg [1:0] depth, comp, chroma_format;
     reg [2:0] size;
     reg [5:0] qp;
     reg signed [5:0] cb, cr;
@@ -10,19 +10,19 @@ module tb_depth_quant;
     reg signed [15:0] value;
     wire signed [15:0] fwd, inv;
     wire fr, ir, fv, iv;
-    fwd_quant f(.clk(clk),.rst_n(rst_n),.depth_code(depth),.qp(qp),.tu_comp(comp),
+    fwd_quant f(.clk(clk),.rst_n(rst_n),.depth_code(depth),.chroma_format(chroma_format),.qp(qp),.tu_comp(comp),
         .cb_qp_offset(cb),.cr_qp_offset(cr),.tu_size_log2(size),.is_intra(intra),
         .scaling_en(lists),.weight(weight),.tq_bypass(bypass),
         .in_valid(valid),.in_ready(fr),.in_coeff(value),.in_last(1'b1),.in_scan_idx(10'd0),
         .out_valid(fv),.out_ready(ready),.out_level(fwd));
-    inv_quant i(.clk(clk),.rst_n(rst_n),.depth_code(depth),.qp(qp),.tu_comp(comp),
+    inv_quant i(.clk(clk),.rst_n(rst_n),.depth_code(depth),.chroma_format(chroma_format),.qp(qp),.tu_comp(comp),
         .cb_qp_offset(cb),.cr_qp_offset(cr),.tu_size_log2(size),
         .scaling_en(lists),.weight(weight),.tq_bypass(bypass),
         .in_valid(valid),.in_ready(ir),.in_level(value),.in_last(1'b1),.in_scan_idx(10'd0),
         .out_valid(iv),.out_ready(ready),.out_coeff(inv));
 
     integer qscale[0:5], iscale[0:5];
-    integer d, n, q, test, qpi, prime, shift, bits, scale, a, b, pass=0, left=0, right=0, upper=0;
+    integer fmt, d, n, q, test, qpi, prime, shift, bits, scale, a, b, pass=0, left=0, right=0, upper=0;
     longint signed tmp;
     function automatic integer clip(input longint signed v);
         if (v>32767) clip=32767;
@@ -36,11 +36,12 @@ module tb_depth_quant;
         iscale[3]=57; iscale[4]=64; iscale[5]=72;
         repeat (3) @(negedge clk);
         rst_n=1;
+        for (fmt=1;fmt<=3;fmt=fmt+1)
         for (d=0;d<3;d=d+1)
         for (n=2;n<=5;n=n+1)
         for (q=0;q<52;q=q+1)
         for (test=0;test<10;test=test+1) begin
-            depth=d; size=n; qp=q;
+            chroma_format=fmt; depth=d; size=n; qp=q;
             cb=-24; cr=24;
             comp=(test==6) ? 1 : (test==7) ? 2 : 0;
             lists=test[1];
@@ -51,7 +52,8 @@ module tb_depth_quant;
             qpi=q+(comp==1 ? -24 : comp==2 ? 24 : 0);
             if(qpi < -d*12) qpi=-d*12;
             if(qpi > 57) qpi=57;
-            if(comp && qpi>=30) begin
+            if(comp && fmt!=1 && qpi>51) qpi=51;
+            else if(comp && fmt==1 && qpi>=30) begin
                 if(qpi<=34) qpi=qpi-1;
                 else if(qpi<=43) qpi=(qpi+32)/2;
                 else qpi=qpi-6;

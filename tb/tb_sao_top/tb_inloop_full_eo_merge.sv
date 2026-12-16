@@ -11,8 +11,8 @@
 //   - Random out_ready backpressure during S_DB, S_NBR_EO, and S_DUMP
 //   - Black-box 2-pass bit-exact golden verification (0 diffs across every pixel)
 //=============================================================================
-module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
-    localparam integer PW = W==10 ? 10 : 12;
+module tb_inloop_full_eo_merge #(parameter W=10, MONO=0, FORMAT=1);
+    localparam integer PW = (W==10 && FORMAT==1) ? 10 : 12;
     localparam integer PEAK = (1<<W)-1;
     // Scale contrast with the deblocking thresholds. Preserve the original
     // 10-bit fixture and avoid excessive quantization of the 8-bit EO stimulus.
@@ -21,6 +21,12 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
     endfunction
     localparam [1:0] DEPTH_CODE=(W-8)/2;
 
+    localparam int SX = FORMAT==3 ? 1:2;
+    localparam int SY = FORMAT==1 ? 2:1;
+    localparam int CW = 64/SX;
+    localparam int CH = 64/SY;
+    localparam bit CHECK_BANDS = (W == 8 && FORMAT == 3 && !MONO);
+    bit match_chroma_bands;
     localparam int MAX_W = 192;
     localparam int MAX_H = 192;
     localparam int MAX_CTUS = 16;
@@ -71,7 +77,7 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
         .FRAME_WIDTH  (MAX_W),
         .FRAME_HEIGHT (MAX_H)
     ) u_dut (
-        .depth_code(DEPTH_CODE),.monochrome(MONO != 0), .seq_clear(1'b0),
+        .depth_code(DEPTH_CODE),.monochrome(MONO != 0), .chroma_format(FORMAT[1:0]), .seq_clear(1'b0),
         .slice_heads(64'd1),.xheads(64'd1),.yheads(64'd1),
         .active_ctu_cols((dut_frame_w+63)>>6),.active_ctu_rows((dut_frame_h+63)>>6),
         .map_protected(1'b0),.map_update_mvx_l1(16'd0),.map_update_mvy_l1(16'd0),
@@ -131,22 +137,22 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
 
     // Frame buffers
     logic [PW-1:0] rec_in_y  [0:MAX_H-1][0:MAX_W-1];
-    logic [PW-1:0] rec_in_cb [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [PW-1:0] rec_in_cr [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] rec_in_cb [0:MAX_H/SY-1][0:MAX_W/SX-1];
+    logic [PW-1:0] rec_in_cr [0:MAX_H/SY-1][0:MAX_W/SX-1];
     logic [PW-1:0] org_in_y  [0:MAX_H-1][0:MAX_W-1];
-    logic [PW-1:0] org_in_cb [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [PW-1:0] org_in_cr [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] org_in_cb [0:MAX_H/SY-1][0:MAX_W/SX-1];
+    logic [PW-1:0] org_in_cr [0:MAX_H/SY-1][0:MAX_W/SX-1];
 
     logic [PW-1:0] postdb_y  [0:MAX_H-1][0:MAX_W-1];
-    logic [PW-1:0] postdb_cb [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [PW-1:0] postdb_cr [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] postdb_cb [0:MAX_H/SY-1][0:MAX_W/SX-1];
+    logic [PW-1:0] postdb_cr [0:MAX_H/SY-1][0:MAX_W/SX-1];
 
     logic [PW-1:0] dpb_y     [0:MAX_H-1][0:MAX_W-1];
-    logic [PW-1:0] dpb_cb    [0:MAX_H/2-1][0:MAX_W/2-1];
-    logic [PW-1:0] dpb_cr    [0:MAX_H/2-1][0:MAX_W/2-1];
+    logic [PW-1:0] dpb_cb    [0:MAX_H/SY-1][0:MAX_W/SX-1];
+    logic [PW-1:0] dpb_cr    [0:MAX_H/SY-1][0:MAX_W/SX-1];
     bit         dpb_wr_y  [0:MAX_H-1][0:MAX_W-1];
-    bit         dpb_wr_cb [0:MAX_H/2-1][0:MAX_W/2-1];
-    bit         dpb_wr_cr [0:MAX_H/2-1][0:MAX_W/2-1];
+    bit         dpb_wr_cb [0:MAX_H/SY-1][0:MAX_W/SX-1];
+    bit         dpb_wr_cr [0:MAX_H/SY-1][0:MAX_W/SX-1];
 
     // Captured CTU SAO parameters
     logic [5:0]  ctu_sao_type   [0:MAX_CTUS-1];
@@ -188,10 +194,10 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                     if (dut_out_abs_x < cur_w && dut_out_abs_y < cur_h)
                         postdb_y[dut_out_abs_y][dut_out_abs_x] <= dut_out_pixel;
                 end else if (dut_out_comp == 2'd1) begin
-                    if (dut_out_abs_x < (cur_w >> 1) && dut_out_abs_y < (cur_h >> 1))
+                    if (dut_out_abs_x < (cur_w / SX) && dut_out_abs_y < (cur_h / SY))
                         postdb_cb[dut_out_abs_y][dut_out_abs_x] <= dut_out_pixel;
                 end else begin
-                    if (dut_out_abs_x < (cur_w >> 1) && dut_out_abs_y < (cur_h >> 1))
+                    if (dut_out_abs_x < (cur_w / SX) && dut_out_abs_y < (cur_h / SY))
                         postdb_cr[dut_out_abs_y][dut_out_abs_x] <= dut_out_pixel;
                 end
             end else if (capture_pass2) begin
@@ -205,7 +211,7 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                         dpb_wr_y[dut_out_abs_y][dut_out_abs_x] <= 1'b1;
                     end
                 end else if (dut_out_comp == 2'd1) begin
-                    if (dut_out_abs_x >= (cur_w >> 1) || dut_out_abs_y >= (cur_h >> 1)) begin
+                    if (dut_out_abs_x >= (cur_w / SX) || dut_out_abs_y >= (cur_h / SY)) begin
                         $display("[FAIL] Out-of-bounds Cb output abs=(%0d,%0d) for %0dx%0d",
                                  dut_out_abs_x, dut_out_abs_y, cur_w, cur_h);
                         total_errors++;
@@ -214,7 +220,7 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                         dpb_wr_cb[dut_out_abs_y][dut_out_abs_x] <= 1'b1;
                     end
                 end else begin
-                    if (dut_out_abs_x >= (cur_w >> 1) || dut_out_abs_y >= (cur_h >> 1)) begin
+                    if (dut_out_abs_x >= (cur_w / SX) || dut_out_abs_y >= (cur_h / SY)) begin
                         $display("[FAIL] Out-of-bounds Cr output abs=(%0d,%0d) for %0dx%0d",
                                  dut_out_abs_x, dut_out_abs_y, cur_w, cur_h);
                         total_errors++;
@@ -317,17 +323,18 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
             end
         end
         // Chroma 32x32
-        for (int y = 0; y < 32; y++) begin
-            for (int x = 0; x < 32; x++) begin
-                int ay = cy * 32 + y;
-                int ax = cx * 32 + x;
-                if (ay < (MAX_H/2) && ax < (MAX_W/2)) begin
+        for (int y = 0; y < CH; y++) begin
+            for (int x = 0; x < CW; x++) begin
+                int ay = cy*CH + y;
+                int ax = cx*CW + x;
+                if (ay < (MAX_H/SY) && ax < (MAX_W/SX)) begin
                     int u, v, d_sig, bv, rv, ov;
                     if (mode == 0 || mode == 1) begin
                         int ph = (mode == 0) ? (x % 3) : (y % 3);
                         int ortho = (mode == 0) ? (y & 1) : (x & 1);
                         int amp = ortho_carrier ? 10 : 6;
-                        bv = base_val + (ortho_carrier ? (ortho ? 80 : -80) : 0);
+                        bv = (match_chroma_bands && mode == 0 ? 528 : base_val) +
+                             (ortho_carrier ? (ortho ? 80 : -80) : 0);
                         rv = bv + ((ph == 1) ? -amp : ((ph == 2) ? amp : 0));
                         ov = bv;
                     end else if (mode == 2 || mode == 3) begin
@@ -349,6 +356,34 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
             end
         end
     endtask
+
+
+    // Original samples arrive one cycle after the corresponding reconstruction.
+    // Check every write, including row transitions and the last beat of each plane.
+    localparam int C_STRIDE = (PW > 10) ? 64 : 32;
+    int orig_checks = 0;
+    always @(posedge clk) begin : check_chroma_write
+        int addr;
+        bit bank;
+        logic [1:0] comp;
+        logic [PW-1:0] expected, stored;
+        if (rst_n && dut_orig_in_valid && u_dut.in_valid_fill_d &&
+                (u_dut.in_comp_d == 1 || u_dut.in_comp_d == 2)) begin
+            addr = u_dut.in_y_d * C_STRIDE + u_dut.in_x_d;
+            bank = u_dut.in_fill_bank_d;
+            comp = u_dut.in_comp_d;
+            expected = (comp == 1) ? dut_orig_in_u : dut_orig_in_v;
+            @(negedge clk);
+            if (comp == 1)
+                stored = bank ? u_dut.orig_u_ram_1[addr] : u_dut.orig_u_ram_0[addr];
+            else
+                stored = bank ? u_dut.orig_v_ram_1[addr] : u_dut.orig_v_ram_0[addr];
+            if ($isunknown(expected) || stored !== expected)
+                $fatal(1, "Original chroma write bank=%0d comp=%0d addr=%0d got=%0d expected=%0d",
+                       bank, comp, addr, stored, expected);
+            orig_checks++;
+        end
+    end
 
     task automatic clear_inputs_and_reset();
         rst_n = 1'b0;
@@ -392,8 +427,8 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                 bit stats_captured = 1'b0;
                 int cw  = ((w - cx * 64) >= 64) ? 64 : (w - cx * 64);
                 int ch  = ((h - cy * 64) >= 64) ? 64 : (h - cy * 64);
-                int cwc = cw >> 1;
-                int chc = ch >> 1;
+                int cwc = cw / SX;
+                int chc = ch / SY;
 
                 dut_ctu_x    = cx[5:0];
                 dut_ctu_y    = cy[5:0];
@@ -447,8 +482,8 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                 end
                 for (int y = 0; !MONO && y < chc; y++) begin
                     for (int x = 0; x < cwc; x++) begin
-                        int ay = cy*32 + y;
-                        int ax = cx*32 + x;
+                        int ay = cy*CH + y;
+                        int ax = cx*CW + x;
                         @(negedge clk);
                         dut_in_valid = 1'b1;
                         dut_in_comp  = 2'd1;
@@ -461,14 +496,14 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                         end else if (x > 0) begin
                             dut_orig_in_u = org_in_cb[ay][ax - 1];
                         end else begin
-                            dut_orig_in_u = org_in_cb[ay - 1][cx*32 + cwc - 1];
+                            dut_orig_in_u = org_in_cb[ay - 1][cx*CW + cwc - 1];
                         end
                     end
                 end
                 for (int y = 0; !MONO && y < chc; y++) begin
                     for (int x = 0; x < cwc; x++) begin
-                        int ay = cy*32 + y;
-                        int ax = cx*32 + x;
+                        int ay = cy*CH + y;
+                        int ax = cx*CW + x;
                         @(negedge clk);
                         dut_in_valid = 1'b1;
                         dut_in_comp  = 2'd2;
@@ -477,18 +512,18 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                         dut_in_pixel = rec_in_cr[ay][ax];
                         dut_orig_in_valid = 1'b1;
                         if (x == 0 && y == 0) begin
-                            dut_orig_in_u = org_in_cb[cy*32 + chc - 1][cx*32 + cwc - 1];
+                            dut_orig_in_u = org_in_cb[cy*CH + chc - 1][cx*CW + cwc - 1];
                         end else if (x > 0) begin
                             dut_orig_in_v = org_in_cr[ay][ax - 1];
                         end else begin
-                            dut_orig_in_v = org_in_cr[ay - 1][cx*32 + cwc - 1];
+                            dut_orig_in_v = org_in_cr[ay - 1][cx*CW + cwc - 1];
                         end
                     end
                 end
                 @(negedge clk);
                 dut_in_valid      = 1'b0;
                 dut_orig_in_valid = 1'b1;
-                dut_orig_in_v     = org_in_cr[cy*32 + chc - 1][cx*32 + cwc - 1];
+                dut_orig_in_v     = org_in_cr[cy*CH + chc - 1][cx*CW + cwc - 1];
                 @(negedge clk);
                 dut_orig_in_valid = 1'b0;
 
@@ -592,10 +627,10 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
         end
 
         // Verify Cb & Cr planes bit-exact
-        for (int ay = 0; ay < (h >> 1); ay++) begin
-            for (int ax = 0; ax < (w >> 1); ax++) begin
-                int cx = ax >> 5;
-                int cy = ay >> 5;
+        for (int ay = 0; ay < (h / SY); ay++) begin
+            for (int ax = 0; ax < (w / SX); ax++) begin
+                int cx = ax / CW;
+                int cy = ay / CH;
                 int ctu_i = cy * ctu_cols + cx;
                 for (int comp = 1; !MONO && comp <= 2; comp++) begin
                     logic [1:0]  st = ctu_sao_type[ctu_i][comp*2 +: 2];
@@ -617,8 +652,8 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                     end else if (st == 2'd2) begin
                         exp_p = apply_bo(c_pix, bp, bv);
                     end else begin
-                        int wc = w >> 1;
-                        int hc = h >> 1;
+                        int wc = w / SX;
+                        int hc = h / SY;
                         bit pic_bnd = (ec == 2'd0 && (ax == 0 || ax == wc - 1)) ||
                                       (ec == 2'd1 && (ay == 0 || ay == hc - 1)) ||
                                       ((ec == 2'd2 || ec == 2'd3) && (ax == 0 || ax == wc - 1 || ay == 0 || ay == hc - 1));
@@ -676,8 +711,8 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
                 dpb_y[y][x] = 10'd0;
                 dpb_wr_y[y][x] = 1'b0;
             end
-        for (int y = 0; y < (h >> 1); y++)
-            for (int x = 0; x < (w >> 1); x++) begin
+        for (int y = 0; y < (h / SY); y++)
+            for (int x = 0; x < (w / SX); x++) begin
                 dpb_cb[y][x] = 10'd0; dpb_wr_cb[y][x] = 1'b0;
                 dpb_cr[y][x] = 10'd0; dpb_wr_cr[y][x] = 1'b0;
             end
@@ -698,49 +733,62 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
         //   CTU(0,1): EO_1 (base 464 -> 458..470 in single band 14) -> DB across y=63|64, standalone EO_1
         //   CTU(1,1): EO_0 (base 528) -> DB on both edges + MERGE_UP (+ S_NBR_EO TL corner!)
         // ---------------------------------------------------------------------
-        fill_ctu_pattern(0, 0, 0, 496);
-        fill_ctu_pattern(1, 0, 0, 528);
-        fill_ctu_pattern(0, 1, 1, 464);
-        fill_ctu_pattern(1, 1, 0, 528);
+        // At 8-bit 4:4:4, Cb/Cr select band offset. First exercise a true
+        // left merge with matching chroma bands and the same luma edge.
+        // Replay the original distinct bands as a negative merge control.
+        for (int pass_idx = 0; pass_idx <= CHECK_BANDS; pass_idx++) begin
+            match_chroma_bands = CHECK_BANDS && (pass_idx == 0);
+            fill_ctu_pattern(0, 0, 0, 496);
+            fill_ctu_pattern(1, 0, 0, 528);
+            fill_ctu_pattern(0, 1, 1, 464);
+            fill_ctu_pattern(1, 1, 0, 528);
 
-        // Pass 1: sao_enable=0 -> exact black-box post-DB frame
-        clear_inputs_and_reset();
-        enable_bp     = 1'b0;
-        capture_pass1 = 1'b1;
-        run_frame_pass(128, 128, 1'b0, 1'b0);
-        capture_pass1 = 1'b0;
+            // Pass 1: sao_enable=0 -> exact black-box post-DB frame
+            clear_inputs_and_reset();
+            enable_bp     = 1'b0;
+            capture_pass1 = 1'b1;
+            run_frame_pass(128, 128, 1'b0, 1'b0);
+            capture_pass1 = 1'b0;
 
-        // Pass 2: sao_enable=1 + random out_ready backpressure
-        clear_inputs_and_reset();
-        init_dpb_tracking(128, 128);
-        enable_bp     = 1'b1;
-        capture_pass2 = 1'b1;
-        run_frame_pass(128, 128, 1'b1, 1'b1);
-        capture_pass2 = 1'b0;
-        enable_bp     = 1'b0;
+            // Pass 2: sao_enable=1 + random out_ready backpressure
+            clear_inputs_and_reset();
+            init_dpb_tracking(128, 128);
+            enable_bp     = 1'b1;
+            capture_pass2 = 1'b1;
+            run_frame_pass(128, 128, 1'b1, 1'b1);
+            capture_pass2 = 1'b0;
+            enable_bp     = 1'b0;
 
-        for (int i = 0; i < 4; i++) begin
-            $display("  [128x128 CTU%0d] type=%b eo_cls=%b merge={L:%b,U:%b}",
-                     i, ctu_sao_type[i], ctu_eo_class[i], ctu_merge_left[i], ctu_merge_up[i]);
+            for (int i = 0; i < 4; i++) begin
+                $display("  [128x128 CTU%0d] type=%b eo_cls=%b merge={L:%b,U:%b}",
+                         i, ctu_sao_type[i], ctu_eo_class[i], ctu_merge_left[i], ctu_merge_up[i]);
+            end
+            if (ctu_sao_type[0][1:0] !== 2'd1 || ctu_eo_class[0][1:0] !== 2'd0) begin
+                $display("[FAIL] 128x128 CTU(0,0): Exp EO_0, got type=%b cls=%b", ctu_sao_type[0], ctu_eo_class[0]);
+                total_errors++;
+            end
+            if (CHECK_BANDS && !match_chroma_bands) begin
+                if (ctu_sao_type[0][5:2] !== 4'b1010 || ctu_sao_type[1][5:2] !== 4'b1010 ||
+                        ctu_band_pos[0][14:5] !== {5'd11,5'd11} ||
+                        ctu_band_pos[1][14:5] !== {5'd15,5'd15} ||
+                        {ctu_merge_left[1],ctu_merge_up[1]} !== 2'b00)
+                    $fatal(1, "Disjoint Cb/Cr bands must code fresh BO parameters");
+            end else if (ctu_merge_left[1] !== 1'b1 || ctu_merge_up[1] !== 1'b0) begin
+                $display("[FAIL] 128x128 CTU(1,0): Exp MERGE_LEFT=1 MERGE_UP=0, got %b%b", ctu_merge_left[1], ctu_merge_up[1]);
+                total_errors++;
+            end
+            if (ctu_sao_type[2][1:0] !== 2'd1 || ctu_eo_class[2][1:0] !== 2'd1 || ctu_merge_left[2] || ctu_merge_up[2]) begin
+                $display("[FAIL] 128x128 CTU(0,1): Exp standalone EO_1, got type=%b cls=%b m=%b%b",
+                         ctu_sao_type[2], ctu_eo_class[2], ctu_merge_left[2], ctu_merge_up[2]);
+                total_errors++;
+            end
+            if (ctu_merge_left[3] !== 1'b0 || ctu_merge_up[3] !== 1'b1) begin
+                $display("[FAIL] 128x128 CTU(1,1): Exp MERGE_LEFT=0 MERGE_UP=1, got %b%b", ctu_merge_left[3], ctu_merge_up[3]);
+                total_errors++;
+            end
+            verify_full_frame_golden("FrameA_128x128_EO_Merge_BP", 128, 128);
         end
-        if (ctu_sao_type[0][1:0] !== 2'd1 || ctu_eo_class[0][1:0] !== 2'd0) begin
-            $display("[FAIL] 128x128 CTU(0,0): Exp EO_0, got type=%b cls=%b", ctu_sao_type[0], ctu_eo_class[0]);
-            total_errors++;
-        end
-        if (ctu_merge_left[1] !== 1'b1 || ctu_merge_up[1] !== 1'b0) begin
-            $display("[FAIL] 128x128 CTU(1,0): Exp MERGE_LEFT=1 MERGE_UP=0, got %b%b", ctu_merge_left[1], ctu_merge_up[1]);
-            total_errors++;
-        end
-        if (ctu_sao_type[2][1:0] !== 2'd1 || ctu_eo_class[2][1:0] !== 2'd1 || ctu_merge_left[2] || ctu_merge_up[2]) begin
-            $display("[FAIL] 128x128 CTU(0,1): Exp standalone EO_1, got type=%b cls=%b m=%b%b",
-                     ctu_sao_type[2], ctu_eo_class[2], ctu_merge_left[2], ctu_merge_up[2]);
-            total_errors++;
-        end
-        if (ctu_merge_left[3] !== 1'b0 || ctu_merge_up[3] !== 1'b1) begin
-            $display("[FAIL] 128x128 CTU(1,1): Exp MERGE_LEFT=0 MERGE_UP=1, got %b%b", ctu_merge_left[3], ctu_merge_up[3]);
-            total_errors++;
-        end
-        verify_full_frame_golden("FrameA_128x128_EO_Merge_BP", 128, 128);
+        match_chroma_bands = 0;
 
         // ---------------------------------------------------------------------
         // Test B: 176x144 (3x3 CTUs) - All 4 EO classes + BO + Partial Right/Bottom + Merge
@@ -802,6 +850,9 @@ module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
         end
         verify_full_frame_golden("FrameB_176x144_All4EO_Partial_Merge_BP", 176, 144);
 
+        if (orig_checks != (MONO ? 0 : 4*((1+CHECK_BANDS)*128*128 + 176*144)/(SX*SY)))
+            $fatal(1, "Unexpected number of original chroma writes %0d", orig_checks);
+        $display("Checked %0d original chroma writes", orig_checks);
         $display("=== Full-Frame EO + Merge Verification Completed ===");
         if (total_errors == 0)
             $display("PASS full-frame deblocking, EO and merge with backpressure");

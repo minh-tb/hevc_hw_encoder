@@ -13,7 +13,7 @@ module slice_controller #(
 )(
     input  wire         clk,
     input  wire [1:0] depth_code,
-    input wire monochrome,
+    input wire [1:0] chroma_format,
     input  wire         rst_n,
 
     input  wire         frame_start,
@@ -98,7 +98,7 @@ module slice_controller #(
 );
 
 
-    wire mono = (monochrome === 1'b1);
+    wire mono = chroma_format == 0;
     localparam SLICE_B = 2'd0;
     localparam SLICE_P = 2'd1;
     localparam SLICE_I = 2'd2;
@@ -255,7 +255,7 @@ module slice_controller #(
         .FRAME_WIDTH  (FRAME_WIDTH),
         .FRAME_HEIGHT (FRAME_HEIGHT)
     ) u_param_set_writer (
-        .depth_code(depth_code),.monochrome(mono),
+        .depth_code(depth_code),.chroma_format(chroma_format),
         .clk               (clk),
         .rst_n             (rst_n),
         .vps_req           (psw_vps_req),

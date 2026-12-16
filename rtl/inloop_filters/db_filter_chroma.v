@@ -43,6 +43,7 @@
 module db_filter_chroma #(parameter PIXEL_WIDTH=10) (
     input  wire         clk,
     input  wire [1:0] depth_code,
+    input wire [1:0] chroma_format,
     input  wire         rst_n,
 
     input  wire         in_valid,
@@ -192,7 +193,9 @@ module db_filter_chroma #(parameter PIXEL_WIDTH=10) (
     reg signed [7:0] ch_qpc_s;
     always @(*) begin
         ch_qpi_s = $signed({2'b00, eff_edge_qp}) + $signed({{3{act_pps_ch_off[4]}}, act_pps_ch_off});
-        if (ch_qpi_s >= 8'sd58)
+        if (chroma_format[1] === 1'b1)
+            ch_qpc_s = (ch_qpi_s > 8'sd51) ? 8'sd51 : ch_qpi_s;
+        else if (ch_qpi_s >= 8'sd58)
             ch_qpc_s = ch_qpi_s - 8'sd6;
         else if (ch_qpi_s >= 8'sd0)
             ch_qpc_s = $signed({2'b00, chroma_qp_table(ch_qpi_s[5:0])});

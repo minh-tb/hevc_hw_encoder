@@ -1,8 +1,8 @@
 `timescale 1ns / 1ps
-// QP' for 4:2:0. The coded luma QP is 0..51. PPS + slice offsets
+// QP' for luma and chroma. The coded luma QP is 0..51. PPS + slice offsets
 // may make qPi negative. Apply QpBdOffset only after chroma mapping.
 module quant_parameters (
-    input wire [1:0] depth_code,
+    input wire [1:0] depth_code, chroma_format,
     input wire [1:0] tu_comp,
     input wire [5:0] qp,
     input wire signed [5:0] cb_qp_offset, cr_qp_offset,
@@ -34,7 +34,9 @@ module quant_parameters (
     wire signed [7:0] qpi = raw < -bias ? -bias : raw > 57 ? 8'sd57 : raw;
     reg signed [7:0] chroma_qp;
     always @* begin
-        if (qpi < 30) chroma_qp = qpi;
+        // Table 8-10 only applies to 4:2:0. Keep negative qPi before bias.
+        if (chroma_format[1] === 1'b1) chroma_qp = qpi > 51 ? 8'sd51 : qpi;
+        else if (qpi < 30) chroma_qp = qpi;
         else if (qpi < 35) chroma_qp = qpi - 1;
         else if (qpi < 44) chroma_qp = 33 + ((qpi - 34) >>> 1);
         else chroma_qp = qpi - 6;

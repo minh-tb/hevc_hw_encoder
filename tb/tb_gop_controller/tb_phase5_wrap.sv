@@ -27,7 +27,8 @@ module tb_phase5_wrap;
         .frame_start(launch),.frame_done(launch),.frame_poc(poc),.temporal_id(tid),.nal_type(nal),
         .alloc_slot(free_id),.alloc_ready(!(&busy)),.alloc_valid(alloc),
         .free_slot(victim),.free_valid(drop),.ref_l0(l0),.ref_l1(l1));
-    slice_controller hdr(.clk(clk),.rst_n(rst_n),.frame_start(launch),.frame_poc(poc),
+    slice_controller hdr(
+        .chroma_format(2'd1),.clk(clk),.rst_n(rst_n),.frame_start(launch),.frame_poc(poc),
         .lt_poc(anchor),.lt_present(lt),.lt_used(used),.lt_enable(1'b1),.hierarchy(1'b1));
     reg [288:0] seen=0;
     integer wraps=0,leaves=0;

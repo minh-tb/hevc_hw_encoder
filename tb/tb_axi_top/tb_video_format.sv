@@ -59,13 +59,13 @@ module tb_video_format;
     initial begin
         repeat(3) @(negedge clk);
         rst_n=1;
-        if (reg_format!==5 || reg_status!==0 || capabilities!=16'h3f) $fatal(1,"reset");
+        if (reg_format!==5 || reg_status!==0 || capabilities!=16'h0fff) $fatal(1,"reset");
         for(i=0;i<256;i=i+1) begin
             write_byte=i; write_format=1;
             @(negedge clk); write_format=0; start_request=1;
             @(negedge clk); start_request=0;
-            if(invalid!==(i!=0 && i!=1 && i!=4 && i!=5 && i!=8 && i!=9) ||
-               reg_status[0]!==((i&3)>1 || (i&12)==12) ||
+            if(invalid!==(i>=12) ||
+               reg_status[0]!==((i&12)==12) ||
                 reg_status[1]!==(i>=16)) $fatal(1,"config %0h",i);
             clear_status=1;write_byte=255;
             @(negedge clk);clear_status=0;

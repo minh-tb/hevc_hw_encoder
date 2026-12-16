@@ -56,7 +56,7 @@ module syntax_pred #(
     parameter MAX_REF  = 1      // max reference frames per list (1 = no ref_idx syntax coded)
 )(
     input  wire                  clk,
-    input  wire                  monochrome,
+    input  wire                  monochrome, chroma_444,
     input  wire                  rst_n,
 
     // ── Prediction encoding request ───────────────────────────────────────
@@ -226,6 +226,7 @@ module syntax_pred #(
     reg [1:0]  mpm_idx_r;
     reg [4:0]  rem_intra_r;
     reg [2:0]  chroma_mode_r;
+    reg [1:0] chroma_left;
     reg        is_intra_nxn_r;
     reg [3:0]  nxn_prev_r;
     reg [7:0]  nxn_mpm_r;
@@ -520,6 +521,7 @@ module syntax_pred #(
             mpm_idx_r     <= 2'd0;
             rem_intra_r   <= 5'd0;
             chroma_mode_r <= 3'd0;
+            chroma_left <= 2'd0;
             is_intra_nxn_r<= 1'b0;
             nxn_prev_r    <= 4'd0;
             nxn_mpm_r     <= 8'd0;
@@ -541,6 +543,7 @@ module syntax_pred #(
                         mpm_idx_r      <= mpm_idx;
                         rem_intra_r    <= rem_intra_luma_pred_mode;
                         chroma_mode_r  <= intra_chroma_pred_mode;
+                        chroma_left <= ((chroma_444 === 1'b1) && (is_intra_nxn === 1'b1)) ? 2'd3 : 2'd0;
                         is_intra_nxn_r <= (is_intra_nxn === 1'b1);
                         nxn_prev_r     <= (is_intra_nxn === 1'b1) ? nxn_prev_flags : 4'd0;
                         nxn_mpm_r      <= (is_intra_nxn === 1'b1) ? nxn_mpm_idx    : 8'd0;
@@ -932,30 +935,20 @@ module syntax_pred #(
             end
             
             S_INTRA_CHROMA: begin
+                // 4:4:4 NxN signals one mode for each prediction unit.
                 if (bin_rdy) begin
-                    if (eg_symbol == 0 && chroma_mode_r == 4) begin
-                        // synthesis translate_off
-`ifndef QUIET_SIM
-                        $display("Time=%0t: [syntax_pred] S_INTRA_CHROMA -> S_DONE (chroma=4)", $time);
-`endif
-                        // synthesis translate_on
-                        state <= S_DONE;
-                    end else if (eg_symbol == 0) begin
-                        eg_symbol <= 1;
-                    end else if (eg_symbol == 2) begin
-                        // synthesis translate_off
-`ifndef QUIET_SIM
-                        $display("Time=%0t: [syntax_pred] S_INTRA_CHROMA -> S_DONE", $time);
-`endif
-                        // synthesis translate_on
-                        state <= S_DONE;
+                    if ((eg_symbol == 0 && chroma_mode_r == 4) || eg_symbol == 2) begin
+                        eg_symbol <= 0;
+                        if (chroma_left != 0)
+                            chroma_left <= chroma_left - 2'd1;
+                        else
+                            state <= S_DONE;
                     end else begin
                         eg_symbol <= eg_symbol + 1;
                     end
                 end
             end
 
-            // ── DONE ─────────────────────────────────────────────────────────
             S_DONE: begin
                 // synthesis translate_off
 `ifndef QUIET_SIM
