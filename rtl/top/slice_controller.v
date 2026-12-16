@@ -51,7 +51,7 @@ module slice_controller #(
     output wire         segment_restart,
     input  wire         cfg_tq_bypass_en,
     input  wire         cfg_sdh_en,
-    input  wire         cfg_ts_en,
+    input  wire         cfg_ts_en, cfg_rdpcm_en,
     input  wire         cfg_cu_qp_delta_en,
     input  wire         cfg_slice_chroma_qp_en,
     input  wire signed [4:0] cfg_pps_cb_qp_off,
@@ -216,7 +216,7 @@ module slice_controller #(
     reg signed [3:0] latched_db_beta;
     reg signed [3:0] latched_db_tc;
     reg         latched_sdh_en;
-    reg         latched_ts_en;
+    reg         latched_ts_en, latched_rdpcm_en;
     reg         latched_cqd_en;
     reg         latched_slc_cqp_en;
     reg signed [4:0] latched_pps_cb_off;
@@ -295,6 +295,7 @@ module slice_controller #(
         .cfg_num_ref_l1_m1 (4'd0),
         .cfg_init_qp_m26   (7'sd0),
         .cfg_ts_en         (latched_ts_en),
+        .cfg_rdpcm_en      (latched_rdpcm_en),
         .cfg_cu_qp_delta_en(latched_cqd_en),
         .cfg_diff_cu_qp_depth(2'd0),
         .cfg_cb_qp_off     (latched_pps_cb_off),
@@ -631,6 +632,7 @@ module slice_controller #(
             latched_db_tc       <= 4'sd0;
             latched_sdh_en      <= 1'b0;
             latched_ts_en       <= 1'b0;
+            latched_rdpcm_en    <= 1'b0;
             latched_cqd_en      <= 1'b0;
             latched_slc_cqp_en  <= 1'b0;
             latched_pps_cb_off  <= 5'sd0;
@@ -682,6 +684,7 @@ module slice_controller #(
                         latched_db_tc       <= eff_db_tc;
                         latched_sdh_en      <= eff_sdh_en;
                         latched_ts_en       <= eff_ts_en;
+                        latched_rdpcm_en    <= cfg_rdpcm_en === 1'b1;
                         latched_cqd_en      <= eff_cqd_en;
                         latched_slc_cqp_en  <= eff_slc_cqp_en;
                         latched_pps_cb_off  <= eff_pps_cb;

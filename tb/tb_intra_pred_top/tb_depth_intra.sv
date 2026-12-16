@@ -1,4 +1,5 @@
-module tb_depth_intra;
+module tb_depth_intra #(parameter BYPASS_RDPCM=0);
+    wire disable_angular_edge = BYPASS_RDPCM!=0;
     wire chroma_444 = 1'b0;
     reg clk=0,rst_n=0,ref_valid=0,ref_last=0,is_luma=1;
     reg [1:0] depth_code;
@@ -25,7 +26,8 @@ module tb_depth_intra;
                 clipped=l2<5 && (mode==10 || mode==26);
                 for(i=0;i<=4*n;i=i+1) begin
                     ref_valid=1; ref_idx=i; ref_last=i==4*n;
-                    ref_sample=clipped && i==0 ? 0 : peak;
+                    ref_sample=clipped && i==0 ? (BYPASS_RDPCM ? peak : 0) :
+                           clipped && BYPASS_RDPCM ? peak/2 : peak;
                     @(posedge clk); while(!ref_ready) @(posedge clk);
                     @(negedge clk);
                 end
@@ -35,7 +37,7 @@ module tb_depth_intra;
                     @(posedge clk);
                     if(out_valid && out_ready) begin
                         count=count+1; seen=seen+1;
-                        if(out_pixel!==peak || out_last!==(count==n*n))
+                        if(out_pixel!==(clipped && BYPASS_RDPCM ? peak/2 : peak) || out_last!==(count==n*n))
                             $fatal(1,"depth=%0d pred=%0d size=%0d mode=%0d x/y=%0d/%0d n=%0d",
                                    depth,out_pixel,n,mode,out_x,out_y,count);
                         if(clipped && ((mode==10 && out_y==0) || (mode==26 && out_x==0))) hits=hits+1;

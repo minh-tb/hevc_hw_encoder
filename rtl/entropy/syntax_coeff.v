@@ -50,6 +50,8 @@ module syntax_coeff #(
     input  wire                          sdh_en,
     input  wire                          ts_en,
     input  wire                          tu_ts_flag,
+    input  wire                          rdpcm_enabled, tq_bypass,
+    input  wire [1:0]                    rdpcm_mode, // 0 off, 1 horizontal, 2 vertical
     input  wire                          dqp_en,
     input  wire                          cu_code_dqp,
     input  wire signed [6:0]             cu_dqp_val,
@@ -343,7 +345,9 @@ module syntax_coeff #(
         S_TS_FLAG     = 5'd24,  // transform_skip_flag (4x4 non-zero TU)
         S_DQP_TU      = 5'd25,  // cu_qp_delta_abs truncated unary (cMax=5)
         S_DQP_EG0     = 5'd26,  // cu_qp_delta_abs EG0 suffix
-        S_DQP_SIGN    = 5'd27;  // cu_qp_delta_sign_flag
+        S_DQP_SIGN    = 5'd27,  // cu_qp_delta_sign_flag
+        S_RDPCM_FLAG  = 5'd28,
+        S_RDPCM_DIR   = 5'd29;
 
     reg [4:0]  state;
 
@@ -351,9 +355,15 @@ module syntax_coeff #(
     wire        eff_real_cbf_en = (real_cbf_en === 1'b1);
     wire        eff_cu_cbf_cb   = (cu_cbf_cb === 1'b1);
     wire        eff_cu_cbf_cr   = (cu_cbf_cr === 1'b1);
-    wire        eff_sdh_en      = (sdh_en === 1'b1);
-    wire        eff_ts_en       = (ts_en === 1'b1);
+    reg [1:0] rdpcm_r;
+    reg explicit_r;
+    reg hide_signs_r;
+    wire eff_sdh_en = hide_signs_r;
+    wire bypass = tq_bypass === 1'b1;
+    wire eff_ts_en = (ts_en === 1'b1) && !bypass;
     wire        eff_tu_ts_flag  = (tu_ts_flag === 1'b1);
+    wire rdpcm_eligible = (rdpcm_enabled === 1'b1) &&
+                          (bypass || (eff_ts_en && eff_tu_ts_flag && tu_size_log2 == 2));
     wire        eff_dqp_en      = (dqp_en === 1'b1);
     wire        eff_cu_code_dqp = (cu_code_dqp === 1'b1);
     wire        dqp_val_known   = (^cu_dqp_val === 1'b0) || (^cu_dqp_val === 1'b1);
@@ -391,6 +401,10 @@ module syntax_coeff #(
     reg cb_bottom_r, cr_bottom_r, dual_chroma_r, second_cbf;
     reg        any_cbf_r;
     reg        tu_ts_r;
+    wire [4:0] after_ts = explicit_r ? S_RDPCM_FLAG : S_LAST_X_PRE;
+    wire [4:0] start_coeff = eff_ts_en && tu_size_log2 == 2 ? S_TS_FLAG :
+                             rdpcm_eligible && !is_intra ? S_RDPCM_FLAG : S_LAST_X_PRE;
+    wire [4:0] resume_coeff = eff_ts_en && tu_size_log2_r == 2 ? S_TS_FLAG : after_ts;
     reg        code_dqp_r;
     reg [5:0]  dqp_abs_r;
     reg        dqp_sign_r;
@@ -675,6 +689,12 @@ module syntax_coeff #(
                 bin_ctx_id = (comp_r == 2'd0) ? 8'd183 : 8'd184;
             end
 
+            S_RDPCM_FLAG, S_RDPCM_DIR: begin
+                bin_valid = 1'b1;
+                bin_value = (state == S_RDPCM_FLAG) ? |rdpcm_r : rdpcm_r[1];
+                bin_ctx_id = (state == S_RDPCM_FLAG ? 8'd186 : 8'd188) + (comp_r != 0);
+            end
+
             S_LAST_X_PRE: begin
                 bin_valid  = 1'b1;
                 bin_value  = (pfx_cnt < last_pfx_x);
@@ -893,6 +913,9 @@ module syntax_coeff #(
             cr_bottom_r <= 0;
             any_cbf_r           <= 1'b0;
             tu_ts_r             <= 1'b0;
+            rdpcm_r <= 0;
+            explicit_r <= 0;
+            hide_signs_r <= 0;
             rqt_mode_r          <= 1'b0;
             rqt_emit_root_r     <= 1'b0;
             rqt_hdr_only_r      <= 1'b0;
@@ -974,6 +997,10 @@ module syntax_coeff #(
                         tu_size_log2_r  <= tu_size_log2;
                         cbf_r           <= tu_cbf;
                         tu_ts_r         <= eff_tu_ts_flag;
+                        rdpcm_r <= rdpcm_eligible ? rdpcm_mode : 2'd0;
+                        explicit_r <= rdpcm_eligible && !is_intra;
+                        hide_signs_r <= (sdh_en === 1'b1) && !bypass &&
+                                        !(rdpcm_eligible && |rdpcm_mode);
                         last_sig_pos_r  <= last_sig_pos;
                         scan_mode_r     <= eff_scan_mode;
                         last_sig_x_r    <= eff_last_x;
@@ -1016,7 +1043,7 @@ module syntax_coeff #(
                             if (eff_rqt_emit_root) begin
                                 state <= S_STUB_ROOT;
                             end else if ((comp_id != 2'd0) && !eff_rqt_hdr_only) begin
-                                state <= (eff_ts_en && (tu_size_log2 == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                                state <= start_coeff;
                             end else if (eff_rqt_emit_split) begin
                                 state <= S_STUB_SPLIT;
                             end else if (eff_rqt_emit_cb) begin
@@ -1031,7 +1058,7 @@ module syntax_coeff #(
                             end else if (eff_dqp_en && eff_cu_code_dqp && eff_rqt_valid_cbf) begin
                                 state <= S_DQP_TU;
                             end else if (tu_cbf) begin
-                                state <= (eff_ts_en && (tu_size_log2 == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                                state <= start_coeff;
                             end else begin
                                 coeff_done <= 1'b1;
                                 state      <= S_IDLE;
@@ -1053,7 +1080,7 @@ module syntax_coeff #(
                             end else state <= S_STUB_SPLIT;
                         end else begin
                             if ((is_intra_r || cu_root_cbf_latched) && (!eff_real_cbf_en || tu_cbf)) begin
-                                state <= (eff_ts_en && (tu_size_log2 == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                                state <= start_coeff;
                             end else begin
                                 if (comp_id == 2'd2) tu_idx <= tu_idx + 2'd1;
                                 coeff_done <= 1'b1;
@@ -1080,7 +1107,7 @@ module syntax_coeff #(
                         end else if (code_dqp_r && rqt_valid_cbf_r) begin
                             state <= S_DQP_TU;
                         end else if (cbf_r) begin
-                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            state <= resume_coeff;
                         end else begin
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;
@@ -1103,7 +1130,7 @@ module syntax_coeff #(
                         end else if (code_dqp_r && rqt_valid_cbf_r) begin
                             state <= S_DQP_TU;
                         end else if (cbf_r) begin
-                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            state <= resume_coeff;
                         end else begin
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;
@@ -1112,7 +1139,7 @@ module syntax_coeff #(
                     else if (eff_real_cbf_en && !is_intra_r && !cbf_cb_r && !cbf_cr_r) begin
                         // HEVC Clause 7.3.8.8: cbf_luma inferred = 1 when !intra & cbf_cb==0 & cbf_cr==0
                         if (code_dqp_r && any_cbf_r) state <= S_DQP_TU;
-                        else state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                        else state <= resume_coeff;
                     end else begin
                         state <= S_STUB_CBFLUMA;
                     end
@@ -1131,7 +1158,7 @@ module syntax_coeff #(
                         end else if (code_dqp_r && rqt_valid_cbf_r) begin
                             state <= S_DQP_TU;
                         end else if (cbf_r) begin
-                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            state <= resume_coeff;
                         end else begin
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;
@@ -1146,7 +1173,7 @@ module syntax_coeff #(
                         if ((rqt_mode_r ? rqt_valid_cbf_r : (eff_real_cbf_en && any_cbf_r)) && code_dqp_r) begin
                             state <= S_DQP_TU;
                         end else if (cbf_r) begin
-                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            state <= resume_coeff;
                         end else begin
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;
@@ -1188,7 +1215,7 @@ module syntax_coeff #(
                             if (dqp_abs_r > 6'd0) begin
                                 state <= S_DQP_SIGN;
                             end else if (cbf_r) begin
-                                state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                                state <= resume_coeff;
                             end else begin
                                 coeff_done <= 1'b1;
                                 state      <= S_IDLE;
@@ -1208,7 +1235,7 @@ module syntax_coeff #(
                 S_DQP_SIGN: begin
                     if (bin_rdy) begin
                         if (cbf_r) begin
-                            state <= (eff_ts_en && (tu_size_log2_r == 3'd2)) ? S_TS_FLAG : S_LAST_X_PRE;
+                            state <= resume_coeff;
                         end else begin
                             coeff_done <= 1'b1;
                             state      <= S_IDLE;
@@ -1217,13 +1244,10 @@ module syntax_coeff #(
                 end
 
                 // --- transform_skip_flag (ctx 183 Luma / 184 Chroma) ---
-                S_TS_FLAG: begin
-                    if (bin_rdy) begin
-                        state <= S_LAST_X_PRE;
-                    end
-                end
+                S_TS_FLAG:    if (bin_rdy) state <= after_ts;
+                S_RDPCM_FLAG: if (bin_rdy) state <= |rdpcm_r ? S_RDPCM_DIR : S_LAST_X_PRE;
+                S_RDPCM_DIR:  if (bin_rdy) state <= S_LAST_X_PRE;
 
-                // --- Last Significant Position ---
                 S_LAST_X_PRE: begin
                     if (bin_rdy) begin
                         if ((pfx_cnt + 4'd1 < last_pfx_x) || (pfx_cnt < last_pfx_x && last_pfx_x < (max_pfx_len - 1))) begin

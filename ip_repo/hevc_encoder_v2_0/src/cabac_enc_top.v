@@ -132,7 +132,8 @@ module cabac_enc_top #(
     input wire cu_cbf_cb_bottom, cu_cbf_cr_bottom,
     input  wire        sdh_en,
     input  wire        ts_en,
-    input  wire        tu_ts_flag,
+    input  wire        tu_ts_flag, rdpcm_enabled,
+    input  wire [1:0]  rdpcm_mode,
     input  wire        dqp_en,
     input  wire        cu_code_dqp,
     input  wire signed [6:0] cu_dqp_val,
@@ -196,7 +197,7 @@ module cabac_enc_top #(
     wire [CTX_ID_W-1:0] upd_ctx_id;
     wire                 upd_bin;
 
-    ctx_model_store #(.CTX_ID_W(CTX_ID_W)) u_ctx (
+    ctx_model_store #(.CTX_ID_W(CTX_ID_W), .N_CTX(PIXEL_WIDTH > 10 ? 190 : 186)) u_ctx (
         .clk        (clk),
         .rst_n      (rst_n),
         .snapshot(snapshot),.restore(restore),
@@ -525,6 +526,7 @@ module cabac_enc_top #(
         .sdh_en            (sdh_en),
         .ts_en             (ts_en),
         .tu_ts_flag        (tu_ts_flag),
+        .rdpcm_enabled     (rdpcm_enabled), .tq_bypass(tq_bypass), .rdpcm_mode(rdpcm_mode),
         .dqp_en            (dqp_en),
         .cu_code_dqp       (cu_code_dqp),
         .cu_dqp_val        (cu_dqp_val),

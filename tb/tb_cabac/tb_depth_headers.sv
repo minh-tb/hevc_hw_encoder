@@ -1,5 +1,5 @@
 // Parse actual accepted bytes, including stalled packer output.
-module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1);
+module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1, RDPCM=0);
     reg clk=0,rst_n=0,vps_req=0,sps_req=0,pcm=0;
     reg [1:0] depth_code;
     wire vps_done,sps_done,pps_done,sei_done,rbsp_valid;
@@ -13,7 +13,7 @@ module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1);
         cycle<=cycle+1;
         if(rbsp_valid && ready) begin data[bytes]<=rbsp_byte; bytes<=bytes+1; end
     end
-    param_set_writer dut(.clk(clk),.rst_n(rst_n),.depth_code(depth_code),.chroma_format(FORMAT[1:0]),
+    param_set_writer dut(.cfg_rdpcm_en(RDPCM!=0),.clk(clk),.rst_n(rst_n),.depth_code(depth_code),.chroma_format(FORMAT[1:0]),
         .vps_req(vps_req),.sps_req(sps_req),.pps_req(pps_req),.aud_req(1'b0),.sei_req(sei_req),
         .pps_done(pps_done),.sei_done(sei_done),.sei_hash_y(32'h546180a7),
         .sei_hash_cb(32'hbadbad01),.sei_hash_cr(32'hbadbad02),
@@ -54,21 +54,22 @@ module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1);
         repeat(3) @(negedge clk); rst_n=1;
         for(depth=8;depth<=12;depth=depth+2) begin
             depth_code=(depth-8)/2;
-            profile=FORMAT!=1 ? 4 : depth==8 ? 1 : depth==10 ? 2 : 4;
+            profile=RDPCM || FORMAT!=1 ? 4 : depth==8 ? 1 : depth==10 ? 2 : 4;
             for(which=0;which<3;which=which+1) begin
                 bytes=0; pcm=which==2; vps_req=which==0; sps_req=which!=0;
                 @(negedge clk); vps_req=0; sps_req=0;
                 while(!(vps_done || sps_done)) @(negedge clk);
                 pos=which==0 ? 32 : 8;
                 bits(8,profile);
-                bits(32,FORMAT==1 && depth==8 ? 'h60000000 : 1<<(31-profile));
+                bits(32,!RDPCM && FORMAT==1 && depth==8 ? 'h60000000 : 1<<(31-profile));
                 bits(4,9);
-                if (FORMAT==2) bits(9,depth==12 ? 9'b100100001 : 9'b110100001);
+                if (RDPCM) bits(9,depth==8 ? 9'b111000001 : depth==10 ? 9'b110000001 : 9'b100000001);
+                else if (FORMAT==2) bits(9,depth==12 ? 9'b100100001 : 9'b110100001);
                 else if (FORMAT==3) bits(9,depth==8 ? 9'b111000001 : depth==10 ? 9'b110000001 : 9'b100000001);
                 else if (FORMAT==0) bits(9,depth==8 ? 9'b111111001 : depth==10 ? 9'b110111001 : 9'b100111001);
                 else bits(9,depth==12 ? 9'b100110001 : 0);
                 bits(31,0); bits(4,0);
-                bits(8,FORMAT==1 && depth==10 ? 0 : 153);
+                bits(8,!RDPCM && FORMAT==1 && depth==10 ? 0 : 153);
                 if(which!=0) begin
                     ue(0); ue(FORMAT);
                     if (FORMAT==3) bits(1,0);
@@ -79,7 +80,11 @@ module tb_depth_headers #(parameter MONO=0, FORMAT=MONO ? 0 : 1);
                     bits(3,1); bits(1,pcm);
                     if(pcm) begin bits(4,depth-1); bits(4,depth-1); ue(0); ue(2); bits(1,1); end
                     ue(1); ue(1); ue(0); ue(0); bits(1,1);
-                    bits(5,4); // long-term, TMVP, smoothing, VUI, extension
+                    bits(5,4+RDPCM); // long-term, TMVP, smoothing, VUI, extension
+                    if (RDPCM) begin
+                        bits(8,128);  // sps_range_extension_flag only
+                        bits(9,9'b001100000); // implicit + explicit RDPCM
+                    end
                     bits(1,1); // trailing bit
                     if(8*bytes-pos>7) $fatal(1,"unexpected syntax");
                     bits(8*bytes-pos,0);

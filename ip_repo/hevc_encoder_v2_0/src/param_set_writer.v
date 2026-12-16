@@ -65,6 +65,7 @@ module param_set_writer #(
     input  wire [3:0]  cfg_num_ref_l1_m1,
     input  wire signed [6:0] cfg_init_qp_m26,
     input  wire        cfg_ts_en,
+    input  wire        cfg_rdpcm_en,
     input  wire        cfg_cu_qp_delta_en,
     input  wire [1:0]  cfg_diff_cu_qp_depth,
     input  wire signed [4:0] cfg_cb_qp_off,
@@ -148,10 +149,13 @@ module param_set_writer #(
     end
     wire [3:0] pcm_depth_m1 = bit_depth - 1'b1;
     // Annex A Table A.2. 8-bit 4:2:2 uses Main 4:2:2 10.
-    wire rext_profile = full_height || bit_depth == 12;
+    // Annex A permits RDPCM in the Main 4:4:4 family even when
+    // chroma_format_idc signals a subsampled or luma-only picture.
+    wire rdpcm = cfg_rdpcm_en === 1'b1;
+    wire rext_profile = rdpcm || full_height || bit_depth == 12;
     wire [2:0] max_depth_flags = bit_depth == 12 ? 3'b100 :
-        bit_depth == 10 || chroma_format == 2 ? 3'b110 : 3'b111;
-    wire [2:0] max_chroma_flags = mono ? 3'b111 : chroma_format == 1 ? 3'b110 :
+        bit_depth == 10 || (!rdpcm && chroma_format == 2) ? 3'b110 : 3'b111;
+    wire [2:0] max_chroma_flags = rdpcm ? 3'b000 : mono ? 3'b111 : chroma_format == 1 ? 3'b110 :
                                   chroma_format == 2 ? 3'b100 : 3'b000;
     wire [8:0] constraints = {max_depth_flags, max_chroma_flags, 3'b001};
     wire [31:0] ptl_high = rext_profile ? 32'h04080000 :
@@ -290,7 +294,7 @@ module param_set_writer #(
                     6'd1:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd16; next_cmd_val = 32'hFFFF; end // vps_reserved_0xffff_16bits
                     6'd2:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = ptl_high; end // PTL[95:64]
                     6'd3:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = ptl_mid; end // PTL[63:32]
-                    6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = (full_height || bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
+                    6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = (rdpcm || full_height || bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
                     6'd5:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = hierarchy ? 17 : 1; next_cmd_val = !hierarchy; end // PTL sub-layer flags and ordering flag
                     6'd6:  begin next_cmd_type = CMD_UE;    next_cmd_val   = hierarchy ? 7 : multi ? 32'd2 : 32'd1; end // vps_max_dec_pic_buffering_minus1[0]
                     6'd7:  begin next_cmd_type = CMD_UE;    next_cmd_val   = hierarchy ? 4 : 0; end // vps_max_num_reorder_pics[0]
@@ -307,7 +311,7 @@ module param_set_writer #(
                     6'd0:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = hierarchy ? 8'h09 : 8'h01; end // vps_id(4)=0, max_sub_m1(3)=0, temp_nest(1)=1
                     6'd1:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = ptl_high; end // PTL[95:64]
                     6'd2:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = ptl_mid; end // PTL[63:32]
-                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = (full_height || bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
+                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = (rdpcm || full_height || bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
                     6'd4:  begin next_cmd_type=CMD_BITS; next_cmd_nbits=hierarchy ? 17 : 1; next_cmd_val=1; end // sub-layer PTL flags and ue(0)
                     6'd5: begin
                         next_cmd_type = CMD_UE;
@@ -381,7 +385,12 @@ module param_set_writer #(
                     6'd44: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // vui_num_ticks_poc_diff_one_minus1 = 0
                     6'd45: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // vui_hrd_parameters_present_flag = 0
                     6'd46: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // bitstream_restriction_flag = 0
-                    6'd47: begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd1;  next_cmd_val = 32'd0; end // sps_extension_present_flag = 0
+                    6'd47: begin
+                        next_cmd_type = CMD_BITS;
+                        next_cmd_nbits = rdpcm ? 6'd18 : 6'd1;
+                        // SPS extension present, range extension, implicit and explicit RDPCM.
+                        next_cmd_val = rdpcm ? {14'd0,1'b1,8'h80,9'b001100000} : 32'd0;
+                    end
                     default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end
                 endcase
             end

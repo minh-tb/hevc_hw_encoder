@@ -536,6 +536,38 @@ module tb_b_frame_encoder;
     // coordinates separately from all writes accepted by frame_store.
     // Count completed reconstruction transactions, including matching
     // upper/lower transform pairs. A launch alone is insufficient.
+    // Count only accepted coefficient payloads, never an RQT trial or header.
+    integer implicit_bypass=0, implicit_skip=0, explicit_bypass=0, explicit_skip=0;
+    integer rdpcm_h=0, rdpcm_v=0, rdpcm_off=0, rdpcm_dirs=0;
+    integer skip_trials=0, skip_wins=0, eligible_inter=0;
+    reg [3:0] implicit_sizes=0;
+    always @(posedge clk) if (rst_n && act_format[4]) begin
+        if (uut.skip_trial_start) skip_trials<=skip_trials+1;
+        if (uut.skip_trial_done && uut.prefer_directional) skip_wins<=skip_wins+1;
+        if (uut.u_cabac_enc_top.u_sc.bin_valid && uut.u_cabac_enc_top.cu_bin_rdy) begin
+            if (uut.u_cabac_enc_top.u_sc.state == uut.u_cabac_enc_top.u_sc.S_RDPCM_DIR)
+                rdpcm_dirs <= rdpcm_dirs+1;
+            if (uut.u_cabac_enc_top.u_sc.state == uut.u_cabac_enc_top.u_sc.S_LAST_X_PRE &&
+                uut.u_cabac_enc_top.u_sc.pfx_cnt == 0 && (uut.cabac_bypass || uut.cabac_cur_ts)) begin
+                if (!uut.cabac_cu_is_intra) eligible_inter<=eligible_inter+1;
+                if (uut.cabac_cur_rdpcm == 0) begin
+                    if (!uut.cabac_cu_is_intra) rdpcm_off<=rdpcm_off+1;
+                end else begin
+                    if (uut.u_cabac_enc_top.u_sc.eff_sdh_en) $fatal(1,"RDPCM sign hiding");
+                    if (uut.cabac_cur_rdpcm == 1) rdpcm_h<=rdpcm_h+1;
+                    else rdpcm_v<=rdpcm_v+1;
+                    if (uut.cabac_cu_is_intra) begin
+                        if (uut.cabac_bypass) begin
+                            implicit_bypass<=implicit_bypass+1;
+                            implicit_sizes[uut.cabac_cur_tu_l2-2]<=1'b1;
+                        end else implicit_skip<=implicit_skip+1;
+                    end else if (uut.cabac_bypass) explicit_bypass<=explicit_bypass+1;
+                    else explicit_skip<=explicit_skip+1;
+                end
+            end
+        end
+    end
+
     integer dual_tus, full_tus;
     reg upper_pending;
     reg [1:0] upper_comp;
@@ -724,7 +756,7 @@ module tb_b_frame_encoder;
     initial begin
         if (!$value$plusargs("FORMAT=%h", act_format)) act_format = 8'h05;
         if ((!EXTENDED && act_format != 5) ||
-            (act_format[7:4] != 0 || act_format[3:2] == 3))
+            (act_format[7:5] != 0 || act_format[3:2] == 3))
             $fatal(1, "Unsupported video format %h", act_format);
         sample_depth = 8 + 2 * act_format[3:2];
         if (!$value$plusargs("ACTIVE_W=%d", act_w)) act_w = TB_WIDTH[11:0];
@@ -1109,7 +1141,14 @@ module tb_b_frame_encoder;
     integer fd_hw, h_f, h_i;
     always @(posedge clk) begin
         if (encode_done) begin
-                if (act_format[1]) begin
+                if (act_format[4]) begin
+                $display("RDPCM intra_bypass=%0d intra_ts=%0d inter_bypass=%0d inter_ts=%0d hor=%0d ver=%0d sizes=%0h off=%0d dirs=%0d trials=%0d wins=%0d",
+                    implicit_bypass,implicit_skip,explicit_bypass,explicit_skip,rdpcm_h,rdpcm_v,
+                    implicit_sizes,rdpcm_off,rdpcm_dirs,skip_trials,skip_wins);
+                if (explicit_bypass+explicit_skip!=rdpcm_dirs || eligible_inter!=rdpcm_off+rdpcm_dirs)
+                    $fatal(1,"Inconsistent explicit RDPCM syntax");
+            end
+            if (act_format[1]) begin
                     if (upper_pending) $fatal(1,"Missing bottom TU at end");
                     $display("CHROMA dual_422=%0d full_444=%0d",dual_tus,full_tus);
                 end

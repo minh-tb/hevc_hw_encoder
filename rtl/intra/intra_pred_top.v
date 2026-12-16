@@ -44,6 +44,7 @@ module intra_pred_top #(parameter PIXEL_WIDTH = 10) (
     input  wire [2:0]   pu_size_log2,       // 2=4×4 .. 5=32×32
     input  wire [5:0]   intra_mode,         // 0=Planar, 1=DC, 2..34=Angular
     input  wire         chroma_444,
+    input  wire         disable_angular_edge,
     input  wire         is_luma,            // 1=luma, 0=chroma
 
     // Raw reference samples input (from CTU neighbor buffer)
@@ -69,17 +70,19 @@ module intra_pred_top #(parameter PIXEL_WIDTH = 10) (
     //-------------------------------------------------------------------------
     reg [2:0] pu_size_log2_r;
     reg [5:0] intra_mode_r;
-    reg       is_luma_r;
+    reg       is_luma_r, disable_edge_r;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pu_size_log2_r <= 3'd2;
             intra_mode_r   <= 6'd0;
             is_luma_r      <= 1'b1;
+            disable_edge_r <= 1'b0;
         end else if (ref_valid && ref_ready && (ref_idx == 8'd0)) begin
             pu_size_log2_r <= pu_size_log2;
             intra_mode_r   <= intra_mode;
             is_luma_r      <= is_luma;
+            disable_edge_r <= disable_angular_edge === 1'b1;
         end
     end
 
@@ -223,7 +226,7 @@ module intra_pred_top #(parameter PIXEL_WIDTH = 10) (
         .rst_n          (rst_n),
         .pu_size_log2   (pu_size_log2_r),
         .intra_mode     (intra_mode_r),
-        .is_luma        (is_luma_r),
+        .is_luma        (is_luma_r && !disable_edge_r),
         .in_valid       (filt_valid_ang),
         .in_ready       (filt_ready_ang),
         .in_sample      (filt_sample),

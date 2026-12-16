@@ -1,12 +1,12 @@
 //=============================================================================
 // ctx_model_store.v
-// HEVC CABAC Context Model Store — 186 contexts, 7-bit state each
+// HEVC CABAC Context Model Store — 186 Main10 or 190 RExt contexts, 7 bits each
 //
 // Mapped from HM source:
 //   TLibCommon/ContextModel.h       :: ContextModel class, m_ucState
 //   TLibCommon/ContextModel.cpp     :: init(), update()
 //                                      m_aucNextStateMPS[64], m_aucNextStateLPS[64]
-//   TLibCommon/ContextTables.h      :: INIT_* tables (186 × 3 slice-type initValues)
+//   TLibCommon/ContextTables.h      :: INIT_* tables (Main10 and explicit RDPCM)
 //   TLibCommon/ContextModel3DBuffer :: initBuffer() slice-init sequencer
 //
 // HEVC CABAC state encoding (HM m_ucState convention):
@@ -60,8 +60,8 @@
 //   146 indices statically referenced by syntax_* across [0..182])
 //
 // Architecture:
-//   - 186 × 7-bit state registers (1,302 state bits; FFs or LUTRAM block)
-//   - Init sequencer: 186-cycle reset on slice_init pulse
+//   - N_CTX × 7-bit state registers
+//   - Init sequencer: N_CTX-cycle reset on slice_init pulse
 //   - Init formula computed in RTL (supports any QP via qp_in port)
 //   - Read port:  combinational, zero latency (bin_encoder critical path)
 //   - Update port: single-cycle write-back (from bin_encoder each bin)
@@ -97,7 +97,7 @@ module ctx_model_store #(
     input  wire                  upd_bin,      // the bin value just coded
 
     // ── Status ───────────────────────────────────────────────────────────
-    output reg                   init_busy     // high during 186-cycle init sequence
+    output reg                   init_busy     // high during context initialization
 );
 
     // =========================================================================
@@ -185,7 +185,7 @@ module ctx_model_store #(
     endfunction
 
     // =========================================================================
-    // Context model state SRAM — 186 × 7-bit
+    // Context model state SRAM — N_CTX × 7-bit
     // (1,302 state bits; small enough to be registers, infers LUTRAM in FPGA targets)
     // =========================================================================
     reg [CTX_W-1:0] ctx_mem [0:N_CTX-1];
@@ -198,7 +198,7 @@ module ctx_model_store #(
 
     // =========================================================================
     // Init sequencer — writes computed initial state for one context per cycle
-    // Runs for exactly N_CTX=186 cycles after slice_init pulse
+    // Runs for exactly N_CTX cycles after slice_init pulse
     // init_busy blocks all updates during this window
     // =========================================================================
     reg [CTX_ID_W-1:0] init_cnt;

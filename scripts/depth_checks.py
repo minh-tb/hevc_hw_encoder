@@ -119,6 +119,15 @@ def fixture(case, depth, directory, mono=False, chroma=1):
                         value = ((61*x + 127*y + 823*plane + 79*poc) & 4095) >> (12-depth)
                         if case.name == "exact":
                             value = peak * ((x ^ y) & 1)
+                        elif case.pattern in ("stripe", "fine", "medium"):
+                            cell = 8 if case.pattern == "medium" else 16
+                            a, b = (x, y) if (x*sx//cell + y*sy//cell) % 2 == 0 else (y, x)
+                            if case.pattern == "stripe":
+                                value = 36 + (a*97+11) % 155 + 16*((poc+b//4) % 2)
+                            else:
+                                spacing = 16 if case.pattern == "medium" else 4
+                                value = 14 + (a*47 + 12*(b//spacing) + plane*25) % 183
+                            value <<= depth - 8
                         elif case.pattern == "split":
                             value = rng.randrange(peak+1) if x*sx < case.width//2 else peak//2
                         stream.write(f"{value:03x}\n")
@@ -126,8 +135,8 @@ def fixture(case, depth, directory, mono=False, chroma=1):
     return source
 
 
-def check_headers(data, depth, case, chroma=1):
-    expected = 4 if chroma != 1 else {8: 1, 10: 2, 12: 4}[depth]
+def check_headers(data, depth, case, chroma=1, *, rdpcm=False):
+    expected = 4 if rdpcm or chroma != 1 else {8: 1, 10: 2, 12: 4}[depth]
     seen = set()
     for nal in re.split(rb"\x00\x00\x00?\x01", data):
         if len(nal) < 3:
@@ -148,16 +157,16 @@ def check_headers(data, depth, case, chroma=1):
         require(bits.u(32) & (1 << (31-expected)), "missing profile compatibility")
         bits.u(4)
         constraints = 0b100110001 if depth == 12 else 0
-        if chroma == 0:
+        if rdpcm or chroma == 3:
+            constraints = {8: 0b111000001, 10: 0b110000001, 12: 0b100000001}[depth]
+        elif chroma == 0:
             constraints = {8: 0b111111001, 10: 0b110111001, 12: 0b100111001}[depth]
         elif chroma == 2:  # Main 4:2:2 10 also covers 8-bit input.
             constraints = 0b100100001 if depth == 12 else 0b110100001
-        elif chroma == 3:
-            constraints = {8: 0b111000001, 10: 0b110000001, 12: 0b100000001}[depth]
         require(bits.u(9) == constraints, "constraint flags")
         bits.u(35)
         level = bits.u(8)
-        if chroma != 1 or depth != 10:
+        if rdpcm or chroma != 1 or depth != 10:
             require(level == 153, "level")
         if sublayers:
             require(bits.u(16) == 0, "unexpected sub-layer PTL overrides")
@@ -195,7 +204,7 @@ def check_mono(decoder_log, log, case):
     return coverage
 
 
-def run_case(sim, root, depth, case, chroma=1, decoder=TAPP_DEC):
+def run_case(sim, root, depth, case, chroma=1, decoder=TAPP_DEC, *, rdpcm=False):
     mono = chroma == 0
     exe, env = sim
     name = f"{case.name}_{depth}"
@@ -205,14 +214,14 @@ def run_case(sim, root, depth, case, chroma=1, decoder=TAPP_DEC):
                      "hw_recon.yuv", "hw_recon_pre.yuv", "decoded.yuv", "decoder.log"):
         (directory / filename).unlink(missing_ok=True)
     source = fixture(case, depth, directory, mono, chroma)
-    code = chroma + 4 * ((depth - 8)//2)
+    code = chroma + 4 * ((depth - 8)//2) + 16 * rdpcm
     args = [exe, f"+FORMAT={code:x}", f"+ACTIVE_W={case.width}", f"+ACTIVE_H={case.height}",
             f"+FRAMES={case.frames}", f"+QP={case.qp}", "+RT_FAST=0", *case.plusargs(),
             *(f"+HEX_{c.upper()}=in_{c}.hex" for c in ("y" if mono else "yuv")),
             "+OUT_BIN=str_b_frame.bin", "+OUT_YUV=hw_recon.yuv", "+OUT_PRE_YUV=hw_recon_pre.yuv"]
     run_cmd(directory, args, directory / "rtl.log", env)
     data, log = check_encode(directory)
-    check_headers(data, depth, case, chroma)
+    check_headers(data, depth, case, chroma, rdpcm=rdpcm)
     run_cmd(directory, [decoder, "-b", "str_b_frame.bin", "-o", "decoded.yuv", "-d", depth],
             directory / "decoder.log")
     check_decoder(directory, case.frames)

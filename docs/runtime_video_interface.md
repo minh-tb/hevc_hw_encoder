@@ -11,8 +11,8 @@ The two catalog cores use one RTL tree. Version 1.0 uses `hevc_encoder_axi_top` 
 
 | v2 address | Reset | Meaning |
 | --- | --- | --- |
-| `0x50` | `0x05` | Bits 1–0 select monochrome, 4:2:0, 4:2:2 or 4:4:4. Bits 3–2 select 8, 10, 12 or invalid. Tool bits 7–4 are disabled at this stage. |
-| `0x54` | `0x0FFF` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
+| `0x50` | `0x05` | Bits 1–0 select monochrome, 4:2:0, 4:2:2 or 4:4:4. Bits 3–2 select 8, 10, 12 or invalid. Bit 4 enables both implicit intra and explicit inter RDPCM. Leave bits 7–5 clear. |
+| `0x54` | `0x1FFF` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
 | `0x58` | `0` | Bits 0–7 indicate unsupported format, unsupported tools, framing or padding, DDR address bounds, read response, write response, capacity overflow, and a format write while busy. |
 
 Version 1.0 reads zero at the three extension addresses and ignores their writes. The existing registers through `0x4C` retain their original layout.
@@ -26,17 +26,25 @@ Version 1.0 reads zero at the three extension addresses and ignores their writes
 | 4:2:2 | `0x02` | `0x06` | `0x0A` | W/2 × H | 2 × 1 |
 | 4:4:4 | `0x03` | `0x07` | `0x0B` | W × H | 1 × 1 |
 
-For 4:2:2 at 8 or 10 bits the stream signals Main 4:2:2 10. At 12 bits it signals Main 4:2:2 12. The 4:4:4 profiles signal the selected depth and use a single coding tree with `separate_colour_plane_flag = 0`. Both color formats use profile ID 4.
+With RDPCM off, 4:2:2 at 8 or 10 bits signals Main 4:2:2 10. At 12 bits it signals Main 4:2:2 12. The 4:4:4 profiles signal the selected depth and use a single coding tree with `separate_colour_plane_flag = 0`. Both color formats use profile ID 4.
 
 ## Runtime bit depth
 
-The v2 wrapper uses one 12-bit sample path. Set the depth before START and keep it fixed for the sequence. For 4:2:0 the encoder signals Main for 8 bits, Main 10 for 10 bits and Main 12 (profile 4) for 12 bits. Extended precision processing stays off. RDPCM and cross-component prediction remain disabled.
+The v2 wrapper uses one 12-bit sample path. Set the depth before START and keep it fixed for the sequence. For 4:2:0 with RDPCM off the encoder signals Main for 8 bits, Main 10 for 10 bits and Main 12 (profile 4) for 12 bits. Extended precision processing and cross-component prediction stay off.
 
 The luma QP register accepts 0 through 51. The transform uses a seven-bit internal QP after adding 0, 12 or 24 according to bit depth. The encoder adds the chroma offsets before applying the bit-depth bias. The 4:2:0 quantizer uses the nonlinear chroma table. For 4:2:2 and 4:4:4 the mapped value is `min(qPi, 51)`. All DPB samples occupy 16 bits, even at 8 bits. For planar verification files only, use one byte per 8-bit sample or two little-endian bytes per 10- or 12-bit sample.
 
+## Residual DPCM
+
+On v2, check `0x54[12]` and OR `0x10` into any format in the table before START. This enables both RDPCM flags for the sequence. For example, `0x15` keeps the default 4:2:0 10-bit input and enables RDPCM. Return to `0x05` for Main 10.
+
+RDPCM requires the Main 4:4:4 family of range extension profiles (profile ID 4) at the selected depth. This applies to all four input formats. The chroma format in the SPS and the DDR plane dimensions still match the selected input. A decoder limited to Main 10 cannot be assumed to support this profile.
+
+Intra blocks with horizontal or vertical prediction use implicit RDPCM for 4×4 transform skip and for transquant bypass at 4×4 through 32×32. Eligible inter blocks signal whether to use RDPCM and, when active, the direction. The skip path feeds reconstructed residuals back into the predictor. Its extra cycles depend on the number of directional trials.
+
 ## Monochrome
 
-At all three depths the monochrome profiles use profile ID 4 with the matching bit depth and monochrome constraints. The encoder writes one Y plane, sends one checksum and omits chroma prediction, chroma CBFs, chroma SAO and chroma weighting syntax. I_PCM emits only Y samples. The DPB has no Cb or Cr region. The source reorder buffer keeps the same fixed CTU allocation with both unused lanes zeroed.
+With RDPCM off, the monochrome profiles use profile ID 4 with the matching bit depth and monochrome constraints. The encoder writes one Y plane, sends one checksum and omits chroma prediction, chroma CBFs, chroma SAO and chroma weighting syntax. I_PCM emits only Y samples. The DPB has no Cb or Cr region. The source reorder buffer keeps the same fixed CTU allocation with both unused lanes zeroed.
 
 Set the format before programming the right and bottom crop at `0x2C`. The CSR takes pixel offsets. For an axis with a crop unit of two, the low bit reads back as zero. Rewrite the crop on a format change if its intended display window changes.
 
@@ -95,6 +103,8 @@ foreach ($format in '422','444') {
 }
 python -B scripts/depth_checks.py --chroma 444 --switch-only --build-dir $build
 if ($LASTEXITCODE) { throw 'Chroma transitions failed' }
+python -B scripts/rdpcm_checks.py --build-dir $build
+if ($LASTEXITCODE) { throw 'RDPCM checks failed' }
 foreach ($version in 'v1','v2') {
     $flags = @()
     if ($version -eq 'v2') { $flags += '--extended' }

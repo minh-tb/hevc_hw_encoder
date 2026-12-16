@@ -108,7 +108,7 @@ module tb_entropy_chain;
         .COEFF_W  (COEFF_W),
         .MVD_W    (MVD_W),
         .N_COEFF  (N_COEFF)
-    ) dut (.*);
+    ) dut (.rdpcm_enabled(1'b0),.rdpcm_mode(2'd0),.tq_bypass(1'b0),.*);
 
     // =========================================================================
     // Clock & Reset

@@ -45,7 +45,8 @@
 module fwd_quant #(
     // Set when QP, component and offsets are stable at least one cycle
     // before in_valid. Direct stream users may change QP on every beat.
-    parameter PREPARE_TU_SCALE = 0
+    parameter PREPARE_TU_SCALE = 0,
+    parameter HALF_ROUND = 0
 ) (
     input  wire scaling_en,
     input  wire [7:0] weight,
@@ -139,7 +140,8 @@ module fwd_quant #(
     // qbits can reach 27 (14+8+5), requiring offset_base to be 27-bit
     //-------------------------------------------------------------------------
     wire [7:0]  dz_const = is_intra ? 8'd171 : 8'd85;
-    wire [26:0] offset   = (qbits >= 5'd9) ? ({19'd0, dz_const} << (qbits - 5'd9))
+    wire [26:0] offset   = HALF_ROUND ? (27'd1 << (qbits - 1'b1)) :
+                            (qbits >= 5'd9) ? ({19'd0, dz_const} << (qbits - 5'd9))
                                            : ({19'd0, dz_const} >> (5'd9 - qbits));
 
     //-------------------------------------------------------------------------

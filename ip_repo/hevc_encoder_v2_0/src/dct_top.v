@@ -44,6 +44,7 @@ module dct_top #(
     input  wire [2:0]   tu_size_log2,       // 2=4x4, 3=8x8, 4=16x16, 5=32x32
     input  wire         is_dst7,
     input  wire         tq_bypass,
+    input  wire [1:0]   rdpcm_mode,        // streamed bypass and inverse skip
     input  wire         is_ts,              // X/Z-safe 4x4 Transform Skip bypass
 
     // Input — max 32x32, smaller TUs packed in top-left (legacy STREAM_IO==0)
@@ -408,6 +409,7 @@ module dct_top #(
 
         // 4x4 Transform Skip streaming read/write state
         reg       ts_mode_r;
+        reg [1:0] rdpcm_r;
         reg       ts_rd_active;
         reg [8:0] ts_rd_cnt;
         reg bypass_r;
@@ -467,8 +469,19 @@ module dct_top #(
                                             : (latched_fwd_inv_n ? {dr_p0, drain_col} : {drain_col, dr_p0});
         wire [9:0] out_wr_addr1 = ts_mode_r ? (pair_addr(ts_wr_idx,latched_tu_size_log2) | 10'd1)
                                             : (latched_fwd_inv_n ? {dr_p1, drain_col} : {drain_col, dr_p1});
-        wire signed [15:0] out_wr_data0 = ts_mode_r ? (bypass_r ? stream_in_data0 : ts_calc0) : $signed(drain_vec[dr_p0*16 +: 16]);
-        wire signed [15:0] out_wr_data1 = ts_mode_r ? (bypass_r ? stream_in_data1 : ts_calc1) : $signed(drain_vec[dr_p1*16 +: 16]);
+        wire signed [15:0] plain0 = bypass_r ? stream_in_data0 : ts_calc0;
+        wire signed [15:0] plain1 = bypass_r ? stream_in_data1 : ts_calc1;
+        wire signed [15:0] residual0, residual1;
+        rdpcm_pair u_residual (
+            .clk(clk), .valid(ts_mode_r && ts_pipe_v && |rdpcm_r),
+            .inverse(!latched_fwd_inv_n), .vertical(rdpcm_r[1]),
+            .x(out_wr_addr0[4:0]), .y(out_wr_addr0[9:5]),
+            .a(plain0), .b(plain1), .p(residual0), .q(residual1)
+        );
+        wire signed [15:0] out_wr_data0 = ts_mode_r ? (|rdpcm_r ? residual0 : plain0) :
+                                           $signed(drain_vec[dr_p0*16 +: 16]);
+        wire signed [15:0] out_wr_data1 = ts_mode_r ? (|rdpcm_r ? residual1 : plain1) :
+                                           $signed(drain_vec[dr_p1*16 +: 16]);
 
         always @(posedge clk) begin
             if (out_wr_en) out_buf_ram[out_wr_addr0] <= out_wr_data0;
@@ -565,6 +578,11 @@ module dct_top #(
                             out_cnt              <= 6'd0;
                             st_in_fwd_sel        <= fwd_inv_n;
                             bypass_r<=lossless;
+                            // Forward lossy TS has its own closed-loop quantizer.
+                            case (rdpcm_mode)
+                                1,2: rdpcm_r <= (lossless || !fwd_inv_n) ? rdpcm_mode : 2'd0;
+                                default: rdpcm_r <= 0;
+                            endcase
                             if (eff_is_ts || lossless) begin
                                 ts_mode_r    <= 1'b1;
                                 ts_rd_active <= 1'b1;
