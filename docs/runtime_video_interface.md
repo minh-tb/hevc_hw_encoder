@@ -113,6 +113,8 @@ python -B scripts/rdpcm_checks.py --build-dir $build
 if ($LASTEXITCODE) { throw 'RDPCM checks failed' }
 python -B scripts/ccp_checks.py --build-dir $build
 if ($LASTEXITCODE) { throw 'CCP checks failed' }
+python -B scripts/format_checks.py --build-dir $build
+if ($LASTEXITCODE) { throw 'Runtime format matrix failed' }
 foreach ($version in 'v1','v2') {
     $flags = @()
     if ($version -eq 'v2') { $flags += '--extended' }

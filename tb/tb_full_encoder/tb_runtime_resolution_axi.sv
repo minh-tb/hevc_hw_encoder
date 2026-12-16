@@ -556,6 +556,58 @@ module tb_runtime_resolution_axi;
 
     // Change the runtime format on one live wrapper. Use the same lossily
     // coded ramp as the standalone depth tests, including picture hashes.
+    // Exercise illegal STARTs with a valid resolution, crop and layout so
+    // the format byte is the only possible rejection source.
+    reg rejecting_format = 0;
+    reg matrix_active = 0;
+    reg [7:0] format_order [0:163];
+    integer entry, accepted_samples = 0, frame_starts = 0, ctu_ends = 0;
+    always @(posedge clk) begin
+        if (rejecting_format && (s_axis_video_tready || m_axis_bitstream_tvalid ||
+            m_axi_mem_awvalid || m_axi_mem_arvalid || m_axi_mem_wvalid || irq))
+            $fatal(1,"I/O on invalid START");
+        if (matrix_active) begin
+            if (!rst_n) $fatal(1,"Reset inside format matrix");
+            if (s_axis_video_tready && s_axis_video_tvalid) begin
+                accepted_samples <= accepted_samples+1;
+                if (s_axis_video_tuser) frame_starts <= frame_starts+1;
+                if (s_axis_video_tlast) ctu_ends <= ctu_ends+1;
+            end
+        end
+    end
+
+    task check_invalid_formats;
+        integer code, rejected;
+        reg [1:0] faults;
+        begin
+            axi_write(12'h04c,32'h0040_0040);
+            axi_write(12'h02c,0);
+            axi_write(12'h044,0);
+            axi_write(12'h040,0);
+            rejected=0;
+            rejecting_format=1;
+            for (code=0;code<256;code=code+1) begin
+                faults[0]=code[3:2]==3;
+                faults[1]=code[7:6]!=0 || (code[5] && code[1:0]!=3);
+                axi_write(12'h050,code);
+                expect_csr(12'h050,code);
+                if (|faults) begin
+                    axi_write(12'h000,5);
+                    expect_csr(12'h004,4);
+                    expect_csr(12'h048,1);
+                    expect_csr(12'h058,{30'd0,faults});
+                    axi_write(12'h058,{30'd0,faults});
+                    expect_csr(12'h058,0);
+                    rejected=rejected+1;
+                end
+            end
+            rejecting_format=0;
+            if (rejected!=226) $fatal(1,"wrong reject count");
+            $display("PASS AXI rejected %0d invalid format bytes",rejected);
+            axi_write(12'h050,5);
+        end
+    endtask
+
     task run_depth(input integer seq, input [7:0] fmt);
         reg [8*64-1:0] y_path, u_path, v_path, bin_path;
         begin
@@ -602,7 +654,27 @@ module tb_runtime_resolution_axi;
         check_invalid(16'd128,  16'd128,  12'd128, 12'd0, 32'h0000_0000, "crop_r_ge_width");
         check_invalid(16'd256,  16'd256,  12'd0,   12'd0, 32'h0001_0000, "tile_cols_2_at_256");
 
-        if ($test$plusargs("CHROMA_SWITCH")) begin
+        if ($test$plusargs("FORMAT_REJECT")) begin
+            if (!EXTENDED) $fatal(1,"Format validation requires v2");
+            check_invalid_formats();
+            $finish;
+        end else if ($test$plusargs("FORMAT_MATRIX")) begin
+            if (!EXTENDED) $fatal(1,"Format switching requires v2");
+            check_invalid_formats();
+            $readmemh("formats.hex",format_order);
+            matrix_active=1;
+            for (entry=0;entry<164;entry=entry+1) begin
+                run_depth(entry+1,format_order[entry]);
+                if (accepted_samples != (entry+1)*4096 || frame_starts!=entry+1 || ctu_ends!=entry+1)
+                    $fatal(1,"Sequence %0d input framing",entry+1);
+                expect_csr(12'h048,0);
+                $display("FORMAT seq=%0d code=%02x samples=4096",entry+1,format_order[entry]);
+                $fflush();
+            end
+            expect_csr(12'h050,5);
+            $display("PASS AXI format matrix without reset");
+            $finish;
+        end else if ($test$plusargs("CHROMA_SWITCH")) begin
             if (!EXTENDED) $fatal(1, "Runtime chroma requires the extended wrapper");
             run_depth(1, 8'h0b);
             run_depth(2, 8'h02);
