@@ -56,6 +56,7 @@ module syntax_pred #(
     parameter MAX_REF  = 1      // max reference frames per list (1 = no ref_idx syntax coded)
 )(
     input  wire                  clk,
+    input  wire                  monochrome,
     input  wire                  rst_n,
 
     // ── Prediction encoding request ───────────────────────────────────────
@@ -908,7 +909,7 @@ module syntax_pred #(
                             nxn_k <= nxn_k + 2'd1;
                             state <= nxn_prev_r[nxn_k + 2'd1] ? S_INTRA_MPM : S_INTRA_REM;
                         end else begin
-                            state <= S_INTRA_CHROMA;
+                            state <= (monochrome === 1'b1) ? S_DONE : S_INTRA_CHROMA;
                         end
                     end
                 end
@@ -922,7 +923,7 @@ module syntax_pred #(
                             nxn_k <= nxn_k + 2'd1;
                             state <= nxn_prev_r[nxn_k + 2'd1] ? S_INTRA_MPM : S_INTRA_REM;
                         end else begin
-                            state <= S_INTRA_CHROMA;
+                            state <= (monochrome === 1'b1) ? S_DONE : S_INTRA_CHROMA;
                         end
                     end else begin
                         eg_symbol <= eg_symbol + 1;

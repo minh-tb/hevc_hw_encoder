@@ -20,6 +20,7 @@ module deblock_top #(
 ) (
     input  wire         clk,
     input  wire [1:0] depth_code,
+    input wire monochrome,
     input  wire         rst_n,
 
     //=========================================================================
@@ -133,6 +134,7 @@ module deblock_top #(
     output wire [7:0]     motion_p_idx, motion_q_idx,
     input  wire [72:0]    motion_p, motion_q
 );
+    wire mono = (monochrome === 1'b1);
 
 
     //-------------------------------------------------------------------------
@@ -776,7 +778,7 @@ module deblock_top #(
                     end
                 end
                 S_NEXT_PASS: begin
-                    if (pass == PASS_CR_HORIZ) begin
+                    if (pass == PASS_CR_HORIZ || (mono && pass == PASS_LUMA_HORIZ)) begin
                         state <= S_DONE;
                     end else if (next_start_edge > next_max_edge_stage) begin
                         pass <= next_pass;

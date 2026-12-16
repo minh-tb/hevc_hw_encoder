@@ -245,9 +245,12 @@ module hevc_encoder_axi_top #(
     wire [15:0] eff_active_h = (reg_active_height == 16'd0) ? FRAME_HEIGHT[15:0] : reg_active_height;
     wire invalid_res  = (eff_active_w < 16'd16) || (eff_active_w > FRAME_WIDTH[15:0])  || (eff_active_w[2:0] != 3'd0) ||
                         (eff_active_h < 16'd16) || (eff_active_h > FRAME_HEIGHT[15:0]) || (eff_active_h[2:0] != 3'd0);
-    wire invalid_crop = ({4'd0, reg_crop_right_px} >= eff_active_w) || ({4'd0, reg_crop_bottom_px} >= eff_active_h);
     wire invalid_grid = ({tile_columns, 8'd0} > {1'b0, eff_active_w}) || ({2'd0, tile_rows, 6'd0} > {1'b0, eff_active_h});
     wire [7:0] reg_format, reg_ext_status;
+    wire mono_crop = EXTENDED_PROFILE_EN && reg_format[1:0] == 0;
+    wire [11:0] crop_right = {reg_crop_right_px[11:1], mono_crop && reg_crop_right_px[0]};
+    wire [11:0] crop_bottom = {reg_crop_bottom_px[11:1], mono_crop && reg_crop_bottom_px[0]};
+    wire invalid_crop = ({4'd0, crop_right} >= eff_active_w) || ({4'd0, crop_bottom} >= eff_active_h);
     wire [15:0] format_capabilities;
     wire invalid_format, segment_overflow;
     wire [32:0] active_memory_end;
@@ -451,10 +454,10 @@ module hevc_encoder_axi_top #(
                             reg_cu64_skip_en       <= s_axi_lite_wdata[29];
                         end
                     end
-                    4'hB: begin // 0x2C: Conformance Crop Window (even pixels; [11:0]=right, [27:16]=bottom)
-                        if (s_axi_lite_wstrb[0]) reg_crop_right_px[7:0]  <= {s_axi_lite_wdata[7:1], 1'b0};
+                    4'hB: begin // 0x2C: Conformance Crop Window (even for 4:2:0; [11:0]=right, [27:16]=bottom)
+                        if (s_axi_lite_wstrb[0]) reg_crop_right_px[7:0]  <= {s_axi_lite_wdata[7:1], mono_crop && s_axi_lite_wdata[0]};
                         if (s_axi_lite_wstrb[1]) reg_crop_right_px[11:8] <= s_axi_lite_wdata[11:8];
-                        if (s_axi_lite_wstrb[2]) reg_crop_bottom_px[7:0] <= {s_axi_lite_wdata[23:17], 1'b0};
+                        if (s_axi_lite_wstrb[2]) reg_crop_bottom_px[7:0] <= {s_axi_lite_wdata[23:17], mono_crop && s_axi_lite_wdata[16]};
                         if (s_axi_lite_wstrb[3]) reg_crop_bottom_px[11:8]<= s_axi_lite_wdata[27:24];
                     end
                     4'hE: if (!reg_busy && !encode_start_pulse && s_axi_lite_wstrb[0]) begin
@@ -568,7 +571,7 @@ module hevc_encoder_axi_top #(
                     4'h8: axi_rdata <= {FRAME_WIDTH[15:0], FRAME_HEIGHT[15:0]};
                     4'h9: axi_rdata <= {16'd0, status_vbv_fullness_pct}; // 0x24: VBV Fullness Pct
                     4'hA: axi_rdata <= {2'd0, reg_cu64_skip_en, reg_bup_rdo_en, reg_amp_en, reg_sub_pu_en, reg_rqt_max_depth, reg_intra_nxn_en, reg_rqt_en, reg_slice_chroma_qp_en, reg_aq_strength, reg_aq_en, reg_ts_en, reg_db_tc_offset_div2, reg_db_beta_offset_div2, reg_rdoq_en, reg_sdh_en, reg_rt_fast_mode, reg_db_ctrl_en, reg_mvd_l1_zero, reg_sei_hash_enable, reg_vui_enable, reg_aud_enable}; // 0x28
-                    4'hB: axi_rdata <= {4'd0, reg_crop_bottom_px, 4'd0, reg_crop_right_px};          // 0x2C: CROP_WINDOW
+                    4'hB: axi_rdata <= {4'd0, crop_bottom, 4'd0, crop_right};          // 0x2C: CROP_WINDOW
                     4'hD: axi_rdata <= reg_pred_scaling_tools;
                     4'hE: axi_rdata <= {18'd0,sl_mode,sl_error,sl_complete,sl_count};
                     4'hC: axi_rdata <= {3'd0, reg_slice_cr_qp_offset, 3'd0, reg_slice_cb_qp_offset, 3'd0, reg_pps_cr_qp_offset, 3'd0, reg_pps_cb_qp_offset}; // 0x30: CHROMA_QP_OFFSETS
@@ -852,8 +855,8 @@ module hevc_encoder_axi_top #(
         .cfg_slice_cr_qp_offset  (reg_slice_cr_qp_offset),
 
         // Active picture and conformance window
-        .cfg_crop_right_px       (reg_crop_right_px),
-        .cfg_crop_bottom_px      (reg_crop_bottom_px),
+        .cfg_crop_right_px       (crop_right),
+        .cfg_crop_bottom_px      (crop_bottom),
         .cfg_frame_width         (eff_active_w[11:0]),
         .cfg_frame_height        (eff_active_h[11:0])
     );

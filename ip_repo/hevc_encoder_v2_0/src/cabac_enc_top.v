@@ -55,6 +55,7 @@ module cabac_enc_top #(
     input  wire        pcm_valid,pcm_raw,
     input  wire [PIXEL_WIDTH-1:0] pcm_payload,
     input  wire [1:0] depth_code,
+    input wire monochrome,
     output wire [31:0] picture_bins,
     input  wire        arithmetic_restart,
     input  wire        context_restart,
@@ -182,6 +183,7 @@ module cabac_enc_top #(
     output wire        enc_busy,       // 1 while any syntax element being encoded
     output wire        ctx_init_busy   // 1 during 186-cycle context initialization
 );
+    wire mono = (monochrome === 1'b1);
 
     // =========================================================================
     // ctx_model_store
@@ -449,6 +451,7 @@ module cabac_enc_top #(
     // synthesis translate_on
 
     syntax_pred #(.CTX_ID_W(CTX_ID_W), .MVD_W(MVD_W)) u_sp (
+        .monochrome(mono),
         .clk         (clk),
         .rst_n       (rst_n),
         .pred_valid       (pred_req),
@@ -548,7 +551,7 @@ module cabac_enc_top #(
     wire [CTX_ID_W-1:0] ss_ctx_id;
 
     syntax_sao #(.CTX_ID_W(CTX_ID_W)) u_ssao (
-        .depth_code(depth_code),
+        .depth_code(depth_code),.monochrome(mono),
         .clk        (clk),
         .rst_n      (rst_n),
         .ctu_x      (ctu_x),
@@ -648,7 +651,7 @@ module cabac_enc_top #(
             else if(rc_finished && pcm_state==2) pcm_state<=0;
         end
     end
-    pcm_output #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_pcm(.depth_code(depth_code),.clk(clk),.rst_n(rst_n),.depth(pcm_depth),
+    pcm_output #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_pcm(.depth_code(depth_code),.monochrome(mono),.clk(clk),.rst_n(rst_n),.depth(pcm_depth),
         .start(rc_finished && pcm_state==2),.valid(record_valid && drain_tag==3),
         .pel(drain_data),.take(pcm_take),.active(pcm_active),.ready(byte_ready),
         .byte_valid(pcm_byte_valid),.byte_out(pcm_byte),.restart(pcm_restart));
@@ -693,7 +696,7 @@ module cabac_enc_top #(
         end
     end
 
-    ctu_read_budget u_budget(.depth_code(depth_code),
+    ctu_read_budget u_budget(.depth_code(depth_code),.monochrome(mono),
         .clk(clk),.rst_n(rst_n),.init(slice_init),
         .end_ctu(eff_trm_valid && !pcm_trm),.read_step(read_step),.error(ctu_read_limit_error));
 

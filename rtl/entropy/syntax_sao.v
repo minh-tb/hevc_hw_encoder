@@ -10,6 +10,7 @@ module syntax_sao #(
 )(
     input  wire        clk,
     input  wire [1:0] depth_code,
+    input wire monochrome,
     input  wire        rst_n,
 
     input  wire [5:0]  ctu_x,       // CTU column index
@@ -33,6 +34,7 @@ module syntax_sao #(
     output reg                  bin_is_ep,
     input  wire                 bin_rdy
 );
+    wire mono = (monochrome === 1'b1);
     // At 8 bits, 7 is represented by seven ones, without a stop bit.
     wire short_unary = (depth_code === 2'd0);
 
@@ -177,7 +179,7 @@ module syntax_sao #(
                             bin_ctx_id <= 8'd182;
                             bin_is_ep  <= 1'b0;
                             if (cur_type == 2'd0) begin
-                                if (cur_comp == 2'd0) begin
+                                if (!mono && cur_comp == 2'd0) begin
                                     // Luma is OFF -> next is Cb
                                     cur_comp <= 2'd1;
                                     tr_count <= 5'd0;
@@ -257,7 +259,7 @@ module syntax_sao #(
                         bin_is_ep <= 1'b1;
                         bin_value <= cur_band_pos[4 - fl_count];
                         if (fl_count == 3'd4) begin
-                            if (cur_comp == 2'd0) begin
+                            if (!mono && cur_comp == 2'd0) begin
                                 // Luma done -> Cb codes sao_type_idx_chroma
                                 cur_comp <= 2'd1;
                                 state    <= S_TYPE;
@@ -283,7 +285,7 @@ module syntax_sao #(
                         bin_is_ep <= 1'b1;
                         bin_value <= cur_eo_class[1 - fl_count];
                         if (fl_count == 3'd1) begin
-                            if (cur_comp == 2'd0) begin
+                            if (!mono && cur_comp == 2'd0) begin
                                 cur_comp <= 2'd1;
                                 state    <= S_TYPE;
                                 tr_count <= 5'd0;

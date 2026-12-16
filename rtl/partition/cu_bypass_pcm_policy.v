@@ -11,6 +11,7 @@
 
 module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
     input  wire [1:0]  depth_code,
+    input wire monochrome,
     input  wire        clk,
     input  wire        rst_n,
     input  wire        load,
@@ -41,6 +42,7 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
     output reg  [1:0]  comp
 );
 
+    wire mono = (monochrome === 1'b1);
     (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] lum [0:8191];
     (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cb  [0:2047];
     (* ram_style = "block" *) reg [PIXEL_WIDTH-1:0] cr  [0:2047];
@@ -67,7 +69,7 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
     wire [5:0] limit    = (plane == 2'd0) ? (side - 1'b1) : ((side >> 1) - 1'b1);
     wire [5:0] ax       = ((plane == 2'd0) ? sx : (sx >> 1)) + xx;
     wire [5:0] ay       = ((plane == 2'd0) ? sy : (sy >> 1)) + yy;
-    wire       tail     = (xx == limit) && (yy == limit) && (plane == 2'd2);
+    wire       tail     = (xx == limit) && (yy == limit) && (mono || plane == 2'd2);
 
     always @(posedge clk) begin
         if (load) begin
@@ -175,7 +177,7 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
                         yy <= yy + 6'd1;
                     end else begin
                         yy    <= 6'd0;
-                        plane <= (plane == 2'd2) ? 2'd0 : (plane + 2'd1);
+                        plane <= (mono || plane == 2'd2) ? 2'd0 : (plane + 2'd1);
                     end
                 end
             end
@@ -199,7 +201,8 @@ module cu_bypass_pcm_policy #(parameter PIXEL_WIDTH = 10) (
                         shift <= qp / 6 + 1;
                         lam  <= lambda;
                         // Include flag, termination and alignment budget.
-                        raw_bits    <= ((size == 7'd32) ? 16'd1536 : (size == 7'd16) ? 16'd384 : 16'd96) * sample_depth + 16'd16;
+                        raw_bits    <= (mono ? (size == 32 ? 16'd1024 : size == 16 ? 16'd256 : 16'd64) :
+                                              (size == 32 ? 16'd1536 : size == 16 ? 16'd384 : 16'd96)) * sample_depth + 16'd16;
                         normal_bits <= 16'd12;
                         exact_bits  <= 16'd13;
                         distortion  <= 36'd0;

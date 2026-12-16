@@ -21,6 +21,7 @@ module tb_b_frame_encoder;
     `endif
     localparam PIXEL_WIDTH = EXTENDED ? 12 : 10;
     reg [7:0] act_format;
+    wire mono = act_format[1:0] == 0;
     integer sample_depth;
 
     task automatic write_sample(input integer fd, input [PIXEL_WIDTH-1:0] pel);
@@ -528,6 +529,50 @@ module tb_b_frame_encoder;
     reg [27:0] pending_address;
     reg [255:0] pending_data;
     reg pending_write;
+    // The source reorder and segment regions share the AXI port with the
+    // eight planar picture slots. Count only DPB transfers, and check the
+    // component at the request boundary before addresses lose plane identity.
+    // Neighbor deblocking and SAO can rewrite border pixels. Track unique
+    // coordinates separately from all writes accepted by frame_store.
+    reg mono_seen [0:FRAME_PIXELS_Y-1];
+    integer mono_i, mono_addr;
+    integer mono_samples, mono_writes, mono_reads, mono_write_bytes, mono_frames;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            mono_samples <= 0;
+            mono_writes <= 0;
+            mono_reads <= 0;
+            mono_write_bytes <= 0;
+            mono_frames <= 0;
+        end else if (mono) begin
+            if (uut.ctu_frame_start) begin
+                if (uut.active_slot_stride !== 2*act_pixels_y ||
+                    uut.active_orig_base !== 16*act_pixels_y)
+                    $fatal(1, "Monochrome DPB contains chroma storage");
+                for (mono_i = 0; mono_i < act_pixels_y; mono_i = mono_i + 1)
+                    mono_seen[mono_i] = 0;
+                mono_frames <= mono_frames + 1;
+            end
+            if (uut.tu_valid && uut.tu_ready_signal && uut.tu_comp !== 0)
+                $fatal(1, "Chroma transform in monochrome picture");
+            if (uut.filter_out_valid && uut.filter_out_ready) begin
+                if (uut.filter_out_comp !== 0) $fatal(1, "Chroma DPB write");
+                if (uut.filter_out_x >= act_w_i || uut.filter_out_y >= act_h_i)
+                    $fatal(1, "Monochrome sample outside coded picture");
+                mono_addr = uut.filter_out_y * act_w_i + uut.filter_out_x;
+                if (!mono_seen[mono_addr]) mono_samples <= mono_samples + 1;
+                mono_seen[mono_addr] = 1;
+                mono_writes <= mono_writes + 1;
+            end
+            if (uut.u_frame_store.rd_req_valid && uut.u_frame_store.rd_req_ready &&
+                uut.u_frame_store.rd_comp !== 0) $fatal(1, "Chroma DPB read");
+            if (axi_arvalid && axi_arready && axi_araddr < 16*act_pixels_y)
+                mono_reads <= mono_reads + 1;
+            if (w_active && axi_wvalid && axi_wready && waddr_reg < 16*act_pixels_y)
+                mono_write_bytes <= mono_write_bytes + $countones(axi_wstrb);
+        end
+    end
+
     always @(posedge clk)
         pending_write <= rst_n && w_active && axi_wvalid && axi_wready;
     always @(negedge clk)
@@ -647,7 +692,7 @@ module tb_b_frame_encoder;
     initial begin
         if (!$value$plusargs("FORMAT=%h", act_format)) act_format = 8'h05;
         if ((!EXTENDED && act_format != 5) ||
-            (act_format != 1 && act_format != 5 && act_format != 9))
+            (act_format[7:4] != 0 || act_format[3:2] == 3 || act_format[1:0] > 1))
             $fatal(1, "Unsupported video format %h", act_format);
         sample_depth = 8 + 2 * act_format[3:2];
         if (!$value$plusargs("ACTIVE_W=%d", act_w)) act_w = TB_WIDTH[11:0];
@@ -684,7 +729,7 @@ module tb_b_frame_encoder;
         act_ctus_y     = (act_h + `CTU_SIZE - 1) / `CTU_SIZE;
         act_total_ctus = act_ctus_x * act_ctus_y;
         act_pixels_y   = act_w * act_h;
-        act_pixels_c   = act_cw * act_ch;
+        act_pixels_c = mono ? 0 : act_cw * act_ch;
 
         for (hf_init = 0; hf_init < act_frames; hf_init = hf_init + 1) begin
             for (hi_init = 0; hi_init < act_pixels_y; hi_init = hi_init + 1) begin
@@ -700,8 +745,8 @@ module tb_b_frame_encoder;
         end
 
         $readmemh(str_hex_y, foreman_mem_y, 0, act_frames * act_pixels_y - 1);
-        $readmemh(str_hex_u, foreman_mem_u, 0, act_frames * act_pixels_c - 1);
-        $readmemh(str_hex_v, foreman_mem_v, 0, act_frames * act_pixels_c - 1);
+        if (!mono) $readmemh(str_hex_u, foreman_mem_u, 0, act_frames * act_pixels_c - 1);
+        if (!mono) $readmemh(str_hex_v, foreman_mem_v, 0, act_frames * act_pixels_c - 1);
 
         fd_out = $fopen(str_out_bin, "wb");
         encode_start = 0;
@@ -750,8 +795,8 @@ module tb_b_frame_encoder;
 
                     in_valid   <= 1'b1;
                     in_pixel_y <= foreman_mem_y[f_idx*act_pixels_y + ((fy  < act_h_i) ? fy  : (act_h_i - 1)) * act_w_i + ((fx  < act_w_i) ? fx  : (act_w_i - 1))];
-                    in_pixel_u <= foreman_mem_u[f_idx*act_pixels_c + ((fcy < act_ch)  ? fcy : (act_ch  - 1)) * act_cw  + ((fcx < act_cw)  ? fcx : (act_cw  - 1))];
-                    in_pixel_v <= foreman_mem_v[f_idx*act_pixels_c + ((fcy < act_ch)  ? fcy : (act_ch  - 1)) * act_cw  + ((fcx < act_cw)  ? fcx : (act_cw  - 1))];
+                    in_pixel_u <= mono ? 0 : foreman_mem_u[f_idx*act_pixels_c + ((fcy < act_ch)  ? fcy : (act_ch  - 1)) * act_cw  + ((fcx < act_cw)  ? fcx : (act_cw  - 1))];
+                    in_pixel_v <= mono ? 0 : foreman_mem_v[f_idx*act_pixels_c + ((fcy < act_ch)  ? fcy : (act_ch  - 1)) * act_cw  + ((fcx < act_cw)  ? fcx : (act_cw  - 1))];
                     @(posedge clk);
                     while (!in_ready) @(posedge clk);
                 end
@@ -1034,6 +1079,13 @@ module tb_b_frame_encoder;
     integer fd_hw, h_f, h_i;
     always @(posedge clk) begin
         if (encode_done) begin
+                if (mono) begin
+                    $display("MONO frames=%0d luma=%0d dpb_read_bursts=%0d dpb_write_bytes=%0d writes=%0d chroma=0",
+                             mono_frames, mono_samples, mono_reads, mono_write_bytes, mono_writes);
+                    if (mono_frames != act_frames || mono_samples != act_pixels_y*act_frames ||
+                        mono_write_bytes != 2*mono_writes || !mono_reads)
+                        $fatal(1, "Incomplete monochrome frame or DPB coverage");
+                end
             $display("[%0t] %0dx%0d %0d-Frame Encoding Finished Successfully!", $time, act_w, act_h, act_frames);
             // Write standard Annex B End of Sequence (EOS) NAL unit: 00 00 00 01 48 01
             $fwrite(fd_out, "%c%c%c%c%c%c", 8'h00, 8'h00, 8'h00, 8'h01, 8'h48, 8'h01);

@@ -1,4 +1,4 @@
-module tb_depth_sao;
+module tb_depth_sao #(parameter MONO=0);
     reg clk=0,rst_n=0,start=0,req=0,send=0;
     reg [1:0] depth_code;
     reg [11:0] rec,orig,pixel,neigh;
@@ -26,7 +26,7 @@ module tb_depth_sao;
     sao_edge_offset #(.PIXEL_WIDTH(12)) edge_unit(.clk(clk),.rst_n(rst_n),.depth_code(depth_code),
         .edge_type(2'd0),.offset({-magnitude,15'b0,magnitude}),.in_valid(send),.pixel_in(pixel),
         .neigh0(neigh),.neigh1(neigh),.in_last(1'b1),.out_valid(ev),.out_ready(1'b1),.pixel_out(eo));
-    syntax_sao writer(.clk(clk),.rst_n(rst_n),.depth_code(depth_code),.ctu_x(6'd0),.ctu_y(6'd0),
+    syntax_sao writer(.monochrome(MONO != 0),.clk(clk),.rst_n(rst_n),.depth_code(depth_code),.ctu_x(6'd0),.ctu_y(6'd0),
         .sao_req(req),.sao_done(sao_done),.sao_type(6'd2),.eo_class(6'd0),.eo_offset(75'd0),
         .band_pos(15'd0),.bo_offset({55'd0,magnitude}),.sao_merge_left(1'b0),.sao_merge_up(1'b0),
         .bin_valid(bin_valid),.bin_value(bin_value),.bin_rdy(ready));
@@ -71,7 +71,7 @@ module tb_depth_sao;
                     @(negedge clk);
                 end
                 // Type (2), truncated unary, three zero magnitudes, sign, band, chroma OFF.
-                if(got!==12+k+((d==8 && k==7) ? 0 : 1)) $fatal(1,"d=%0d offset=%0d bins=%0d",d,k,got);
+                if(got!==(MONO ? 11 : 12)+k+((d==8 && k==7) ? 0 : 1)) $fatal(1,"d=%0d offset=%0d bins=%0d",d,k,got);
                 @(negedge clk);
             end
             $display("PASS %0d-bit SAO %0d decisions %0d pixels offsets 1..%0d",d,passes,peak+1,lim);

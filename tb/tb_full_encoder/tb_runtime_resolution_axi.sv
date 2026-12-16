@@ -361,12 +361,18 @@ module tb_runtime_resolution_axi;
         begin
             axi_read(12'h010, previous_qp);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
-            expect_csr(12'h054, EXTENDED ? 32'h38 : 0);
+            expect_csr(12'h054, EXTENDED ? 32'h3f : 0);
             expect_csr(12'h058, 0);
             axi_write(12'h054, 32'hffff_ffff);
-            expect_csr(12'h054, EXTENDED ? 32'h38 : 0);
+            expect_csr(12'h054, EXTENDED ? 32'h3f : 0);
             axi_write_strobed(12'h050, 32'hffff_ffff, 4'he);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
+            axi_write(12'h050, 4);
+            axi_write(12'h02c, 32'h0003_0005);
+            expect_csr(12'h02c, EXTENDED ? 32'h0003_0005 : 32'h0002_0004);
+            axi_write(12'h050, 5);
+            expect_csr(12'h02c, 32'h0002_0004);
+            axi_write(12'h02c, 0);
             axi_write(12'h050, 32'h0d);
             expect_csr(12'h050, EXTENDED ? 13 : 0);
             expect_csr(12'h010, previous_qp);
@@ -453,8 +459,8 @@ module tb_runtime_resolution_axi;
             total_ctus = ctus_x * ctus_y;
 
             $readmemh(hex_y_path, vid_y, 0, frames * pix_y - 1);
-            $readmemh(hex_u_path, vid_u, 0, frames * pix_c - 1);
-            $readmemh(hex_v_path, vid_v, 0, frames * pix_c - 1);
+            if (expected_format[1:0] != 0) $readmemh(hex_u_path, vid_u, 0, frames * pix_c - 1);
+            if (expected_format[1:0] != 0) $readmemh(hex_v_path, vid_v, 0, frames * pix_c - 1);
 
             fd_bin = $fopen(out_bin_path, "wb");
             seq_bytes = 0;
@@ -493,8 +499,8 @@ module tb_runtime_resolution_axi;
                         fcx = (ctu_i % ctus_x) * 32 + cx;
                         fcy = (ctu_i / ctus_x) * 32 + cy;
                         py = vid_y[f_i*pix_y + ((fy  < h ) ? fy  : (h  - 1))*w  + ((fx  < w ) ? fx  : (w  - 1))];
-                        pu = vid_u[f_i*pix_c + ((fcy < ch) ? fcy : (ch - 1))*cw + ((fcx < cw) ? fcx : (cw - 1))];
-                        pv = vid_v[f_i*pix_c + ((fcy < ch) ? fcy : (ch - 1))*cw + ((fcx < cw) ? fcx : (cw - 1))];
+                        pu = expected_format[1:0] == 0 ? 0 : vid_u[f_i*pix_c + ((fcy < ch) ? fcy : (ch - 1))*cw + ((fcx < cw) ? fcx : (cw - 1))];
+                        pv = expected_format[1:0] == 0 ? 0 : vid_v[f_i*pix_c + ((fcy < ch) ? fcy : (ch - 1))*cw + ((fcx < cw) ? fcx : (cw - 1))];
                         s_axis_video_tvalid <= 1'b1;
                         s_axis_video_tdata  <= EXTENDED ?
                             {16'd0, 4'd0, pv, 4'd0, pu, 4'd0, py} :
@@ -592,7 +598,16 @@ module tb_runtime_resolution_axi;
         check_invalid(16'd128,  16'd128,  12'd128, 12'd0, 32'h0000_0000, "crop_r_ge_width");
         check_invalid(16'd256,  16'd256,  12'd0,   12'd0, 32'h0001_0000, "tile_cols_2_at_256");
 
-        if ($test$plusargs("DEPTH_SWITCH")) begin
+        if ($test$plusargs("MONO_SWITCH")) begin
+            if (!EXTENDED) $fatal(1, "Monochrome requires the extended wrapper");
+            run_depth(1, 8'h08);
+            run_depth(2, 8'h05);
+            run_depth(3, 8'h00);
+            run_depth(4, 8'h04);
+            run_depth(5, 8'h05);
+            $display("PASS AXI runtime monochrome and 4:2:0 without reset");
+            $finish;
+        end else if ($test$plusargs("DEPTH_SWITCH")) begin
             if (!EXTENDED) $fatal(1, "Runtime depth requires the extended wrapper");
             run_depth(1, 8'h09);
             run_depth(2, 8'h01);

@@ -5,23 +5,29 @@ The two catalog cores use one RTL tree. Version 1.0 uses `hevc_encoder_axi_top` 
 ## Programming sequence
 
 1. Read the ceiling at `0x20`. Set the active resolution at `0x4C` while idle. Both use width in bits 31–16 and height in bits 15–0. Zero in either half selects that half's configured maximum. Dimensions must be multiples of eight and at least 16.
-2. On v2, check `0x54` before programming `0x50`. The current hardware supports 4:2:0 at 8, 10 and 12 bits. Use `0x01`, `0x05` or `0x09` respectively. Write the low byte while idle. The upper bytes are reserved.
+2. On v2, check `0x54` before programming `0x50`. For monochrome use `0x00`, `0x04` or `0x08` at 8, 10 or 12 bits respectively. For 4:2:0 use `0x01`, `0x05` or `0x09`. Write the low byte while idle. The upper bytes are reserved.
 3. Issue START. A rejected request sets `0x48[0]`. On v2, inspect `0x58` for sticky diagnostics. Write ones to clear individual bits. A simultaneous fault takes precedence over clearing.
 4. Supply the input only on accepted AXI-Stream transfers. Check the status again at completion. An out-of-space segment stops accepting bytes before issuing a write past its reservation. Abort and reset the core if this occurs.
 
 | v2 address | Reset | Meaning |
 | --- | --- | --- |
 | `0x50` | `0x05` | Bits 1–0 select monochrome, 4:2:0, 4:2:2 or 4:4:4. Bits 3–2 select 8, 10, 12 or invalid. Tool bits 7–4 are disabled at this stage. |
-| `0x54` | `0x0038` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
+| `0x54` | `0x003F` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
 | `0x58` | `0` | Bits 0–7 indicate unsupported format, unsupported tools, framing or padding, DDR address bounds, read response, write response, capacity overflow, and a format write while busy. |
 
 Version 1.0 reads zero at the three extension addresses and ignores their writes. The existing registers through `0x4C` retain their original layout.
 
 ## Runtime bit depth
 
-The v2 wrapper uses one 12-bit sample path. Set the depth before START and keep it fixed for the sequence. The encoder signals Main for 8 bits, Main 10 for 10 bits and Main 12 (profile 4) for 12 bits. Extended precision processing stays off. RDPCM and cross-component prediction remain disabled.
+The v2 wrapper uses one 12-bit sample path. Set the depth before START and keep it fixed for the sequence. For 4:2:0 the encoder signals Main for 8 bits, Main 10 for 10 bits and Main 12 (profile 4) for 12 bits. Extended precision processing stays off. RDPCM and cross-component prediction remain disabled.
 
 The luma QP register accepts 0 through 51. The transform uses a seven-bit internal QP after adding 0, 12 or 24 according to bit depth. Chroma offsets and the 4:2:0 chroma mapping apply before this bias. All DPB samples occupy 16 bits, even at 8 bits. For planar verification files only, use one byte per 8-bit sample or two little-endian bytes per 10- or 12-bit sample.
+
+## Monochrome
+
+At all three depths the monochrome profiles use profile ID 4 with the matching bit depth and monochrome constraints. The encoder writes one Y plane, sends one checksum and omits chroma prediction, chroma CBFs, chroma SAO and chroma weighting syntax. I_PCM emits only Y samples. The DPB has no Cb or Cr region. The source reorder buffer keeps the same fixed CTU allocation with both unused lanes zeroed.
+
+Set the format before programming the right and bottom crop at `0x2C`. Monochrome allows single-pixel crop offsets. The 4:2:0 interface uses even offsets. Rewrite the crop on a format change if its intended display window changes.
 
 ## Input transfers
 
@@ -48,7 +54,9 @@ The Verilator models index the full AXI word address and allocate only touched w
 
 ## Reproducing the checks
 
-In Windows PowerShell 5.1, run the commands from the repository root with Icarus, Verilator, Vivado, ModelSim and the local HM 18.0 binaries available. Check each native command's exit code before continuing. Use a new build directory per revision.
+In Windows PowerShell 5.1, run the commands from the repository root with Icarus, Verilator, Vivado, ModelSim and the local HM 18.0 binaries available. A local HM debug dump that processes three components unconditionally can crash on monochrome pictures. The monochrome test builds a private HM 18.0 decoder with CMake and MinGW when it detects that loop. The only source change is the loop bound in the optional pre-filter dump. HM still applies its usual decoding, filtering and checksum checks.
+
+Check each native command's exit code before continuing. Use a new build directory per revision.
 
 ```powershell
 $build = Join-Path $PWD 'build_verilator/extended_gate'
@@ -66,6 +74,8 @@ python -B scripts/extended_checks.py --build-dir $build
 if ($LASTEXITCODE) { throw 'Directed checks failed' }
 python -B scripts/depth_checks.py --build-dir $build
 if ($LASTEXITCODE) { throw 'Depth checks failed' }
+python -B scripts/depth_checks.py --monochrome --build-dir $build
+if ($LASTEXITCODE) { throw 'Monochrome checks failed' }
 foreach ($version in 'v1','v2') {
     $flags = @()
     if ($version -eq 'v2') { $flags += '--extended' }

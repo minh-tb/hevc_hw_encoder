@@ -1,5 +1,6 @@
-module tb_phase6_pcm #(parameter W=10);
+module tb_phase6_pcm #(parameter W=10, MONO=0);
     localparam WIDTH=W==8 ? 12 : W;
+    wire monochrome=MONO;
     wire [1:0] depth_code=(W-8)/2;
     reg clk=0,rst_n=0,start=0,valid=0,ready=0;
     always #1 clk=~clk;
@@ -13,7 +14,7 @@ module tb_phase6_pcm #(parameter W=10);
     initial begin
         repeat(4) @(negedge clk); rst_n=1;
         for(k=1;k<=3;k=k+1) begin
-            n=6144>>(2*k);
+            n=(MONO ? 4096 : 6144)>>(2*k);
             depth=k;
             for(i=0;i<n;i=i+1) stream[18431-i*W-:W]=(i*79+37);
             i=0; count=0;

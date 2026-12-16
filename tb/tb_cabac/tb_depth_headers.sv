@@ -1,8 +1,9 @@
 // Parse actual accepted bytes, including stalled packer output.
-module tb_depth_headers;
+module tb_depth_headers #(parameter MONO=0);
     reg clk=0,rst_n=0,vps_req=0,sps_req=0,pcm=0;
     reg [1:0] depth_code;
-    wire vps_done,sps_done,rbsp_valid;
+    wire vps_done,sps_done,pps_done,sei_done,rbsp_valid;
+    reg pps_req=0,sei_req=0;
     wire [7:0] rbsp_byte;
     integer cycle=0,bytes=0,pos,depth,which,profile;
     reg [7:0] data [0:255];
@@ -12,8 +13,12 @@ module tb_depth_headers;
         cycle<=cycle+1;
         if(rbsp_valid && ready) begin data[bytes]<=rbsp_byte; bytes<=bytes+1; end
     end
-    param_set_writer dut(.clk(clk),.rst_n(rst_n),.depth_code(depth_code),
-        .vps_req(vps_req),.sps_req(sps_req),.pps_req(1'b0),.aud_req(1'b0),.sei_req(1'b0),
+    param_set_writer dut(.clk(clk),.rst_n(rst_n),.depth_code(depth_code),.monochrome(MONO != 0),
+        .vps_req(vps_req),.sps_req(sps_req),.pps_req(pps_req),.aud_req(1'b0),.sei_req(sei_req),
+        .pps_done(pps_done),.sei_done(sei_done),.sei_hash_y(32'h546180a7),
+        .sei_hash_cb(32'hbadbad01),.sei_hash_cr(32'hbadbad02),
+        .cfg_crop_right_px(MONO ? 12'd3 : 12'd0),.cfg_crop_bottom_px(MONO ? 12'd5 : 12'd0),
+        .cfg_slice_chroma_qp_en(1'b1),.cfg_cb_qp_off(5'sd3),.cfg_cr_qp_off(-5'sd4),
         .vps_done(vps_done),.sps_done(sps_done),.cfg_frame_width(12'd64),.cfg_frame_height(12'd64),
         .cfg_sao_en(1'b1),.cfg_pcm_en(pcm),.cfg_max_th_intra(3'd2),.cfg_max_th_inter(3'd2),
         .rbsp_ready(ready),.rbsp_valid(rbsp_valid),.rbsp_byte(rbsp_byte));
@@ -49,20 +54,22 @@ module tb_depth_headers;
         repeat(3) @(negedge clk); rst_n=1;
         for(depth=8;depth<=12;depth=depth+2) begin
             depth_code=(depth-8)/2;
-            profile=depth==8 ? 1 : depth==10 ? 2 : 4;
+            profile=MONO ? 4 : depth==8 ? 1 : depth==10 ? 2 : 4;
             for(which=0;which<3;which=which+1) begin
                 bytes=0; pcm=which==2; vps_req=which==0; sps_req=which!=0;
                 @(negedge clk); vps_req=0; sps_req=0;
                 while(!(vps_done || sps_done)) @(negedge clk);
                 pos=which==0 ? 32 : 8;
                 bits(8,profile);
-                bits(32,depth==8 ? 'h60000000 : 1<<(31-profile));
+                bits(32,!MONO && depth==8 ? 'h60000000 : 1<<(31-profile));
                 bits(4,9);
-                bits(9,depth==12 ? 9'b100110001 : 0);
+                if (MONO) bits(9,depth==8 ? 9'b111111001 : depth==10 ? 9'b110111001 : 9'b100111001);
+                else bits(9,depth==12 ? 9'b100110001 : 0);
                 bits(31,0); bits(4,0);
-                bits(8,depth==10 ? 0 : 153);
+                bits(8,!MONO && depth==10 ? 0 : 153);
                 if(which!=0) begin
-                    ue(0); ue(1); ue(64); ue(64); bits(1,0);
+                    ue(0); ue(!MONO); ue(64); ue(64); bits(1,MONO);
+                    if (MONO) begin ue(0); ue(3); ue(0); ue(5); end
                     ue(depth-8); ue(depth-8); ue(4); bits(1,1);
                     ue(1); ue(0); ue(0); ue(0); ue(3); ue(0); ue(3); ue(2); ue(2);
                     bits(3,1); bits(1,pcm);
@@ -74,7 +81,20 @@ module tb_depth_headers;
                     bits(8*bytes-pos,0);
                 end
             end
-            $display("PASS depth=%0d profile=%0d VPS/SPS and PCM fields",depth,profile);
+            if (MONO) begin
+                bytes=0; pps_req=1; @(negedge clk); pps_req=0;
+                while(!pps_done) @(negedge clk);
+                pos=0;
+                ue(0); ue(0); pos=pos+7; ue(0); ue(0); ue(0);
+                pos=pos+2; bits(1,0); ue(0); ue(0); bits(1,0);
+                bytes=0; sei_req=1; @(negedge clk); sei_req=0;
+                while(!sei_done) @(negedge clk);
+                pos=0;
+                bits(8,132); bits(8,5); bits(8,2); bits(32,'h546180a7);
+                bits(8,128);
+                if (bytes!=8) $fatal(1,"extra chroma checksums");
+            end
+            $display("PASS depth=%0d profile=%0d mono=%0d VPS/SPS, PCM and hash syntax",depth,profile,MONO);
         end
         $finish;
     end

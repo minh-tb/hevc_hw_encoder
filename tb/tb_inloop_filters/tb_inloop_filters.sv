@@ -12,6 +12,7 @@
 
 module tb_inloop_filters;
     wire [1:0] depth_code = 2'd1;
+    wire monochrome = 1'b0;
 
     //=========================================================================
     // Clock + reset

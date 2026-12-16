@@ -1,4 +1,5 @@
 module tb_syntax_pred;
+    wire monochrome = 1'b0;
 
     // =========================================================================
     // Parameters & Signals

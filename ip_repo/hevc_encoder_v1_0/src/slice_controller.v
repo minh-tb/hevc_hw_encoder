@@ -13,6 +13,7 @@ module slice_controller #(
 )(
     input  wire         clk,
     input  wire [1:0] depth_code,
+    input wire monochrome,
     input  wire         rst_n,
 
     input  wire         frame_start,
@@ -97,6 +98,7 @@ module slice_controller #(
 );
 
 
+    wire mono = (monochrome === 1'b1);
     localparam SLICE_B = 2'd0;
     localparam SLICE_P = 2'd1;
     localparam SLICE_I = 2'd2;
@@ -179,7 +181,7 @@ module slice_controller #(
     wire eff_sdh_en      = (cfg_sdh_en === 1'b1);
     wire eff_ts_en       = (cfg_ts_en === 1'b1);
     wire eff_cqd_en      = (cfg_cu_qp_delta_en === 1'b1);
-    wire eff_slc_cqp_en  = (cfg_slice_chroma_qp_en === 1'b1);
+    wire eff_slc_cqp_en  = !mono && (cfg_slice_chroma_qp_en === 1'b1);
     wire dbb_known       = (^cfg_db_beta_offset_div2 === 1'b0) || (^cfg_db_beta_offset_div2 === 1'b1);
     wire dbt_known       = (^cfg_db_tc_offset_div2   === 1'b0) || (^cfg_db_tc_offset_div2   === 1'b1);
     wire pcbo_known      = (^cfg_pps_cb_qp_off   === 1'b0) || (^cfg_pps_cb_qp_off   === 1'b1);
@@ -253,7 +255,7 @@ module slice_controller #(
         .FRAME_WIDTH  (FRAME_WIDTH),
         .FRAME_HEIGHT (FRAME_HEIGHT)
     ) u_param_set_writer (
-        .depth_code(depth_code),
+        .depth_code(depth_code),.monochrome(mono),
         .clk               (clk),
         .rst_n             (rst_n),
         .vps_req           (psw_vps_req),
@@ -444,7 +446,7 @@ module slice_controller #(
             end
             5'd5: begin // slice_sao_luma_flag, slice_sao_chroma_flag
                 hdr_next_type  = CMD_BITS;
-                hdr_next_nbits = 6'd2;
+                hdr_next_nbits = mono ? 6'd1 : 6'd2;
                 hdr_next_val   = {30'd0, {2{latched_sao_enable}}};
                 hdr_next_step  = (latched_slice_type == SLICE_I) ? 5'd8 : 5'd6;
             end
@@ -467,17 +469,17 @@ module slice_controller #(
                 hdr_next_val=0;
                 hdr_next_step=weighted ? 21 : 7;
             end
-            5'd21: begin hdr_next_type=CMD_UE; hdr_next_val=6; end
+            5'd21: begin hdr_next_type=CMD_UE; hdr_next_val=6; hdr_next_step=mono ? 23 : 22; end
             5'd22: begin hdr_next_type=CMD_SE; hdr_next_val=0; end
             5'd23: begin // luma flags followed by chroma flags for this list
                 hdr_next_type=CMD_BITS;
-                hdr_next_nbits=two_refs ? 4 : 2;
+                hdr_next_nbits=mono ? (two_refs ? 2 : 1) : (two_refs ? 4 : 2);
                 hdr_next_val=15;
             end
             5'd24: begin
                 hdr_next_type=CMD_SE;
                 hdr_next_val=wp_field[0] ? syntax_offset : gain_delta;
-                hdr_next_step=(wp_field==5 && wp_last_ref) ? (wp_more_lists ? 23 : 7) : 24;
+                hdr_next_step=(wp_field==(mono ? 1 : 5) && wp_last_ref) ? (wp_more_lists ? 23 : 7) : 24;
             end
             5'd7: begin // five_minus_max_num_merge_cand = 0
                 hdr_next_type = CMD_UE;
@@ -799,7 +801,7 @@ module slice_controller #(
                             hdr_bp_cmd_valid <= 1'b0;
                             if (hdr_step==28) entry_index<=entry_index+1'b1;
                             if (hdr_step==24) begin
-                                if (wp_field==5) begin
+                                if (wp_field==(mono ? 1 : 5)) begin
                                     wp_field<=0;
                                     wp_idx<=wp_last_ref ? 2 : wp_idx+1'b1;
                                 end else wp_field<=wp_field+1'b1;

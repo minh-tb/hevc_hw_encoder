@@ -16,6 +16,7 @@ module param_set_writer #(
     input  wire        clk,
     input  wire        rst_n,
     input  wire [1:0]  depth_code,
+    input wire monochrome,
 
     input  wire        vps_req,
     input  wire        sps_req,
@@ -85,6 +86,7 @@ module param_set_writer #(
     output wire        rbsp_last
 );
 
+    wire mono = (monochrome === 1'b1);
     // Normative Main10 Resolution Check (arbitrary multiple of 8, up to 4K)
     initial begin
         if (FRAME_WIDTH < 16 || FRAME_WIDTH > 4096 || (FRAME_WIDTH % 8 != 0)) begin
@@ -143,9 +145,13 @@ module param_set_writer #(
         endcase
     end
     wire [3:0] pcm_depth_m1 = bit_depth - 1'b1;
-    wire [31:0] ptl_high = bit_depth == 8 ? 32'h01600000 :
+    // Annex A Table A.2, profile 4 for all monochrome depths.
+    wire [8:0] mono_constraints = bit_depth == 8 ? 9'b111111001 :
+                                   bit_depth == 10 ? 9'b110111001 : 9'b100111001;
+    wire [31:0] ptl_high = mono ? 32'h04080000 : bit_depth == 8 ? 32'h01600000 :
                            bit_depth == 12 ? 32'h04080000 : 32'h02200000;
-    wire [31:0] ptl_mid = bit_depth == 12 ? 32'h00998800 : 32'h00900000;
+    wire [31:0] ptl_mid = mono ? {8'b0,4'h9,mono_constraints,11'd0} :
+                          bit_depth == 12 ? 32'h00998800 : 32'h00900000;
     wire hierarchy=cfg_hierarchy===1'b1;
     // Annex A. At most 3/4 of MaxLumaPs allows eight DPB pictures.
     wire [7:0] eff_level_idc = (({12'd0, eff_w} * {12'd0, eff_h}) <= 24'd6684672) ? 8'd153 : 8'd180;
@@ -160,9 +166,9 @@ module param_set_writer #(
     wire        eff_ts_en    = (cfg_ts_en === 1'b1);
     wire        eff_cqd_en   = (cfg_cu_qp_delta_en === 1'b1);
     wire [1:0]  eff_dq_depth = dqd_known ? cfg_diff_cu_qp_depth : 2'd0;
-    wire signed [4:0] eff_cb_off = cbo_known ? cfg_cb_qp_off    : 5'sd0;
-    wire signed [4:0] eff_cr_off     = cro_known ? cfg_cr_qp_off    : 5'sd0;
-    wire              eff_slc_cqp_en = (cfg_slice_chroma_qp_en === 1'b1);
+    wire signed [4:0] eff_cb_off = !mono && cbo_known ? cfg_cb_qp_off    : 5'sd0;
+    wire signed [4:0] eff_cr_off     = !mono && cro_known ? cfg_cr_qp_off    : 5'sd0;
+    wire              eff_slc_cqp_en = !mono && (cfg_slice_chroma_qp_en === 1'b1);
     wire              eff_wp_en      = (cfg_wp_en === 1'b1);
     wire        eff_wbp_en   = (cfg_wbp_en === 1'b1);
     wire        eff_tqb_en   = (cfg_tq_bypass_en === 1'b1);
@@ -279,7 +285,7 @@ module param_set_writer #(
                     6'd1:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd16; next_cmd_val = 32'hFFFF; end // vps_reserved_0xffff_16bits
                     6'd2:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = ptl_high; end // PTL[95:64]
                     6'd3:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = ptl_mid; end // PTL[63:32]
-                    6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = (bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
+                    6'd4:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = 6'd32; next_cmd_val = (mono || bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
                     6'd5:  begin next_cmd_type = CMD_BITS;  next_cmd_nbits = hierarchy ? 17 : 1; next_cmd_val = !hierarchy; end // PTL sub-layer flags and ordering flag
                     6'd6:  begin next_cmd_type = CMD_UE;    next_cmd_val   = hierarchy ? 7 : multi ? 32'd2 : 32'd1; end // vps_max_dec_pic_buffering_minus1[0]
                     6'd7:  begin next_cmd_type = CMD_UE;    next_cmd_val   = hierarchy ? 4 : 0; end // vps_max_num_reorder_pics[0]
@@ -296,9 +302,9 @@ module param_set_writer #(
                     6'd0:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = hierarchy ? 8'h09 : 8'h01; end // vps_id(4)=0, max_sub_m1(3)=0, temp_nest(1)=1
                     6'd1:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = ptl_high; end // PTL[95:64]
                     6'd2:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = ptl_mid; end // PTL[63:32]
-                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = (bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
+                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = (mono || bit_depth != 10 || hierarchy || eff_tiles_en || eff_wpp_en) ? {24'd0, eff_level_idc} : 0; end // PTL[31:0]
                     6'd4:  begin next_cmd_type=CMD_BITS; next_cmd_nbits=hierarchy ? 17 : 1; next_cmd_val=1; end // sub-layer PTL flags and ue(0)
-                    6'd5:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd1; end // chroma_format_idc = 1 (4:2:0)
+                    6'd5:  begin next_cmd_type = CMD_UE;   next_cmd_val   = mono ? 0 : 1; end // chroma_format_idc
                     6'd6:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {20'd0, eff_w}; end // pic_width_in_luma_samples
                     6'd7:  begin next_cmd_type = CMD_UE;   next_cmd_val   = {20'd0, eff_h}; end // pic_height_in_luma_samples
                     6'd8:  begin
@@ -308,9 +314,9 @@ module param_set_writer #(
                         next_step      = eff_conf_win ? 6'd9 : 6'd13;
                     end
                     6'd9:  begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // conf_win_left_offset
-                    6'd10: begin next_cmd_type = CMD_UE;   next_cmd_val   = {21'd0, eff_crop_r[11:1]}; end // conf_win_right_offset
+                    6'd10: begin next_cmd_type = CMD_UE;   next_cmd_val   = mono ? {20'd0,eff_crop_r} : {21'd0,eff_crop_r[11:1]}; end // conf_win_right_offset
                     6'd11: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd0; end // conf_win_top_offset
-                    6'd12: begin next_cmd_type = CMD_UE;   next_cmd_val   = {21'd0, eff_crop_b[11:1]}; end // conf_win_bottom_offset
+                    6'd12: begin next_cmd_type = CMD_UE;   next_cmd_val   = mono ? {20'd0,eff_crop_b} : {21'd0,eff_crop_b[11:1]}; end // conf_win_bottom_offset
                     6'd13: begin next_cmd_type = CMD_UE;   next_cmd_val   = bit_depth - 8; end // bit_depth_luma_minus8
                     6'd14: begin next_cmd_type = CMD_UE;   next_cmd_val   = bit_depth - 8; end // bit_depth_chroma_minus8
                     6'd15: begin next_cmd_type = CMD_UE;   next_cmd_val   = 32'd4; end // log2_max_pic_order_cnt_lsb_minus4 = 4 (8-bit POC)
@@ -441,9 +447,9 @@ module param_set_writer #(
             S_SEI: begin
                 case (step)
                     6'd0:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = 32'd132; end // payloadType = decoded_picture_hash (132)
-                    6'd1:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = 32'd13;  end // payloadSize = 1 + 3*4 = 13 bytes
+                    6'd1:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = mono ? 32'd5 : 32'd13; end // type plus one checksum per plane
                     6'd2:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd8;  next_cmd_val = 32'd2;   end // hash_type = 2 (Checksum)
-                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = eff_hash_y;  end // Y 32-bit checksum
+                    6'd3:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = eff_hash_y; if (mono) next_step=6; end // Y 32-bit checksum
                     6'd4:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = eff_hash_cb; end // Cb 32-bit checksum
                     6'd5:  begin next_cmd_type = CMD_BITS; next_cmd_nbits = 6'd32; next_cmd_val = eff_hash_cr; end // Cr 32-bit checksum
                     default: begin next_cmd_type = CMD_ALIGN; step_last = 1'b1; end

@@ -19,6 +19,7 @@ module decoder_inloop_filters #(
 )(
     input  wire         clk,
     input  wire [1:0] depth_code,
+    input wire monochrome,
     input  wire         rst_n,
 
     // CTU position
@@ -103,6 +104,7 @@ module decoder_inloop_filters #(
     input  wire [5:0]   active_ctu_rows,
     input  wire         seq_clear
 );
+    wire mono = (monochrome === 1'b1);
     wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
                               depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
     wire signed [PIXEL_WIDTH+1:0] max_pel = (1 << sample_depth) - 1'b1;
@@ -368,7 +370,7 @@ module decoder_inloop_filters #(
     wire [6:0]  fill_eff_w = (fill_rem_w >= 12'd64) ? 7'd64 : fill_rem_w[6:0];
     wire [6:0]  fill_eff_h = (fill_rem_h >= 12'd64) ? 7'd64 : fill_rem_h[6:0];
     wire [13:0] fill_area_y = {7'd0, fill_eff_w} * {7'd0, fill_eff_h};
-    wire [12:0] fill_ctu_total_pix_m1 = fill_area_y[12:0] + fill_area_y[12:1] - 13'd1;
+    wire [12:0] fill_ctu_total_pix_m1 = fill_area_y[12:0] + (mono ? 13'd0 : fill_area_y[12:1]) - 13'd1;
 
     wire fill_accept    = in_valid && !bank_full[fill_bank];
     wire ctu_recon_done = fill_accept && (pixel_count == fill_ctu_total_pix_m1);
@@ -785,7 +787,7 @@ module decoder_inloop_filters #(
     wire db_pix_wr_ready = db_pix_wr_neighbor ? (db_nbr_emit ? pre_out_ready : 1'b1) : 1'b1;
 
     deblock_top #(.INDEXED_MOTION(1), .PIXEL_WIDTH(PIXEL_WIDTH)) u_deblock (
-        .depth_code(depth_code),
+        .depth_code(depth_code),.monochrome(mono),
         .motion_p_idx(motion_p_idx), .motion_q_idx(motion_q_idx),
         .motion_p(motion_p), .motion_q(motion_q),
         .clk(clk), .rst_n(rst_n),
@@ -913,7 +915,7 @@ module decoder_inloop_filters #(
         .PARALLEL_YCBCR_MODE(1),
         .FULL_FRAME_EO_EN(1)
     ) u_sao_stats (
-        .depth_code(depth_code),
+        .depth_code(depth_code),.monochrome(mono),
         .protect_map(protect_cur),
         .clk(clk), .rst_n(rst_n),
         .start            (filter_state == S_STATS && !stats_ctu_done),
@@ -978,7 +980,8 @@ module decoder_inloop_filters #(
     wire        nbr_top_en    = sao_enable && (!row_start_r);
     wire        nbr_left_en   = sao_enable && (!col_start_r);
 
-    wire [8:0]  neo_task_mask = {
+    // Keep the luma task in each top-left, top and left group.
+    wire [8:0] neo_task_mask = (mono ? 9'b001001001 : 9'h1ff) & {
         nbr_left_en && (left_sao_type[5:4] == 2'd1),
         nbr_left_en && (left_sao_type[3:2] == 2'd1),
         nbr_left_en && (left_sao_type[1:0] == 2'd1),
@@ -1481,7 +1484,8 @@ module decoder_inloop_filters #(
     wire [5:0]  em_x      = (p1_comp == 2'd0) ? em_idx[5:0]  : {1'b0, em_idx[4:0]};
     wire [5:0]  em_y      = (p1_comp == 2'd0) ? em_idx[11:6] : {1'b0, em_idx[9:5]};
     wire [5:0]  em_max_dim= (p1_comp == 2'd0) ? 6'd63 : 6'd31;
-    wire        em_last   = em_valid && (p1_comp == 2'd2) && (em_idx[9:0] == 10'd1023);
+    wire        em_last   = em_valid && (mono ? em_idx == 13'd4095 :
+                                      (p1_comp == 2'd2) && (em_idx[9:0] == 10'd1023));
 
     wire [11:0] em_abs_x  = (p1_comp == 2'd0) ? (({6'd0, cur_ctu_x} << 6) + {6'd0, em_x})
                                               : (({7'd0, cur_ctu_x} << 5) + {7'd0, em_x[4:0]});
@@ -1655,7 +1659,7 @@ module decoder_inloop_filters #(
                     if (d_rd_active) begin
                         if (d_rd_step == d_rd_last_step) begin
                             d_rd_step <= 13'd0;
-                            if (d_rd_comp == 2'd2)
+                            if (mono || d_rd_comp == 2'd2)
                                 d_rd_active <= 1'b0;
                             else
                                 d_rd_comp <= d_rd_comp + 2'd1;

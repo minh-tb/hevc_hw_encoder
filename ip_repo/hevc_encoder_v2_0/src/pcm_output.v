@@ -1,17 +1,19 @@
 `timescale 1ns / 1ps
 
 // pcm_output.v
-// The PCM payload is byte aligned for 4:2:0 at 8, 10 and 12 bits at all three CU sizes.
+// The PCM payload is byte aligned for monochrome and 4:2:0 at 8, 10 and 12 bits at all three CU sizes.
 // Hold the oldest byte while stalled. No context store access during PCM.
 module pcm_output #(parameter PIXEL_WIDTH=10) (
     input wire clk,rst_n,start,valid,ready,
     input wire [1:0] depth,
     input wire [PIXEL_WIDTH-1:0] pel,
     input wire [1:0] depth_code,
+    input wire monochrome,
     output wire take,active,byte_valid,
     output wire [7:0] byte_out,
     output reg restart
 );
+    wire mono = (monochrome === 1'b1);
     reg [10:0] remaining;
     reg [19:0] reservoir;
     reg [3:0] sample_bits;
@@ -31,7 +33,8 @@ module pcm_output #(parameter PIXEL_WIDTH=10) (
                 2: sample_bits<=12;
                 default: sample_bits<=10;
             endcase
-            remaining<=!rst_n ? 0 : depth==1 ? 1536 : depth==2 ? 384 : 96;
+            remaining<=!rst_n ? 0 : mono ? (depth==1 ? 1024 : depth==2 ? 256 : 64) :
+                       depth==1 ? 1536 : depth==2 ? 384 : 96;
             bits<=0;
             reservoir<=0;
         end else if(take && valid) begin

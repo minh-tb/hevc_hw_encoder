@@ -12,9 +12,11 @@ module pic_hash_calc #(
     output wire request, input wire ready, valid, last,
     input wire [PIXEL_WIDTH-1:0] pixel,
     input wire [1:0] depth_code,
+    input wire monochrome,
     input wire [11:0] active_width,
     input wire [11:0] active_height
 );
+    wire mono = (monochrome === 1'b1);
 `ifdef SYNTHESIS
     wire [11:0] eff_w = (active_width  != 12'd0) ? active_width  : FRAME_WIDTH[11:0];
     wire [11:0] eff_h = (active_height != 12'd0) ? active_height : FRAME_HEIGHT[11:0];
@@ -59,7 +61,7 @@ module pic_hash_calc #(
                     x<=0;
                     if (y == height-1) begin
                         y<=0;
-                        if (comp==2) begin active<=0; hash_valid<=1; end
+                        if (mono || comp==2) begin active<=0; hash_valid<=1; end
                         else comp<=comp+1'b1;
                     end else y<=y+1'b1;
                 end else x<=x+1'b1;

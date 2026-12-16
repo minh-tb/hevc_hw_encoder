@@ -14,6 +14,7 @@ module sao_stats #(
     input  wire [63:0]  protect_map,
     input  wire         clk,
     input  wire [1:0] depth_code,
+    input wire monochrome,
     input  wire         rst_n,
 
     input  wire         start,
@@ -70,6 +71,7 @@ module sao_stats #(
     output reg          sao_merge_left,
     output reg          sao_merge_up
 );
+    wire mono = (monochrome === 1'b1);
     wire [3:0] sample_depth = PIXEL_WIDTH == 10 ? 4'd10 :
                               depth_code == 0 ? 4'd8 : depth_code == 2 ? 4'd12 : 4'd10;
     // The existing signed five-bit offset records support +/-15. The
@@ -428,7 +430,7 @@ module sao_stats #(
     wire [PIXEL_WIDTH-1:0]         cur_b_in_cr      = rec_cr_resp_data;
     wire signed [PIXEL_WIDTH:0] cur_m_diff_in_cr = row_m1_diff_cr[rd_x_d2[4:0]];
 
-    wire               chroma_in_bounds = ({1'b0, rd_x_d2} < active_w_c) && ({1'b0, rd_y_d2} < active_h_c);
+    wire               chroma_in_bounds = !mono && ({1'b0, rd_x_d2} < active_w_c) && ({1'b0, rd_y_d2} < active_h_c);
 
     wire [1:0]         load_plane_sel = (PARALLEL_YCBCR_MODE != 0) ? comp : 2'd0;
     wire [12:0]        load_cnt_y   = opt_is_eo ? eo_cnt[opt_idx[3:2]][opt_idx[1:0]]     : bo_cnt[opt_idx];
@@ -926,6 +928,14 @@ module sao_stats #(
                     org_rd_valid <= 1'b0;
                     rd_req_d1    <= 1'b0;
                     if (start && !done) begin
+                        if (mono) begin
+                            c_best_new_cost <= 0;
+                            sao_type[5:2] <= 0;
+                            eo_class[5:2] <= 0;
+                            eo_offset[74:25] <= 0;
+                            band_pos[14:5] <= 0;
+                            bo_offset[59:20] <= 0;
+                        end
                         comp             <= 2'd0;
                         sao_merge_left   <= 1'b0;
                         sao_merge_up     <= 1'b0;
@@ -1217,6 +1227,8 @@ module sao_stats #(
                             mrg_cat <= 2'd0;
                             mrg_sub <= 2'd0;
                             state   <= S_MERGE_EVAL;
+                        end else if (mono) begin
+                            state <= S_DONE;
                         end else begin
                             comp <= 2'd1;
                             if (PARALLEL_YCBCR_MODE != 0) begin
@@ -1335,7 +1347,7 @@ module sao_stats #(
                                 if (!mrg_dir && eff_top_en) begin
                                     mrg_dir <= 1'b1;
                                     mrg_cat <= 2'd0;
-                                end else if (comp < 2'd2) begin
+                                end else if (!mono && comp < 2'd2) begin
                                     comp <= comp + 2'd1;
                                     if (PARALLEL_YCBCR_MODE != 0) begin
                                         for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)
@@ -1379,7 +1391,7 @@ module sao_stats #(
                             end else if (!mrg_dir && eff_top_en) begin
                                 mrg_dir <= 1'b1;
                                 mrg_cat <= 2'd0;
-                            end else if (comp < 2'd2) begin
+                            end else if (!mono && comp < 2'd2) begin
                                 comp <= comp + 2'd1;
                                 if (PARALLEL_YCBCR_MODE != 0) begin
                                     for (eo_k = 0; eo_k < 4; eo_k = eo_k + 1)

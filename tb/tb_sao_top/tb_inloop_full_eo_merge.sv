@@ -11,7 +11,7 @@
 //   - Random out_ready backpressure during S_DB, S_NBR_EO, and S_DUMP
 //   - Black-box 2-pass bit-exact golden verification (0 diffs across every pixel)
 //=============================================================================
-module tb_inloop_full_eo_merge #(parameter W=10);
+module tb_inloop_full_eo_merge #(parameter W=10, MONO=0);
     localparam integer PW = W==10 ? 10 : 12;
     localparam integer PEAK = (1<<W)-1;
     // Scale contrast with the deblocking thresholds. Preserve the original
@@ -71,7 +71,7 @@ module tb_inloop_full_eo_merge #(parameter W=10);
         .FRAME_WIDTH  (MAX_W),
         .FRAME_HEIGHT (MAX_H)
     ) u_dut (
-        .depth_code(DEPTH_CODE), .seq_clear(1'b0),
+        .depth_code(DEPTH_CODE),.monochrome(MONO != 0), .seq_clear(1'b0),
         .slice_heads(64'd1),.xheads(64'd1),.yheads(64'd1),
         .active_ctu_cols((dut_frame_w+63)>>6),.active_ctu_rows((dut_frame_h+63)>>6),
         .map_protected(1'b0),.map_update_mvx_l1(16'd0),.map_update_mvy_l1(16'd0),
@@ -182,6 +182,7 @@ module tb_inloop_full_eo_merge #(parameter W=10);
     // Monitor output writes into postdb (Pass 1) or dpb (Pass 2)
     always @(posedge clk) begin
         if (rst_n && dut_out_valid && dut_out_ready) begin
+            if (MONO && dut_out_comp!==0) $fatal(1,"chroma output in monochrome");
             if (capture_pass1) begin
                 if (dut_out_comp == 2'd0) begin
                     if (dut_out_abs_x < cur_w && dut_out_abs_y < cur_h)
@@ -444,7 +445,7 @@ module tb_inloop_full_eo_merge #(parameter W=10);
                         end
                     end
                 end
-                for (int y = 0; y < chc; y++) begin
+                for (int y = 0; !MONO && y < chc; y++) begin
                     for (int x = 0; x < cwc; x++) begin
                         int ay = cy*32 + y;
                         int ax = cx*32 + x;
@@ -464,7 +465,7 @@ module tb_inloop_full_eo_merge #(parameter W=10);
                         end
                     end
                 end
-                for (int y = 0; y < chc; y++) begin
+                for (int y = 0; !MONO && y < chc; y++) begin
                     for (int x = 0; x < cwc; x++) begin
                         int ay = cy*32 + y;
                         int ax = cx*32 + x;
@@ -494,6 +495,9 @@ module tb_inloop_full_eo_merge #(parameter W=10);
                 // Wait for CTU completion (latch SAO params when sao_stats_done fires or at inloop_ctu_done)
                 timeout_cnt = 0;
                 while (!dut_inloop_ctu_done && timeout_cnt < 200000) begin
+                        if (MONO && timeout_cnt==40000) $fatal(1,"monochrome CTU never flushed");
+                        if (MONO && dut_sao_stats_done && dut_out_sao_type[5:2]!==0)
+                            $fatal(1,"unexpected chroma SAO");
                     @(posedge clk);
                     timeout_cnt++;
                     if (collect_params && (dut_sao_stats_done || (dut_inloop_ctu_done && !stats_captured))) begin
@@ -593,7 +597,7 @@ module tb_inloop_full_eo_merge #(parameter W=10);
                 int cx = ax >> 5;
                 int cy = ay >> 5;
                 int ctu_i = cy * ctu_cols + cx;
-                for (int comp = 1; comp <= 2; comp++) begin
+                for (int comp = 1; !MONO && comp <= 2; comp++) begin
                     logic [1:0]  st = ctu_sao_type[ctu_i][comp*2 +: 2];
                     logic [1:0]  ec = ctu_eo_class[ctu_i][comp*2 +: 2];
                     logic [24:0] ev = ctu_eo_offset[ctu_i][comp*25 +: 25];
