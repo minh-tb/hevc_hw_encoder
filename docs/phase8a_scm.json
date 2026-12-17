@@ -1,0 +1,133 @@
+{
+  "commit": "f9f83a027b4bc33b60ebac4ed72a00d3fe2a6d93",
+  "cases": [
+    {
+      "name": "intra_400_8",
+      "frames": 1,
+      "bytes": 16384,
+      "sha256": {
+        "input.yuv": "e08e1b6781d439c927acf374d182c87be19403c61e5b7d3f3716980577d57f58",
+        "out.bin": "cebf424ee4a7d04778d34647b254c5609960c940e4f4db57ae3bbc154bc8407a",
+        "decoded.yuv": "3d0267136cfa5bbbc90493ed308ac672b17eb4cca43a281159eb82e63aff784c",
+        "bins.txt": "93b019baa1cb2a3c51219641bf0e9f5190dfed3568f7d8367ae0997015e00a20"
+      },
+      "ibc": 42,
+      "palette": 2,
+      "regular": 1907,
+      "bypass": 2991,
+      "trm": 4
+    },
+    {
+      "name": "intra_400_10",
+      "frames": 1,
+      "bytes": 32768,
+      "sha256": {
+        "input.yuv": "051f101fb59da4c3492d6bde3ba13ef8d5e86151a557d9a6f46bcdbe6e812b0c",
+        "out.bin": "a3c5f35d6041f9979d582220eb3b5bec29511cf943b31df1096d5abb6ba993af",
+        "decoded.yuv": "90e2a47e5a5794b4e2e7effa6787ba15c7bbffce2089c38ed3a6e54d73fccac2",
+        "bins.txt": "9d7f46d13ae9d2c69d0c8089068103b061c204b5bc400c57918130221b5ca286"
+      },
+      "ibc": 42,
+      "palette": 1,
+      "regular": 2120,
+      "bypass": 2596,
+      "trm": 4
+    },
+    {
+      "name": "intra_420_8",
+      "frames": 1,
+      "bytes": 24576,
+      "sha256": {
+        "input.yuv": "5daed85daf22c02569ad5e35db98b8b7709b1f5634219c4e661cada7b88bb3da",
+        "out.bin": "a3dbc824d325056472093fe58cb47358e35d255ca08c452c51e91d5b3551dd3f",
+        "decoded.yuv": "d8ba0c8cd8e326973e821aed6ceb0d05ebb2065c1de2ba55456ac1c9731ed043",
+        "bins.txt": "5a14190085ddab9ac58c8ceb9ad97a887e75221634502e4d6b339adb8238cab7"
+      },
+      "ibc": 44,
+      "palette": 1,
+      "regular": 3084,
+      "bypass": 4279,
+      "trm": 4
+    },
+    {
+      "name": "intra_420_10",
+      "frames": 1,
+      "bytes": 49152,
+      "sha256": {
+        "input.yuv": "44419223ab5c9784c6d2ed0e924f4833a3b980389d55dbe0de3808f8e249f2cf",
+        "out.bin": "fb47a30ce95a0284f7131d33c246ce5a9235168cbedb765a23d86f30840a6633",
+        "decoded.yuv": "91d7e82bce72cc1b1e07838c47bfba2170d93c7dc33231ef1e00c12d6efdf02d",
+        "bins.txt": "181d4b957acd561b23cb0ca40604a415953f7a6d76c5b3823a907c14a6f1e71c"
+      },
+      "ibc": 44,
+      "palette": 1,
+      "regular": 3089,
+      "bypass": 4459,
+      "trm": 4
+    },
+    {
+      "name": "intra_444_8",
+      "frames": 1,
+      "bytes": 49152,
+      "sha256": {
+        "input.yuv": "d0624f20b6c5d68af6b7beb48f14368787ecb678f085a0803b177bf219de0eee",
+        "out.bin": "573c0030cd574df646631c6df849a66a8afac7b715acf7d99791e981ddd5c15c",
+        "decoded.yuv": "891cc9a88e54ec7a78baac2bd1bf1769a53a3e96e4d087b42bfb3bd4dee435e3",
+        "bins.txt": "037d2a57bc7adcb932e28c0d4897b77947758c4170ff6f64b8defdb0aaffe02d"
+      },
+      "ibc": 38,
+      "palette": 2,
+      "regular": 1275,
+      "bypass": 4715,
+      "trm": 4
+    },
+    {
+      "name": "intra_444_10",
+      "frames": 1,
+      "bytes": 98304,
+      "sha256": {
+        "input.yuv": "bda44ecaca21055aba055b8b735fc99b09343e78452b88bb420933b248fee4fe",
+        "out.bin": "5a891fd13e63caaa528c0bbc4420b68ed1a924d3714b190d2f7526e8d7130c69",
+        "decoded.yuv": "fbc1a0eb6ff90ef4610506e20f09d90bb0962b36a9163a8a5506be67bb4b1bd6",
+        "bins.txt": "30b81c97dd9136e98ca7a1a49216c496cadf1dc1e1278d88f3e1e6f34a9c79a0"
+      },
+      "ibc": 38,
+      "palette": 5,
+      "regular": 1259,
+      "bypass": 5736,
+      "trm": 4
+    },
+    {
+      "name": "lowdelay_420_10",
+      "frames": 5,
+      "bytes": 245760,
+      "sha256": {
+        "input.yuv": "c5302e44677b7e068578cb1843c0e6a21cf50fd2939587696917a8ad390cec2f",
+        "out.bin": "ffe089c0e2278979e410ecef500a5a6567d3a67d41e02e59bedc20c78957411c",
+        "decoded.yuv": "bb17ee64b490e124dcab05d4f2c37888da17dca22d94355d7241e0cbe6d8f37b",
+        "bins.txt": "28af03d1d7a757db7a924e233076f16838688eb06459a4dcbaa2d5209d3296d0"
+      },
+      "ibc": 42,
+      "palette": 1,
+      "regular": 3243,
+      "bypass": 4824,
+      "trm": 20
+    },
+    {
+      "name": "randomaccess_444_8",
+      "frames": 17,
+      "bytes": 835584,
+      "sha256": {
+        "input.yuv": "b9c39398e53ff214ffeadebf2c5d11178993826b5a11cd793271c3abf64746f7",
+        "out.bin": "44a3233d40d72b05e8add2d3ea837bb88c65cb4c1c9a6efb437ca0b272926415",
+        "decoded.yuv": "ec34d8fec941c016c4c6ffe664a0ff19099e169256af1e080026beaa6fa339eb",
+        "bins.txt": "2802f1532943096322e389e36c69cc6b353d98abc9871f1f83afa00a5eec6e59"
+      },
+      "ibc": 38,
+      "palette": 2,
+      "regular": 1811,
+      "bypass": 5751,
+      "trm": 68
+    }
+  ]
+}

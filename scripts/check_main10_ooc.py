@@ -57,13 +57,13 @@ def check(snapshot, reference=False, *, extended=False):
         if not extended:
             raise ValueError("Main10 device capacity exceeded")
         print("v2 exceeds the target device capacity")
-    check_setup(timing_path, extended=extended)
+    check_setup(timing_path, extended=extended, characterize=reference and extended)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
-    parser.add_argument("--reference", action="store_true", help="Allow the pre-change RTL archive")
-    parser.add_argument("--extended", action="store_true", help="Characterize the v2 wrapper at 150 MHz")
+    parser.add_argument("--reference", action="store_true", help="Check historical reports without enforcing current RTL or v2 timing")
+    parser.add_argument("--extended", action="store_true", help="Check the v2 wrapper at 150 MHz")
     args = parser.parse_args()
     check(args.snapshot, args.reference, extended=args.extended)

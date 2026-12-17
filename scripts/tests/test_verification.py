@@ -97,7 +97,7 @@ class ExtendedTests(Scratch):
             with self.assertRaises(ValueError):
                 extended_checks.check_baseline(stream, axi, golden)
 
-    def test_extended_timing_is_reported_but_main10_must_pass(self):
+    def test_only_archived_extended_timing_may_miss_setup(self):
         timing = self.root / "timing.rpt"
         sample = ("hevc_encoder_axi_top\nclk {0.000 3.333} 6.667\n"
                   "WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints\n"
@@ -108,12 +108,14 @@ class ExtendedTests(Scratch):
             with self.assertRaises(SystemExit):
                 check_phase5_timing.check(timing)
             timing.write_text(sample.replace("hevc_encoder_axi_top", "hevc_encoder_v2_axi_top"))
-            check_phase5_timing.check(timing, extended=True)
+            with self.assertRaises(SystemExit):
+                check_phase5_timing.check(timing, extended=True)
+            check_phase5_timing.check(timing, extended=True, characterize=True)
             with self.assertRaises(SystemExit):
                 check_phase5_timing.check(timing)
             timing.write_text(timing.read_text().replace("(0)", "(1)"))
             with self.assertRaises(SystemExit):
-                check_phase5_timing.check(timing, extended=True)
+                check_phase5_timing.check(timing, extended=True, characterize=True)
 
 
 class ResultTests(Scratch):

@@ -4,7 +4,7 @@ import argparse
 import re
 
 
-def check(report, *, extended=False):
+def check(report, *, extended=False, characterize=False):
     top = "hevc_encoder_v2_axi_top" if extended else "hevc_encoder_axi_top"
     text = report.read_text(errors="replace")
     clock = re.search(r"(?m)^\s*clk\s+\{[^}]+\}\s+(\d+\.\d+)", text)
@@ -15,13 +15,14 @@ def check(report, *, extended=False):
     wns, tns = map(float, setup.group(1, 2))
     failing, total = map(int, setup.group(3, 4))
     print(f"Clock {period} ns, WNS {wns:.3f} ns, TNS {tns:.3f} ns, {failing}/{total} failing endpoints")
-    if period > 6.667 or not total:
+    if period <= 0 or period > 6.667 or not total:
         raise SystemExit("Incorrect clock target or no endpoints")
-    if not extended and (wns < 0 or tns < 0 or failing):
+    if not (characterize and extended) and (wns < 0 or tns != 0 or failing):
         raise SystemExit("FAIL 150 MHz OOC setup")
     if not re.search(r"checking unconstrained_internal_endpoints \(0\)", text):
         raise SystemExit("Internal endpoint coverage is incomplete")
-    print("v2 setup characterization at 150 MHz" if extended else "PASS 150 MHz OOC setup")
+    print("Setup characterization at 150 MHz" if characterize else "PASS 150 MHz OOC setup")
+    return wns, tns, failing
 
 
 if __name__ == "__main__":
