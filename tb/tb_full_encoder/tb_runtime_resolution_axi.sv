@@ -28,8 +28,14 @@ module tb_runtime_resolution_axi;
     localparam DRAM_WORDS = (24 * MAX_W * MAX_H + MAX_CTUS * (EXTENDED ? 589824 : 294912)) / 32;
     wire [32:0] memory_end;
 
-    localparam MAX_PIX_Y   = 512 * 256;
-    localparam MAX_PIX_C   = (512 / 2) * (256 / 2);
+    `ifdef FULL_FRAME
+    // A single full-resolution picture, including unsubsampled chroma.
+    localparam MAX_PIX_Y   = MAX_W * MAX_H;
+    localparam MAX_PIX_C   = MAX_W * MAX_H;
+    `else
+    localparam MAX_PIX_Y   = 3 * 512 * 256;
+    localparam MAX_PIX_C   = 3 * (512 / 2) * (256 / 2);
+    `endif
 
     reg clk = 0;
     always #(CLK_PERIOD/2) clk = ~clk;
@@ -430,9 +436,9 @@ module tb_runtime_resolution_axi;
         end
     endtask
 
-    reg [11:0] vid_y [0:3*MAX_PIX_Y-1];
-    reg [11:0] vid_u [0:3*MAX_PIX_C-1];
-    reg [11:0] vid_v [0:3*MAX_PIX_C-1];
+    reg [11:0] vid_y [0:MAX_PIX_Y-1];
+    reg [11:0] vid_u [0:MAX_PIX_C-1];
+    reg [11:0] vid_v [0:MAX_PIX_C-1];
 
     reg [31:0] expected_format = 5;
 
@@ -464,6 +470,8 @@ module tb_runtime_resolution_axi;
             ctus_y = (h + 63) / 64;
             total_ctus = ctus_x * ctus_y;
 
+            if ((frames * pix_y > MAX_PIX_Y) || (expected_format[1:0]!=0 && frames * pix_c > MAX_PIX_C))
+                $fatal(1, "Video input exceeds the configured testbench capacity");
             $readmemh(hex_y_path, vid_y, 0, frames * pix_y - 1);
             if (expected_format[1:0] != 0) $readmemh(hex_u_path, vid_u, 0, frames * pix_c - 1);
             if (expected_format[1:0] != 0) $readmemh(hex_v_path, vid_v, 0, frames * pix_c - 1);
@@ -518,6 +526,12 @@ module tb_runtime_resolution_axi;
                     s_axis_video_tuser  <= 1'b0;
                     s_axis_video_tlast  <= 1'b0;
                     repeat (64) @(posedge clk);
+                    `ifdef FULL_FRAME
+                    if ((ctu_i+1) % ctus_x == 0) begin
+                        $display("Completed input CTU row %0d/%0d at %0t",(ctu_i+1)/ctus_x,ctus_y,$time);
+                        $fflush();
+                    end
+                    `endif
                 end
             end
 
@@ -623,6 +637,31 @@ module tb_runtime_resolution_axi;
         end
     endtask
 
+    `ifdef FULL_FRAME
+    task run_full_frame;
+        integer width, height, ctus;
+        begin
+            width = $test$plusargs("SMALL_FRAME") ? 136 : MAX_W;
+            height = $test$plusargs("SMALL_FRAME") ? 136 : MAX_H;
+            ctus = ((width+63)/64) * ((height+63)/64);
+            if ($test$plusargs("FULL_444")) begin
+                if (!EXTENDED) $fatal(1,"12-bit 4:4:4 requires v2");
+                expected_format = 11;
+                axi_write(12'h050, expected_format);
+            end
+            expect_csr(12'h050, EXTENDED ? expected_format : 0);
+            matrix_active=1;
+            run_sequence(1, width, height, 1, 22, csr28_rst | 32'h24, 0, 2, 0,
+                         "in_y.hex", "in_u.hex", "in_v.hex", "out.bin");
+            expect_csr(12'h048, 0);
+            if (accepted_samples != ctus*4096 || frame_starts!=1 || ctu_ends!=ctus)
+                $fatal(1,"Incorrect full-frame input handshakes");
+            $display("FRAME fmt=%02x width=%0d height=%0d samples=%0d ends=%0d starts=%0d",
+                     expected_format[7:0],width,height,accepted_samples,ctu_ends,frame_starts);
+        end
+    endtask
+    `endif
+
     initial begin
         rst_n = 0;
         repeat (10) @(posedge clk);
@@ -654,6 +693,10 @@ module tb_runtime_resolution_axi;
         check_invalid(16'd128,  16'd128,  12'd128, 12'd0, 32'h0000_0000, "crop_r_ge_width");
         check_invalid(16'd256,  16'd256,  12'd0,   12'd0, 32'h0001_0000, "tile_cols_2_at_256");
 
+        `ifdef FULL_FRAME
+        run_full_frame();
+        $finish;
+        `else
         if ($test$plusargs("FORMAT_REJECT")) begin
             if (!EXTENDED) $fatal(1,"Format validation requires v2");
             check_invalid_formats();
@@ -715,6 +758,7 @@ module tb_runtime_resolution_axi;
             $display("[SUCCESS] ALL RUNTIME RESOLUTION AXI TESTS PASSED!");
             $finish;
         end
+        `endif
     end
 
     initial begin

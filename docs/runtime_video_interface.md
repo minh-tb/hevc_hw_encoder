@@ -117,6 +117,10 @@ python -B scripts/format_checks.py --build-dir $build
 if ($LASTEXITCODE) { throw 'Runtime format matrix failed' }
 python -B scripts/rext_integration.py --build-dir $build
 if ($LASTEXITCODE) { throw 'RExt integration failed' }
+python -B scripts/ceiling_checks.py --build-dir $build --small
+if ($LASTEXITCODE) { throw 'Partial-frame AXI checks failed' }
+python -B scripts/ceiling_checks.py --build-dir $build
+if ($LASTEXITCODE) { throw 'Full-frame AXI checks failed' }
 foreach ($version in 'v1','v2') {
     $flags = @()
     if ($version -eq 'v2') { $flags += '--extended' }

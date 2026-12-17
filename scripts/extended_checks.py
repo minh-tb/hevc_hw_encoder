@@ -48,6 +48,7 @@ def directed(build):
         "tb_full_encoder/tb_chroma_motion": (None,),
         "tb_full_encoder/tb_source_reorder": both,
         "tb_full_encoder/tb_intra_reference_reset": (None,),
+        "tb_full_encoder/tb_intra_reference_tail": both,
         "tb_cabac/tb_phase6_entries": both,
         "tb_cabac/tb_phase6_records": lanes,
         "tb_cabac/tb_packed_records": (None,),
