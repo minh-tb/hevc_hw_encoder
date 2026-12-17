@@ -6,8 +6,20 @@ import re
 from datetime import datetime
 from collections import Counter
 
-def run_decoder(bitstream="str_b_frame.bin", output_yuv="dec_gate.yuv", enable_loop_filters=False):
-    decoder_exe = r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe"
+def resolve_decoder_exe():
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    candidates = [
+        os.path.join(repo_root, "HM", "bin", "mgwmake", "gcc-mingw-14.2", "x86_64", "release", "TAppDecoder.exe"),
+        os.path.join(repo_root, "demo", "TAppDecoder.exe"),
+        r"D:\UIT_Doc\hevc_hw_encoder\HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe",
+    ]
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return candidates[0]
+
+def run_decoder(bitstream="str_b_frame.bin", output_yuv="dec_gate.yuv", enable_loop_filters=False, check_sei_hash=False, expected_frames=0):
+    decoder_exe = resolve_decoder_exe()
     
     env = os.environ.copy()
     if not enable_loop_filters:
@@ -23,6 +35,8 @@ def run_decoder(bitstream="str_b_frame.bin", output_yuv="dec_gate.yuv", enable_l
     ]
     
     print(f"Running Decoder: {' '.join(cmd)}")
+    checksum_ok = 0
+    checksum_err = 0
     try:
         proc = subprocess.Popen(
             cmd,
@@ -39,6 +53,11 @@ def run_decoder(bitstream="str_b_frame.bin", output_yuv="dec_gate.yuv", enable_l
             if line.startswith("DEC_BIN ") or line.startswith("[BITSTREAM READ]"):
                 continue
             print(line, end="")
+            if "[Checksum:" in line or "[MD5:" in line or "[CRC:" in line:
+                if "(***ERROR***)" in line:
+                    checksum_err += 1
+                elif "(OK)" in line:
+                    checksum_ok += 1
             tail.append(line.rstrip())
             if len(tail) > 30:
                 tail.pop(0)
@@ -48,11 +67,19 @@ def run_decoder(bitstream="str_b_frame.bin", output_yuv="dec_gate.yuv", enable_l
             for ln in tail:
                 print("  ", ln)
             sys.exit(1)
+        if checksum_err > 0:
+            print(f"\nFAIL: TAppDecoder reported {checksum_err} SEI picture hash error(s)!")
+            sys.exit(1)
+        if check_sei_hash:
+            if checksum_ok < expected_frames:
+                print(f"\nFAIL: Expected at least {expected_frames} '(OK)' SEI hash checks, got {checksum_ok}!")
+                sys.exit(1)
+            print(f"\nPASS: SEI Decoded Picture Hash verified OK on {checksum_ok} frame(s) with 0 errors!")
     except FileNotFoundError:
         print(f"Decoder executable not found at {decoder_exe}")
         sys.exit(1)
 
-def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, height=128, num_frames=3, enable_loop_filters=False, phase1=False):
+def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, height=128, num_frames=3, enable_loop_filters=False, phase1=False, crop_right=0, crop_bottom=0):
     if not os.path.exists(hw_yuv) or not os.path.exists(dec_yuv):
         print(f"YUV files missing. Check {hw_yuv} and {dec_yuv}")
         sys.exit(1)
@@ -61,6 +88,13 @@ def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, heigh
     chroma_size = (width // 2) * (height // 2)
     samples_per_frame = luma_size + 2 * chroma_size
     bytes_per_frame = samples_per_frame * 2
+
+    dec_w = width - crop_right
+    dec_h = height - crop_bottom
+    dec_luma_size = dec_w * dec_h
+    dec_chroma_size = (dec_w // 2) * (dec_h // 2)
+    dec_samples_per_frame = dec_luma_size + 2 * dec_chroma_size
+    dec_bytes_per_frame = dec_samples_per_frame * 2
     
     global_max_diff = 0
     frames_checked = 0
@@ -68,7 +102,7 @@ def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, heigh
     with open(hw_yuv, "rb") as f_hw, open(dec_yuv, "rb") as f_dec:
         for f in range(num_frames):
             hw_data = f_hw.read(bytes_per_frame)
-            dec_data = f_dec.read(bytes_per_frame)
+            dec_data = f_dec.read(dec_bytes_per_frame)
             
             if not hw_data or not dec_data:
                 if f == 0:
@@ -77,7 +111,7 @@ def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, heigh
                 print(f"Reached EOF after {f} frames.")
                 break
 
-            if len(hw_data) == bytes_per_frame and hw_data == dec_data:
+            if crop_right == 0 and crop_bottom == 0 and len(hw_data) == bytes_per_frame and hw_data == dec_data:
                 frames_checked += 1
                 print(f"\n--- Frame {f} ---")
                 print(f"  [Y ] Exact: {luma_size}/{luma_size} (100.00%) | Max Diff:   0 | Avg Diff: 0.0000")
@@ -87,14 +121,28 @@ def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, heigh
                 continue
 
             hw_samples = struct.unpack(f"<{samples_per_frame}H", hw_data)
-            dec_samples = struct.unpack(f"<{samples_per_frame}H", dec_data)
+            dec_samples = struct.unpack(f"<{dec_samples_per_frame}H", dec_data)
             frames_checked += 1
-            
+
+            if crop_right != 0 or crop_bottom != 0:
+                hw_y = [hw_samples[y * width + x] for y in range(dec_h) for x in range(dec_w)]
+                cb_off = luma_size
+                cr_off = luma_size + chroma_size
+                cw = width // 2
+                dcw = dec_w // 2
+                dch = dec_h // 2
+                hw_cb = [hw_samples[cb_off + y * cw + x] for y in range(dch) for x in range(dcw)]
+                hw_cr = [hw_samples[cr_off + y * cw + x] for y in range(dch) for x in range(dcw)]
+            else:
+                hw_y = hw_samples[0:luma_size]
+                hw_cb = hw_samples[luma_size:luma_size + chroma_size]
+                hw_cr = hw_samples[luma_size + chroma_size:samples_per_frame]
+
             # Component breakdown: Y, Cb, Cr
             comp_ranges = [
-                ("Y ", hw_samples[0:luma_size], dec_samples[0:luma_size]),
-                ("Cb", hw_samples[luma_size:luma_size + chroma_size], dec_samples[luma_size:luma_size + chroma_size]),
-                ("Cr", hw_samples[luma_size + chroma_size:samples_per_frame], dec_samples[luma_size + chroma_size:samples_per_frame]),
+                ("Y ", hw_y, dec_samples[0:dec_luma_size]),
+                ("Cb", hw_cb, dec_samples[dec_luma_size:dec_luma_size + dec_chroma_size]),
+                ("Cr", hw_cr, dec_samples[dec_luma_size + dec_chroma_size:dec_samples_per_frame]),
             ]
             
             f_max_diff = 0
@@ -114,8 +162,8 @@ def compare_yuvs(hw_yuv="hw_recon.yuv", dec_yuv="dec_gate.yuv", width=128, heigh
                     f_max_diff = c_max
                 print(f"  [{comp_name}] Exact: {c_exact}/{c_len} ({c_exact*100/c_len:.2f}%) | Max Diff: {c_max:3d} | Avg Diff: {c_avg:.4f}")
                 
-            f_avg_diff = f_sum_diff / samples_per_frame
-            print(f"  [Total] Exact: {f_exact_count}/{samples_per_frame} ({f_exact_count*100/samples_per_frame:.2f}%) | Max Diff: {f_max_diff:3d} | Avg Diff: {f_avg_diff:.4f}")
+            f_avg_diff = f_sum_diff / dec_samples_per_frame
+            print(f"  [Total] Exact: {f_exact_count}/{dec_samples_per_frame} ({f_exact_count*100/dec_samples_per_frame:.2f}%) | Max Diff: {f_max_diff:3d} | Avg Diff: {f_avg_diff:.4f}")
             
             if f_max_diff > global_max_diff:
                 global_max_diff = f_max_diff
@@ -263,6 +311,9 @@ def main():
     parser.add_argument("--num-frames", type=int, default=3, help="Number of frames (default: 3)")
     parser.add_argument("--width", type=int, default=128, help="Frame width in pixels (default: 128)")
     parser.add_argument("--height", type=int, default=128, help="Frame height in pixels (default: 128)")
+    parser.add_argument("--crop-right", type=int, default=0, help="Right conformance crop in luma pixels")
+    parser.add_argument("--crop-bottom", type=int, default=0, help="Bottom conformance crop in luma pixels")
+    parser.add_argument("--check-sei-hash", action="store_true", help="Require SEI decoded picture hash (OK) checks for all frames")
     args = parser.parse_args()
     if args.dec_yuv is None:
         # Never let an unfiltered decode overwrite the post-filter golden dec_gate.yuv
@@ -270,8 +321,11 @@ def main():
     
     print_metadata(args.bitstream, enable_loop_filters=args.enable_loop_filters)
     
-    run_decoder(bitstream=args.bitstream, output_yuv=args.dec_yuv, enable_loop_filters=args.enable_loop_filters)
-    compare_yuvs(hw_yuv=args.hw_yuv, dec_yuv=args.dec_yuv, width=args.width, height=args.height, num_frames=args.num_frames, enable_loop_filters=args.enable_loop_filters, phase1=args.phase1)
+    run_decoder(bitstream=args.bitstream, output_yuv=args.dec_yuv, enable_loop_filters=args.enable_loop_filters,
+                check_sei_hash=args.check_sei_hash, expected_frames=args.num_frames)
+    compare_yuvs(hw_yuv=args.hw_yuv, dec_yuv=args.dec_yuv, width=args.width, height=args.height, num_frames=args.num_frames,
+                 enable_loop_filters=args.enable_loop_filters, phase1=args.phase1,
+                 crop_right=args.crop_right, crop_bottom=args.crop_bottom)
     parse_transcript(args.transcript)
 
 if __name__ == "__main__":

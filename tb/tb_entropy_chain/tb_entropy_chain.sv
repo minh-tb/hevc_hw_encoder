@@ -45,6 +45,7 @@ module tb_entropy_chain;
     logic [2:0] ref_idx_l0;
     logic       mvp_flag_l0;
     logic signed [MVD_W-1:0] mvd_l0_x, mvd_l0_y;
+    logic       mvd_l1_zero_flag = 1'b0;
     logic [2:0] ref_idx_l1;
     logic       mvp_flag_l1;
     logic signed [MVD_W-1:0] mvd_l1_x, mvd_l1_y;
@@ -65,6 +66,8 @@ module tb_entropy_chain;
     logic [COEFF_W*N_COEFF-1:0] coeff_flat;
 
     // SAO Req
+    logic        sao_merge_left = 1'b0;
+    logic        sao_merge_up   = 1'b0;
     logic [5:0]  ctu_x = 0;
     logic [5:0]  ctu_y = 0;
     logic        sao_req = 0;

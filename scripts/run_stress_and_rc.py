@@ -14,10 +14,11 @@ Verifies:
 
 import os
 import sys
-import glob
 import subprocess
 
-WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from rtl_sources import FILELIST, ROOT, modelsim_sources, rtl_inventory
+
+WORKSPACE = str(ROOT)
 MODELSIM_BIN = r"C:\altera\13.0sp1\modelsim_ase\win32aloem"
 if os.path.exists(MODELSIM_BIN) and MODELSIM_BIN not in os.environ.get("PATH", ""):
     os.environ["PATH"] = MODELSIM_BIN + os.pathsep + os.environ.get("PATH", "")
@@ -49,17 +50,12 @@ STRESS_TESTS = [
     }
 ]
 
-VLOG_OPTS = (
-    "+libext+.v "
-    "-y rtl/top -y rtl/entropy -y rtl/common -y rtl/partition -y rtl/transform "
-    "-y rtl/intra -y rtl/recon -y rtl/inter -y rtl/rate_control -y rtl/inloop_filters "
-    "-y rtl/quant -y rtl/input_output +incdir+rtl/common +incdir+. rtl/common/parameter_pkg.vh"
-)
+VLOG_OPTS = "+incdir+rtl/common +incdir+rtl/top +incdir+. " + " ".join(modelsim_sources())
+
 
 def get_latest_rtl_mtime():
-    rtl_files = glob.glob(os.path.join(WORKSPACE, "rtl", "**", "*.v"), recursive=True)
-    rtl_files += glob.glob(os.path.join(WORKSPACE, "rtl", "**", "*.vh"), recursive=True)
-    return max((os.path.getmtime(f) for f in rtl_files), default=0.0)
+    return max(os.path.getmtime(p) for p in [ROOT / FILELIST, TB_PATH, *rtl_inventory()])
+
 
 def is_sim_output_valid(bin_path, log_path, force=False):
     if force or not os.path.exists(bin_path) or not os.path.exists(log_path):
@@ -94,7 +90,7 @@ def run_stress_test(t, force=False):
             os.remove(dec_path)
 
         # 1. Compile testbench
-        vlog_cmd = f"vlog -sv {VLOG_OPTS} +define+{t['macro']} {TB_PATH}"
+        vlog_cmd = f"vlog -sv +define+{t['macro']} {VLOG_OPTS} {TB_PATH}"
         print(f"  > {vlog_cmd}")
         res = subprocess.run(vlog_cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True)
         if res.returncode != 0:
@@ -144,7 +140,7 @@ def run_rate_control_test(force=False):
             os.remove(dec_path)
 
         # 1. Compile testbench with ENABLE_RC
-        vlog_cmd = f"vlog -sv {VLOG_OPTS} +define+ENABLE_RC {TB_PATH}"
+        vlog_cmd = f"vlog -sv +define+ENABLE_RC {VLOG_OPTS} {TB_PATH}"
         print(f"  > {vlog_cmd}")
         res = subprocess.run(vlog_cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True)
         if res.returncode != 0:
@@ -193,7 +189,7 @@ def run_rate_control_test(force=False):
 
 def restore_default_compilation():
     """Restore default 3-frame Foreman compilation in work library and refresh rec_before_filter.yuv."""
-    vlog_cmd = f"vlog -sv {VLOG_OPTS} +define+ENABLE_RC +define+CFG_SAO_ENABLE +define+CFG_TOTAL_FRAMES=3 {TB_PATH}"
+    vlog_cmd = f"vlog -sv +define+ENABLE_RC +define+CFG_SAO_ENABLE +define+CFG_TOTAL_FRAMES=3 {VLOG_OPTS} {TB_PATH}"
     subprocess.run(vlog_cmd, shell=True, cwd=WORKSPACE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     std_bin = os.path.join(WORKSPACE, "str_b_frame.bin")
     std_dec = os.path.join(WORKSPACE, "dec_foreman.yuv")
@@ -203,6 +199,8 @@ def restore_default_compilation():
         subprocess.run([HM_DEC, "-b", std_bin, "-o", std_dec, "-d", "10"], cwd=WORKSPACE, env=dec_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 def main():
+    if not (ROOT / "work" / "_info").is_file():
+        subprocess.run([os.path.join(MODELSIM_BIN, "vlib.exe"), "work"], cwd=ROOT, check=True)
     force = "--force" in sys.argv
     print("================================================================================")
     print("        HEVC HARDWARE ENCODER: CORNER CASES & RATE CONTROL TEST SUITE           ")

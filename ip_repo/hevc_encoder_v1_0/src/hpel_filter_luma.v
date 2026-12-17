@@ -70,10 +70,10 @@
 
 `include "parameter_pkg.vh"
 
-(* use_dsp = "no" *)
 module hpel_filter_luma #(
     parameter PIXEL_WIDTH = `PIXEL_WIDTH,         // 10
     parameter BLK_SIZE    = 4,                    // output block (NxN)
+    parameter FOLD_MODE   = 0,                    // 0=3-stage parallel (MC), 1=4-lane folded FIR (FME)
 
     // Derived — do not override
     parameter BLK_EXT     = BLK_SIZE + 7,         // 11: extended reference rows/cols
@@ -205,192 +205,409 @@ module hpel_filter_luma #(
     endfunction
 
     // =========================================================================
-    // STAGE 1 — Horizontal FIR + Vertical FIR on integer pixels
-    // Computed combinationally from ref_ext_flat, registered at stage end
-    //
-    // h_int[r][c]:  H filter applied to row r at output column c
-    //               r ∈ [0..BLK_EXT-1], c ∈ [0..BLK_SIZE-1]
-    //               Input cols for tap: c, c+1, ..., c+7 within ref_ext
-    //
-    // v_sum[rb][cb]: V filter applied to column cb+3 (integer pixels)
-    //                rb ∈ [0..BLK_SIZE-1], cb ∈ [0..BLK_SIZE-1]
-    //                Input rows for tap: rb, rb+1, ..., rb+7 within ref_ext
+    // STAGE 1 / 2 / 3 — FOLD_MODE == 0 (Parallel) vs FOLD_MODE == 1 (4-FIR Folded)
     // =========================================================================
+    generate
+    if (FOLD_MODE == 0) begin : gen_parallel
 
-    // Stage 1 output registers
-    reg signed [H_INT_W-1:0]  s1_hint [0:BLK_EXT-1][0:BLK_SIZE-1]; // H intermediate
-    reg signed [H_INT_W-1:0]  s1_vsum [0:BLK_SIZE-1][0:BLK_SIZE-1]; // V sum (integers)
-    reg                        s1_valid;
-    reg [1:0]                  s1_frac_y;
+        // Stage 1 output registers
+        reg signed [H_INT_W-1:0]  s1_hint [0:BLK_EXT-1][0:BLK_SIZE-1]; // H intermediate
+        reg signed [H_INT_W-1:0]  s1_vsum [0:BLK_SIZE-1][0:BLK_SIZE-1]; // V sum (integers)
+        reg                        s1_valid;
+        reg [1:0]                  s1_frac_y;
 
-    // Combinational h_int and v_sum computation
-    genvar gr, gc;
-    integer i, j;
+        integer i, j;
 
-    // Stage 1 register update
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            s1_valid <= 1'b0;
-            s1_frac_y <= 2'd0;
-        end else begin
-            s1_valid <= valid_in;
-            if (valid_in) begin
-                s1_frac_y <= frac_y;
+        // Stage 1 register update
+        always @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                s1_valid <= 1'b0;
+                s1_frac_y <= 2'd0;
+            end else begin
+                s1_valid <= valid_in;
+                if (valid_in) begin
+                    s1_frac_y <= frac_y;
 
-                // ---- H intermediate: BLK_EXT rows × BLK_SIZE cols ----
-                for (i = 0; i < BLK_EXT; i = i + 1) begin   // row 0..10
-                    for (j = 0; j < BLK_SIZE; j = j + 1) begin  // out col 0..3
-                        // 8 taps: ref_ext[i][j+0..j+7], pairs for symmetry
-                        begin : h_compute
-                            s1_hint[i][j] <= fir8(frac_x,
-                                ref_px(ref_ext_flat, i, j+0),
-                                ref_px(ref_ext_flat, i, j+1),
-                                ref_px(ref_ext_flat, i, j+2),
-                                ref_px(ref_ext_flat, i, j+3),
-                                ref_px(ref_ext_flat, i, j+4),
-                                ref_px(ref_ext_flat, i, j+5),
-                                ref_px(ref_ext_flat, i, j+6),
-                                ref_px(ref_ext_flat, i, j+7)
-                            ) >>> 2; // Plain truncation per ITU-T H.265 Clause 8.5.3.3.3 (NO +2 offset)
+                    // ---- H intermediate: BLK_EXT rows × BLK_SIZE cols ----
+                    for (i = 0; i < BLK_EXT; i = i + 1) begin   // row 0..10
+                        for (j = 0; j < BLK_SIZE; j = j + 1) begin  // out col 0..3
+                            // 8 taps: ref_ext[i][j+0..j+7], pairs for symmetry
+                            begin : h_compute
+                                s1_hint[i][j] <= fir8(frac_x,
+                                    ref_px(ref_ext_flat, i, j+0),
+                                    ref_px(ref_ext_flat, i, j+1),
+                                    ref_px(ref_ext_flat, i, j+2),
+                                    ref_px(ref_ext_flat, i, j+3),
+                                    ref_px(ref_ext_flat, i, j+4),
+                                    ref_px(ref_ext_flat, i, j+5),
+                                    ref_px(ref_ext_flat, i, j+6),
+                                    ref_px(ref_ext_flat, i, j+7)
+                                ) >>> 2; // Plain truncation per ITU-T H.265 Clause 8.5.3.3.3 (NO +2 offset)
+                            end
                         end
                     end
-                end
 
-                // ---- V sum on integer pixels: BLK_SIZE × BLK_SIZE ----
-                for (i = 0; i < BLK_SIZE; i = i + 1) begin   // block row 0..3
-                    for (j = 0; j < BLK_SIZE; j = j + 1) begin  // block col 0..3
-                        // V tap at col j+3, rows i..i+7  (integer pixels)
-                        begin : v_compute
-                            s1_vsum[i][j] <= fir8(frac_y,
-                                ref_px(ref_ext_flat, i+0, j+3),
-                                ref_px(ref_ext_flat, i+1, j+3),
-                                ref_px(ref_ext_flat, i+2, j+3),
-                                ref_px(ref_ext_flat, i+3, j+3),
-                                ref_px(ref_ext_flat, i+4, j+3),
-                                ref_px(ref_ext_flat, i+5, j+3),
-                                ref_px(ref_ext_flat, i+6, j+3),
-                                ref_px(ref_ext_flat, i+7, j+3)
-                            );
+                    // ---- V sum on integer pixels: BLK_SIZE × BLK_SIZE ----
+                    for (i = 0; i < BLK_SIZE; i = i + 1) begin   // block row 0..3
+                        for (j = 0; j < BLK_SIZE; j = j + 1) begin  // block col 0..3
+                            // V tap at col j+3, rows i..i+7  (integer pixels)
+                            begin : v_compute
+                                s1_vsum[i][j] <= fir8(frac_y,
+                                    ref_px(ref_ext_flat, i+0, j+3),
+                                    ref_px(ref_ext_flat, i+1, j+3),
+                                    ref_px(ref_ext_flat, i+2, j+3),
+                                    ref_px(ref_ext_flat, i+3, j+3),
+                                    ref_px(ref_ext_flat, i+4, j+3),
+                                    ref_px(ref_ext_flat, i+5, j+3),
+                                    ref_px(ref_ext_flat, i+6, j+3),
+                                    ref_px(ref_ext_flat, i+7, j+3)
+                                );
+                            end
                         end
                     end
                 end
             end
         end
-    end
 
-    // =========================================================================
-    // STAGE 2 — Normalize H output, compute HV sums, pass V sum
-    //
-    // h_out[rb][cb]:  normalize s1_hint[rb+3][cb] → (h_int+8)>>4, clip
-    //                 (rows 3..3+BLK_SIZE-1 of h_int = block rows)
-    //
-    // hv_sum[rb][cb]: V filter applied to s1_hint column cb, rows rb..rb+7
-    //                 (V filter on H-intermediate = HV position)
-    //
-    // s2_vsum: pass-through of s1_vsum for normalization in Stage 3
-    // =========================================================================
-    reg [PIXEL_WIDTH-1:0]      s2_hout      [0:BLK_SIZE-1][0:BLK_SIZE-1];
-    reg signed [HV_SUM_W-1:0]  s2_hvsum     [0:BLK_SIZE-1][0:BLK_SIZE-1];
-    reg signed [H_INT_W-1:0]   s2_vsum      [0:BLK_SIZE-1][0:BLK_SIZE-1];
-    reg signed [H_INT_W-1:0]   s2_hint_hold [0:BLK_SIZE-1][0:BLK_SIZE-1];
-    reg                        s2_valid;
+        // STAGE 2
+        reg [PIXEL_WIDTH-1:0]      s2_hout      [0:BLK_SIZE-1][0:BLK_SIZE-1];
+        reg signed [HV_SUM_W-1:0]  s2_hvsum     [0:BLK_SIZE-1][0:BLK_SIZE-1];
+        reg signed [H_INT_W-1:0]   s2_vsum      [0:BLK_SIZE-1][0:BLK_SIZE-1];
+        reg signed [H_INT_W-1:0]   s2_hint_hold [0:BLK_SIZE-1][0:BLK_SIZE-1];
+        reg                        s2_valid;
 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            s2_valid <= 1'b0;
-        end else begin
-            s2_valid <= s1_valid;
+        always @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                s2_valid <= 1'b0;
+            end else begin
+                s2_valid <= s1_valid;
 
-            if (s1_valid) begin
-                for (i = 0; i < BLK_SIZE; i = i + 1) begin
-                    for (j = 0; j < BLK_SIZE; j = j + 1) begin
+                if (s1_valid) begin
+                    for (i = 0; i < BLK_SIZE; i = i + 1) begin
+                        for (j = 0; j < BLK_SIZE; j = j + 1) begin
 
-                        // ---- H output: normalize h_int at block row i+3 ----
-                        // HM: out = ClipBD((h_int + 8) >> 4, bitDepth)
-                        begin : h_norm
-                            reg signed [HV_SUM_W-1:0] shifted_h;
-                            shifted_h = (s1_hint[i+3][j] + 32'sd8) >>> 4;
-                            s2_hout[i][j] <= clip_px(shifted_h);
-                            s2_hint_hold[i][j] <= s1_hint[i+3][j];
+                            begin : h_norm
+                                reg signed [HV_SUM_W-1:0] shifted_h;
+                                shifted_h = (s1_hint[i+3][j] + 32'sd8) >>> 4;
+                                s2_hout[i][j] <= clip_px(shifted_h);
+                                s2_hint_hold[i][j] <= s1_hint[i+3][j];
+                            end
+
+                            begin : hv_sum_calc
+                                s2_hvsum[i][j] <= fir8_hint(s1_frac_y,
+                                    s1_hint[i+0][j],
+                                    s1_hint[i+1][j],
+                                    s1_hint[i+2][j],
+                                    s1_hint[i+3][j],
+                                    s1_hint[i+4][j],
+                                    s1_hint[i+5][j],
+                                    s1_hint[i+6][j],
+                                    s1_hint[i+7][j]
+                                );
+                            end
+
+                            s2_vsum[i][j] <= s1_vsum[i][j];
                         end
-
-                        // ---- HV sum: V filter on H intermediates (col j, rows i..i+7) ----
-                        begin : hv_sum_calc
-                            s2_hvsum[i][j] <= fir8_hint(s1_frac_y,
-                                s1_hint[i+0][j],
-                                s1_hint[i+1][j],
-                                s1_hint[i+2][j],
-                                s1_hint[i+3][j],
-                                s1_hint[i+4][j],
-                                s1_hint[i+5][j],
-                                s1_hint[i+6][j],
-                                s1_hint[i+7][j]
-                            );
-                        end
-
-                        // Pass-through V sum for normalization in Stage 3
-                        s2_vsum[i][j] <= s1_vsum[i][j];
                     end
                 end
             end
         end
-    end
 
-    // =========================================================================
-    // STAGE 3 — Output register: normalize V and HV, pack all three outputs
-    //
-    // H output: already normalized (s2_hout), pack into h_out_flat
-    // V output: (s2_vsum + 32) >> 6, clip → v_out_flat
-    // HV output: (s2_hvsum + 512) >> 10, clip → hv_out_flat
-    // =========================================================================
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            valid_out      <= 1'b0;
-            h_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
-            v_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
-            hv_out_flat    <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
-            h_interm_flat  <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
-            v_interm_flat  <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
-            hv_interm_flat <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
-        end else begin
-            valid_out <= s2_valid;
+        // STAGE 3
+        always @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                valid_out      <= 1'b0;
+                h_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                v_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                hv_out_flat    <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                h_interm_flat  <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                v_interm_flat  <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                hv_interm_flat <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+            end else begin
+                valid_out <= s2_valid;
 
-            if (s2_valid) begin
-                for (i = 0; i < BLK_SIZE; i = i + 1) begin
-                    for (j = 0; j < BLK_SIZE; j = j + 1) begin
+                if (s2_valid) begin
+                    for (i = 0; i < BLK_SIZE; i = i + 1) begin
+                        for (j = 0; j < BLK_SIZE; j = j + 1) begin
 
-                        // H output — pass s2_hout directly
-                        h_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH]
-                            <= s2_hout[i][j];
-                        h_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
-                            <= s2_hint_hold[i][j][INTERM_WIDTH-1:0];
+                            h_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH]
+                                <= s2_hout[i][j];
+                            h_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
+                                <= s2_hint_hold[i][j][INTERM_WIDTH-1:0];
 
-                        // V output — normalize s2_vsum
-                        // HM: ClipBD((v_sum + 32) >> 6, bitDepth)
-                        begin : v_norm
-                            reg signed [HV_SUM_W-1:0] shifted_v;
-                            shifted_v = (s2_vsum[i][j] + 32'sd32) >>> 6;
-                            v_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH]
-                                <= clip_px(shifted_v);
+                            begin : v_norm
+                                reg signed [HV_SUM_W-1:0] shifted_v;
+                                shifted_v = (s2_vsum[i][j] + 32'sd32) >>> 6;
+                                v_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH]
+                                    <= clip_px(shifted_v);
+                            end
+                            v_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
+                                <= (s2_vsum[i][j] >>> 2);
+
+                            begin : hv_norm
+                                reg signed [HV_SUM_W-1:0] shifted_hv;
+                                shifted_hv = (s2_hvsum[i][j] + 32'sd512) >>> 10;
+                                hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH]
+                                    <= clip_px(shifted_hv);
+                            end
+                            hv_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
+                                <= (s2_hvsum[i][j] >>> 6);
                         end
-                        v_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
-                            <= (s2_vsum[i][j] >>> 2);
-
-                        // HV output — normalize s2_hvsum
-                        // HM / ITU-T 8.5.3.3.3: ClipBD((hv_sum + 512) >> 10, bitDepth)
-                        begin : hv_norm
-                            reg signed [HV_SUM_W-1:0] shifted_hv;
-                            shifted_hv = (s2_hvsum[i][j] + 32'sd512) >>> 10;
-                            hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*i+j) +: PIXEL_WIDTH]
-                                <= clip_px(shifted_hv);
-                        end
-                        hv_interm_flat[INTERM_WIDTH*(BLK_SIZE*i+j) +: INTERM_WIDTH]
-                            <= (s2_hvsum[i][j] >>> 6);
                     end
                 end
             end
         end
+
+    end else begin : gen_folded_4fir
+        // 4 unified fir8_hint lanes (1 row of 4 pixels/cycle) + registered output stage
+        localparam [2:0]
+            F_IDLE     = 3'd0,
+            F_H_ONLY   = 3'd1,
+            F_V_ONLY   = 3'd2,
+            F_HV_H     = 3'd3,
+            F_HV_WAIT  = 3'd4,
+            F_HV_V     = 3'd5,
+            F_DRAIN    = 3'd6;
+
+        localparam [1:0]
+            RES_H    = 2'd0,
+            RES_V    = 2'd1,
+            RES_HV_H = 2'd2,
+            RES_HV_V = 2'd3;
+
+        reg [2:0] f_state;
+        reg [1:0] f_frac_x, f_frac_y;
+        reg [3:0] f_row;
+        reg [PIXEL_WIDTH*BLK_EXT*BLK_EXT-1:0] f_ref_ext;
+        reg signed [H_INT_W-1:0] s1_hint [0:BLK_EXT-1][0:BLK_SIZE-1];
+
+        // Stage A->B tap registers (isolate 11:1 row/state mux from FIR adder tree)
+        reg                      tap_v;
+        reg [1:0]                tap_frac;
+        reg [1:0]                tap_mode;
+        reg [3:0]                tap_row;
+        reg                      tap_last;
+        reg signed [H_INT_W-1:0] tap_r [0:BLK_SIZE-1][0:7];
+
+        // Registered FIR output stage (guarantees > 200 MHz timing)
+        reg        fir_res_v;
+        reg [1:0]  fir_res_mode;
+        reg [3:0]  fir_res_row;
+        reg        fir_res_last;
+        reg signed [HV_SUM_W-1:0] fir_res [0:BLK_SIZE-1];
+
+        // 4 unified FIR operand rows selected combinationally from f_state & f_row
+        reg [1:0]                 lane_frac;
+        reg signed [H_INT_W-1:0]  lane_tap [0:BLK_SIZE-1][0:7];
+        reg [3:0]                 h_src_row;
+        integer li, lj;
+
+        always @(*) begin
+            lane_frac = (f_state == F_H_ONLY || f_state == F_HV_H) ? f_frac_x : f_frac_y;
+            h_src_row = (f_state == F_H_ONLY) ? (f_row + 4'd3) : f_row;
+            for (lj = 0; lj < BLK_SIZE; lj = lj + 1) begin
+                for (li = 0; li < 8; li = li + 1) begin
+                    if (f_state == F_H_ONLY || f_state == F_HV_H) begin
+                        lane_tap[lj][li] = $signed({{(H_INT_W-PIXEL_WIDTH){1'b0}}, ref_px(f_ref_ext, h_src_row, lj + li)});
+                    end else if (f_state == F_V_ONLY) begin
+                        lane_tap[lj][li] = $signed({{(H_INT_W-PIXEL_WIDTH){1'b0}}, ref_px(f_ref_ext, f_row + li, lj + 3)});
+                    end else begin
+                        lane_tap[lj][li] = s1_hint[f_row + li][lj];
+                    end
+                end
+            end
+        end
+
+        wire signed [HV_SUM_W-1:0] lane_out [0:BLK_SIZE-1];
+        genvar gl;
+        for (gl = 0; gl < BLK_SIZE; gl = gl + 1) begin : gen_4fir_lanes
+            assign lane_out[gl] = fir8_hint(tap_frac,
+                tap_r[gl][0], tap_r[gl][1], tap_r[gl][2], tap_r[gl][3],
+                tap_r[gl][4], tap_r[gl][5], tap_r[gl][6], tap_r[gl][7]);
+        end
+
+        integer fi, fj;
+        always @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                f_state        <= F_IDLE;
+                f_frac_x       <= 2'd0;
+                f_frac_y       <= 2'd0;
+                f_row          <= 4'd0;
+                f_ref_ext      <= {(PIXEL_WIDTH*BLK_EXT*BLK_EXT){1'b0}};
+                tap_v          <= 1'b0;
+                tap_frac       <= 2'd0;
+                tap_mode       <= 2'd0;
+                tap_row        <= 4'd0;
+                tap_last       <= 1'b0;
+                for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin
+                    for (fi = 0; fi < 8; fi = fi + 1) tap_r[fj][fi] <= {H_INT_W{1'b0}};
+                end
+                fir_res_v      <= 1'b0;
+                fir_res_mode   <= 2'd0;
+                fir_res_row    <= 4'd0;
+                fir_res_last   <= 1'b0;
+                for (fj = 0; fj < BLK_SIZE; fj = fj + 1) fir_res[fj] <= {HV_SUM_W{1'b0}};
+                valid_out      <= 1'b0;
+                h_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                v_out_flat     <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                hv_out_flat    <= {(PIXEL_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                h_interm_flat  <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                v_interm_flat  <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+                hv_interm_flat <= {(INTERM_WIDTH*BLK_SIZE*BLK_SIZE){1'b0}};
+            end else begin
+                valid_out <= 1'b0;
+                tap_v     <= 1'b0;
+                fir_res_v <= 1'b0;
+
+                // Stage B: compute 4 FIR lanes from registered taps -> fir_res
+                if (tap_v) begin
+                    fir_res_v    <= 1'b1;
+                    fir_res_mode <= tap_mode;
+                    fir_res_row  <= tap_row;
+                    fir_res_last <= tap_last;
+                    for (fj = 0; fj < BLK_SIZE; fj = fj + 1) fir_res[fj] <= lane_out[fj];
+                end
+
+                // Normalize / store registered FIR output stage
+                if (fir_res_v) begin
+                    case (fir_res_mode)
+                        RES_H: begin
+                            for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_h
+                                reg signed [HV_SUM_W-1:0] hint_s, sh_h;
+                                hint_s = fir_res[fj] >>> 2;
+                                sh_h   = (hint_s + 32'sd8) >>> 4;
+                                h_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_h);
+                            end
+                            if (fir_res_last) valid_out <= 1'b1;
+                        end
+                        RES_V: begin
+                            for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_v
+                                reg signed [HV_SUM_W-1:0] sh_v;
+                                sh_v = (fir_res[fj] + 32'sd32) >>> 6;
+                                v_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_v);
+                            end
+                            if (fir_res_last) valid_out <= 1'b1;
+                        end
+                        RES_HV_H: begin
+                            for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_hvh
+                                reg signed [HV_SUM_W-1:0] hint_hv;
+                                hint_hv = fir_res[fj] >>> 2;
+                                s1_hint[fir_res_row][fj] <= hint_hv[H_INT_W-1:0];
+                            end
+                        end
+                        RES_HV_V: begin
+                            for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin : fn_hvv
+                                reg signed [HV_SUM_W-1:0] sh_hv;
+                                sh_hv = (fir_res[fj] + 32'sd512) >>> 10;
+                                hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*fir_res_row + fj) +: PIXEL_WIDTH] <= clip_px(sh_hv);
+                            end
+                            if (fir_res_last) valid_out <= 1'b1;
+                        end
+                    endcase
+                end
+
+                case (f_state)
+                    F_IDLE: begin
+                        if (valid_in) begin
+                            f_frac_x  <= frac_x;
+                            f_frac_y  <= frac_y;
+                            f_ref_ext <= ref_ext_flat;
+                            f_row     <= 4'd0;
+                            if (frac_x == 2'd0 && frac_y == 2'd0) begin
+                                for (fi = 0; fi < BLK_SIZE; fi = fi + 1) begin
+                                    for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin
+                                        h_out_flat [PIXEL_WIDTH*(BLK_SIZE*fi+fj) +: PIXEL_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3);
+                                        v_out_flat [PIXEL_WIDTH*(BLK_SIZE*fi+fj) +: PIXEL_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3);
+                                        hv_out_flat[PIXEL_WIDTH*(BLK_SIZE*fi+fj) +: PIXEL_WIDTH] <= ref_px(ref_ext_flat, fi+3, fj+3);
+                                    end
+                                end
+                                valid_out <= 1'b1;
+                            end else if (frac_y == 2'd0) begin
+                                f_state <= F_H_ONLY;
+                            end else if (frac_x == 2'd0) begin
+                                f_state <= F_V_ONLY;
+                            end else begin
+                                f_state <= F_HV_H;
+                            end
+                        end
+                    end
+
+                    F_H_ONLY: begin
+                        tap_v    <= 1'b1;
+                        tap_frac <= lane_frac;
+                        tap_mode <= RES_H;
+                        tap_row  <= f_row;
+                        tap_last <= (f_row == BLK_SIZE - 1);
+                        for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin
+                            for (fi = 0; fi < 8; fi = fi + 1) tap_r[fj][fi] <= lane_tap[fj][fi];
+                        end
+                        if (f_row == BLK_SIZE - 1) f_state <= F_DRAIN;
+                        else                       f_row   <= f_row + 4'd1;
+                    end
+
+                    F_V_ONLY: begin
+                        tap_v    <= 1'b1;
+                        tap_frac <= lane_frac;
+                        tap_mode <= RES_V;
+                        tap_row  <= f_row;
+                        tap_last <= (f_row == BLK_SIZE - 1);
+                        for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin
+                            for (fi = 0; fi < 8; fi = fi + 1) tap_r[fj][fi] <= lane_tap[fj][fi];
+                        end
+                        if (f_row == BLK_SIZE - 1) f_state <= F_DRAIN;
+                        else                       f_row   <= f_row + 4'd1;
+                    end
+
+                    F_HV_H: begin
+                        tap_v    <= 1'b1;
+                        tap_frac <= lane_frac;
+                        tap_mode <= RES_HV_H;
+                        tap_row  <= f_row;
+                        tap_last <= 1'b0;
+                        for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin
+                            for (fi = 0; fi < 8; fi = fi + 1) tap_r[fj][fi] <= lane_tap[fj][fi];
+                        end
+                        if (f_row == BLK_EXT - 1) begin
+                            f_row   <= 4'd0;
+                            f_state <= F_HV_WAIT;
+                        end else begin
+                            f_row <= f_row + 4'd1;
+                        end
+                    end
+
+                    F_HV_WAIT: begin
+                        if (f_row == 4'd0) begin
+                            f_row <= 4'd1;
+                        end else begin
+                            f_row   <= 4'd0;
+                            f_state <= F_HV_V;
+                        end
+                    end
+
+                    F_HV_V: begin
+                        tap_v    <= 1'b1;
+                        tap_frac <= lane_frac;
+                        tap_mode <= RES_HV_V;
+                        tap_row  <= f_row;
+                        tap_last <= (f_row == BLK_SIZE - 1);
+                        for (fj = 0; fj < BLK_SIZE; fj = fj + 1) begin
+                            for (fi = 0; fi < 8; fi = fi + 1) tap_r[fj][fi] <= lane_tap[fj][fi];
+                        end
+                        if (f_row == BLK_SIZE - 1) f_state <= F_DRAIN;
+                        else                       f_row   <= f_row + 4'd1;
+                    end
+
+                    F_DRAIN: begin
+                        if (valid_out) f_state <= F_IDLE;
+                    end
+
+                    default: f_state <= F_IDLE;
+                endcase
+            end
+        end
+
     end
+    endgenerate
 
     // =========================================================================
     // Simulation checks

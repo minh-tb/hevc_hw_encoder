@@ -48,6 +48,8 @@ module nal_writer (
     //=========================================================================
     // Control — called once per NAL unit
     //=========================================================================
+    input  wire         picture_start,pad_final,
+    input  wire [31:0]  picture_bins,raw_bits_div32,
     input  wire         nal_start,          // pulse: begin new NAL unit
     input  wire [5:0]   nal_type,           // NAL_VPS_NUT, NAL_SPS_NUT, etc.
     input  wire [2:0]   temporal_id,        // 0..6 (nuh_temporal_id_plus1 = +1)
@@ -87,12 +89,25 @@ module nal_writer (
     localparam S_RBSP        = 4'd4;   // write RBSP payload bytes (handles inline 0x03 EPB)
     // 4'd5 retired (EPB insertion folded inline inside S_RBSP)
     localparam S_DONE        = 4'd6;
+    localparam S_PAD         = 4'd7;
 
     reg [3:0]  state;
     reg [1:0]  sc_cnt;      // start code byte counter (0=0x00, 1=0x00, 2=0x00, 3=0x01)
     reg [5:0]  cur_nal_type;
     reg [2:0]  cur_temp_id;
     reg        nal_end_pending;
+    // HM 18.0 TEncGOP::cabac_zero_word_padding. Count escaped VCL bytes,
+    // including both header bytes and excluding each Annex B start code.
+    reg [31:0] prior_vcl,target_bytes,base_bytes;
+    reg [1:0] pad_index;
+    wire [31:0] vcl_bytes=prior_vcl+nal_byte_count-4;
+    wire [31:0] adjusted_bins=picture_bins>raw_bits_div32 ? picture_bins-raw_bits_div32 : 0;
+    always @(posedge clk) begin
+        target_bytes<=({2'd0,adjusted_bins}*3+31)>>5;
+        if(!rst_n || picture_start===1'b1) prior_vcl<=0;
+        else if(state==S_RBSP && (nal_end || nal_end_pending) && !rbsp_valid &&
+                (!out_valid || out_ready) && cur_nal_type<32) prior_vcl<=vcl_bytes;
+    end
 
     //-------------------------------------------------------------------------
     // NAL unit header (HEVC spec 7.3.1.2)
@@ -230,7 +245,9 @@ module nal_writer (
                         out_last_in_nal <= 1'b0;
                         nal_end_pending <= 1'b0;
                         total_nal_count <= total_nal_count + 32'd1;
-                        state <= S_DONE;
+                        pad_index<=0;
+                        base_bytes<=vcl_bytes;
+                        state <= cur_nal_type<32 && pad_final===1'b1 && target_bytes>vcl_bytes ? S_PAD : S_DONE;
                     end else if (out_ready || !out_valid) begin
                         if (need_epb && !inserting_epb) begin
                             // Insert emulation prevention byte 0x03 first
@@ -265,6 +282,17 @@ module nal_writer (
                 end
 
                 //--------------------------------------------------------------
+                S_PAD: if(out_ready || !out_valid) begin
+                    out_valid<=1;
+                    out_byte<=pad_index==2 ? 8'h03 : 8'h00;
+                    nal_byte_count<=nal_byte_count+1;
+                    base_bytes<=base_bytes+1;
+                    pad_index<=pad_index==2 ? 0 : pad_index+1'b1;
+                    if(pad_index==2 && base_bytes+1>=target_bytes) begin
+                        out_last_in_nal<=1;
+                        state<=S_DONE;
+                    end
+                end
                 S_DONE: begin
                     nal_end_pending <= 1'b0;
                     if (out_ready || !out_valid) begin

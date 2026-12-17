@@ -43,19 +43,21 @@ module mc_window_fetch #(
     // Synchronous True Dual-Port DPB RAM read interface (Port A + Port B)
     output reg  [ADDR_W-1:0]      rd_addr_a,           // Linear y*stride+x without slot offset, Clip3-clamped
     output reg  [ADDR_W-1:0]      rd_addr_b,
-    input  wire [PW-1:0]          rd_data_l0_a,        // 1-cycle sync BRAM return L0 Port A
-    input  wire [PW-1:0]          rd_data_l0_b,        // 1-cycle sync BRAM return L0 Port B
-    input  wire [PW-1:0]          rd_data_l1_a,        // 1-cycle sync BRAM return L1 Port A
-    input  wire [PW-1:0]          rd_data_l1_b,        // 1-cycle sync BRAM return L1 Port B
+    input  wire [PW-1:0]          rd_data_a,           // 1-cycle sync BRAM return Port A
+    input  wire [PW-1:0]          rd_data_b,           // 1-cycle sync BRAM return Port B
 
     // Output window stream to subpel_interpolation_core
     output reg                    win_valid,           // 1 pulse per output sample (raster order)
-    output reg  [PW*64-1:0]       win_l0_flat,         // 8x8 luma, low 16 entries for 4x4 chroma
-    output reg  [PW*64-1:0]       win_l1_flat,
+    output reg  [PW*64-1:0]       win_flat,            // 8x8 luma, low 16 entries for 4x4 chroma
     output reg  [5:0]             win_x,               // Current sample coordinate within TU (0..N-1)
     output reg  [5:0]             win_y,
     output reg                    win_last,            // Asserted on last sample of TU
-    output wire                   busy                 // High while processing TU
+    output wire                   busy,                // High while processing TU
+
+    // optional rectangular window bounds (X/Z-safe, Catch #4)
+    input  wire                   rect_en,
+    input  wire [5:0]             win_w,
+    input  wire [5:0]             win_h
 );
 
     localparam integer FRAME_W_C = FRAME_W_Y / 2;
@@ -132,6 +134,9 @@ module mc_window_fetch #(
     reg signed [12:0] reg_base_x;
     reg signed [12:0] reg_base_y;
     reg [1:0]         reg_mode;
+    reg               reg_rect_en;
+    reg [5:0]         reg_win_w;
+    reg [5:0]         reg_win_h;
 
     // Issue engine coordinates & beat step
     reg [5:0] issue_x;
@@ -139,10 +144,8 @@ module mc_window_fetch #(
     reg [4:0] issue_step;
 
     // Window storage (2D arrays + Row-start reuse buffer for 1C)
-    reg [PW-1:0] win_mem_l0  [0:7][0:7];
-    reg [PW-1:0] win_mem_l1  [0:7][0:7];
-    reg [PW-1:0] row0_win_l0 [0:7][0:7];
-    reg [PW-1:0] row0_win_l1 [0:7][0:7];
+    reg [PW-1:0] win_mem  [0:7][0:7];
+    reg [PW-1:0] row0_win [0:7][0:7];
 
     // 2-stage pipeline tracking (addr @ T -> BRAM @ T+1 -> return/emit @ T+2)
     reg       pipe1_en, pipe2_en;
@@ -164,13 +167,19 @@ module mc_window_fetch #(
 
     // Safe 4-state fractional phase & hold checks: unconnected inputs default to 2D / un-stalled
 `ifdef SYNTHESIS
-    wire in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] == 2'd0) : (frac_x == 3'd0);
-    wire in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] == 2'd0) : (frac_y == 3'd0);
-    wire rd_hold_eff = rd_hold;
+    wire       in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] == 2'd0) : (frac_x == 3'd0);
+    wire       in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] == 2'd0) : (frac_y == 3'd0);
+    wire       rd_hold_eff = rd_hold;
+    wire       in_rect_en  = rect_en;
+    wire [5:0] in_win_w    = win_w;
+    wire [5:0] in_win_h    = win_h;
 `else
-    wire in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] === 2'd0) : (frac_x === 3'd0);
-    wire in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] === 2'd0) : (frac_y === 3'd0);
-    wire rd_hold_eff = (rd_hold === 1'b1);
+    wire       in_fx_zero  = (comp == 2'd0) ? (frac_x[1:0] === 2'd0) : (frac_x === 3'd0);
+    wire       in_fy_zero  = (comp == 2'd0) ? (frac_y[1:0] === 2'd0) : (frac_y === 3'd0);
+    wire       rd_hold_eff = (rd_hold === 1'b1);
+    wire       in_rect_en  = (rect_en === 1'b1);
+    wire [5:0] in_win_w    = ((^win_w === 1'b0) || (^win_w === 1'b1)) ? win_w : 6'd4;
+    wire [5:0] in_win_h    = ((^win_h === 1'b0) || (^win_h === 1'b1)) ? win_h : 6'd4;
 `endif
     wire [1:0] in_mode = (in_fx_zero && in_fy_zero) ? M_0D  :
                          (!in_fx_zero && in_fy_zero) ? M_1DH :
@@ -188,10 +197,15 @@ module mc_window_fetch #(
     wire [5:0]         iss_cur_y   = (state == S_IDLE) ? 6'd0 : issue_y;
     wire [4:0]         iss_cur_stp = (state == S_IDLE) ? 5'd0 : issue_step;
 
+    wire       iss_rect_en = (state == S_IDLE) ? in_rect_en : reg_rect_en;
+    wire [5:0] iss_win_w   = (state == S_IDLE) ? in_win_w   : reg_win_w;
+    wire [5:0] iss_win_h   = (state == S_IDLE) ? in_win_h   : reg_win_h;
     wire       iss_is_luma = (iss_comp == 2'd0);
     wire [5:0] iss_tu_n    = 6'd1 << iss_log2;
-    wire       iss_last_x  = (iss_cur_x == (iss_tu_n - 6'd1));
-    wire       iss_last_y  = (iss_cur_y == (iss_tu_n - 6'd1));
+    wire [5:0] iss_w       = iss_rect_en ? iss_win_w : iss_tu_n;
+    wire [5:0] iss_h       = iss_rect_en ? iss_win_h : iss_tu_n;
+    wire       iss_last_x  = (iss_cur_x == (iss_w - 6'd1));
+    wire       iss_last_y  = (iss_cur_y == (iss_h - 6'd1));
 
     reg [4:0]         step_max;
     reg               comb_b_en;
@@ -370,17 +384,14 @@ module mc_window_fetch #(
     //-------------------------------------------------------------------------
     // Write-Through Window Bypass & Flatten (eliminates drain->emit bubble)
     //-------------------------------------------------------------------------
-    reg [PW-1:0]    next_win_l0 [0:7][0:7];
-    reg [PW-1:0]    next_win_l1 [0:7][0:7];
-    reg [PW*64-1:0] flat_l0_comb;
-    reg [PW*64-1:0] flat_l1_comb;
+    reg [PW-1:0]    next_win [0:7][0:7];
+    reg [PW*64-1:0] flat_comb;
     integer wy_i, wx_i;
 
     always @(*) begin
         for (wy_i = 0; wy_i < 8; wy_i = wy_i + 1) begin
             for (wx_i = 0; wx_i < 8; wx_i = wx_i + 1) begin
-                next_win_l0[wy_i][wx_i] = win_mem_l0[wy_i][wx_i];
-                next_win_l1[wy_i][wx_i] = win_mem_l1[wy_i][wx_i];
+                next_win[wy_i][wx_i] = win_mem[wy_i][wx_i];
             end
         end
 
@@ -388,43 +399,34 @@ module mc_window_fetch #(
             if (pipe2_mode == PMODE_1DH_SHIFT) begin
                 if (reg_comp == 2'd0) begin
                     for (wx_i = 0; wx_i < 7; wx_i = wx_i + 1) begin
-                        next_win_l0[3][wx_i] = win_mem_l0[3][wx_i + 1];
-                        next_win_l1[3][wx_i] = win_mem_l1[3][wx_i + 1];
+                        next_win[3][wx_i] = win_mem[3][wx_i + 1];
                     end
-                    next_win_l0[3][7] = rd_data_l0_a;
-                    next_win_l1[3][7] = rd_data_l1_a;
+                    next_win[3][7] = rd_data_a;
                 end else begin
                     for (wx_i = 0; wx_i < 3; wx_i = wx_i + 1) begin
-                        next_win_l0[1][wx_i] = win_mem_l0[1][wx_i + 1];
-                        next_win_l1[1][wx_i] = win_mem_l1[1][wx_i + 1];
+                        next_win[1][wx_i] = win_mem[1][wx_i + 1];
                     end
-                    next_win_l0[1][3] = rd_data_l0_a;
-                    next_win_l1[1][3] = rd_data_l1_a;
+                    next_win[1][3] = rd_data_a;
                 end
             end else begin
-                next_win_l0[pipe2_wya][pipe2_wxa] = rd_data_l0_a;
-                next_win_l1[pipe2_wya][pipe2_wxa] = rd_data_l1_a;
+                next_win[pipe2_wya][pipe2_wxa] = rd_data_a;
                 if (pipe2_b_en) begin
-                    next_win_l0[pipe2_wyb][pipe2_wxb] = rd_data_l0_b;
-                    next_win_l1[pipe2_wyb][pipe2_wxb] = rd_data_l1_b;
+                    next_win[pipe2_wyb][pipe2_wxb] = rd_data_b;
                 end
             end
         end
 
-        flat_l0_comb = {(PW*64){1'b0}};
-        flat_l1_comb = {(PW*64){1'b0}};
+        flat_comb = {(PW*64){1'b0}};
         if (reg_comp == 2'd0) begin
             for (wy_i = 0; wy_i < 8; wy_i = wy_i + 1) begin
                 for (wx_i = 0; wx_i < 8; wx_i = wx_i + 1) begin
-                    flat_l0_comb[PW*(wy_i*8 + wx_i) +: PW] = next_win_l0[wy_i][wx_i];
-                    flat_l1_comb[PW*(wy_i*8 + wx_i) +: PW] = next_win_l1[wy_i][wx_i];
+                    flat_comb[PW*(wy_i*8 + wx_i) +: PW] = next_win[wy_i][wx_i];
                 end
             end
         end else begin
             for (wy_i = 0; wy_i < 4; wy_i = wy_i + 1) begin
                 for (wx_i = 0; wx_i < 4; wx_i = wx_i + 1) begin
-                    flat_l0_comb[PW*(wy_i*4 + wx_i) +: PW] = next_win_l0[wy_i][wx_i];
-                    flat_l1_comb[PW*(wy_i*4 + wx_i) +: PW] = next_win_l1[wy_i][wx_i];
+                    flat_comb[PW*(wy_i*4 + wx_i) +: PW] = next_win[wy_i][wx_i];
                 end
             end
         end
@@ -443,6 +445,9 @@ module mc_window_fetch #(
             reg_base_x       <= 13'sd0;
             reg_base_y       <= 13'sd0;
             reg_mode         <= M_2D;
+            reg_rect_en      <= 1'b0;
+            reg_win_w        <= 6'd4;
+            reg_win_h        <= 6'd4;
             issue_x          <= 6'd0;
             issue_y          <= 6'd0;
             issue_step       <= 5'd0;
@@ -480,14 +485,11 @@ module mc_window_fetch #(
             win_x            <= 6'd0;
             win_y            <= 6'd0;
             win_last         <= 1'b0;
-            win_l0_flat      <= {(PW*64){1'b0}};
-            win_l1_flat      <= {(PW*64){1'b0}};
+            win_flat         <= {(PW*64){1'b0}};
             for (sh_r = 0; sh_r < 8; sh_r = sh_r + 1) begin
                 for (sh_c = 0; sh_c < 8; sh_c = sh_c + 1) begin
-                    win_mem_l0[sh_r][sh_c]  <= {PW{1'b0}};
-                    win_mem_l1[sh_r][sh_c]  <= {PW{1'b0}};
-                    row0_win_l0[sh_r][sh_c] <= {PW{1'b0}};
-                    row0_win_l1[sh_r][sh_c] <= {PW{1'b0}};
+                    win_mem[sh_r][sh_c]  <= {PW{1'b0}};
+                    row0_win[sh_r][sh_c] <= {PW{1'b0}};
                 end
             end
         end else begin
@@ -518,19 +520,17 @@ module mc_window_fetch #(
             // Stage 2: Write returning data into win_mem / row0_win & emit window
             if (pipe2_en) begin
                 if (pipe2_emit) begin
-                    win_valid   <= 1'b1;
-                    win_x       <= pipe2_px;
-                    win_y       <= pipe2_py;
-                    win_last    <= pipe2_last;
-                    win_l0_flat <= flat_l0_comb;
-                    win_l1_flat <= flat_l1_comb;
+                    win_valid <= 1'b1;
+                    win_x     <= pipe2_px;
+                    win_y     <= pipe2_py;
+                    win_last  <= pipe2_last;
+                    win_flat  <= flat_comb;
                 end
 
                 if (pipe2_emit && pipe2_save_row0) begin
                     for (sh_r = 0; sh_r < 8; sh_r = sh_r + 1) begin
                         for (sh_c = 0; sh_c < 8; sh_c = sh_c + 1) begin
-                            row0_win_l0[sh_r][sh_c] <= next_win_l0[sh_r][sh_c];
-                            row0_win_l1[sh_r][sh_c] <= next_win_l1[sh_r][sh_c];
+                            row0_win[sh_r][sh_c] <= next_win[sh_r][sh_c];
                         end
                     end
                 end
@@ -539,8 +539,7 @@ module mc_window_fetch #(
                     // Load win_mem[0..6] from row0_win[1..7] for row (0, y+1)
                     for (sh_r = 0; sh_r < 7; sh_r = sh_r + 1) begin
                         for (sh_c = 0; sh_c < 8; sh_c = sh_c + 1) begin
-                            win_mem_l0[sh_r][sh_c] <= row0_win_l0[sh_r + 1][sh_c];
-                            win_mem_l1[sh_r][sh_c] <= row0_win_l1[sh_r + 1][sh_c];
+                            win_mem[sh_r][sh_c] <= row0_win[sh_r + 1][sh_c];
                         end
                     end
                 end else if (pipe2_emit && pipe2_shift_h) begin
@@ -548,23 +547,20 @@ module mc_window_fetch #(
                     if (reg_comp == 2'd0) begin
                         for (sh_r = 0; sh_r < 8; sh_r = sh_r + 1) begin
                             for (sh_c = 0; sh_c < 7; sh_c = sh_c + 1) begin
-                                win_mem_l0[sh_r][sh_c] <= next_win_l0[sh_r][sh_c + 1];
-                                win_mem_l1[sh_r][sh_c] <= next_win_l1[sh_r][sh_c + 1];
+                                win_mem[sh_r][sh_c] <= next_win[sh_r][sh_c + 1];
                             end
                         end
                     end else begin
                         for (sh_r = 0; sh_r < 4; sh_r = sh_r + 1) begin
                             for (sh_c = 0; sh_c < 3; sh_c = sh_c + 1) begin
-                                win_mem_l0[sh_r][sh_c] <= next_win_l0[sh_r][sh_c + 1];
-                                win_mem_l1[sh_r][sh_c] <= next_win_l1[sh_r][sh_c + 1];
+                                win_mem[sh_r][sh_c] <= next_win[sh_r][sh_c + 1];
                             end
                         end
                     end
                 end else begin
                     for (sh_r = 0; sh_r < 8; sh_r = sh_r + 1) begin
                         for (sh_c = 0; sh_c < 8; sh_c = sh_c + 1) begin
-                            win_mem_l0[sh_r][sh_c] <= next_win_l0[sh_r][sh_c];
-                            win_mem_l1[sh_r][sh_c] <= next_win_l1[sh_r][sh_c];
+                            win_mem[sh_r][sh_c] <= next_win[sh_r][sh_c];
                         end
                     end
                 end
@@ -581,6 +577,9 @@ module mc_window_fetch #(
                             reg_base_x       <= base_x;
                             reg_base_y       <= base_y;
                             reg_mode         <= in_mode;
+                            reg_rect_en      <= in_rect_en;
+                            reg_win_w        <= in_win_w;
+                            reg_win_h        <= in_win_h;
 
                             rd_addr_a        <= comb_rd_addr_a;
                             rd_addr_b        <= comb_rd_addr_b;
@@ -609,7 +608,7 @@ module mc_window_fetch #(
                                 issue_y    <= 6'd0;
                                 issue_step <= 5'd1;
                             end
-                            state <= S_ACTIVE;
+                            state <= comb_last ? S_WAIT_LAST : S_ACTIVE;
                         end
                     end
 

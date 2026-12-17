@@ -4,7 +4,7 @@ module axi_read_arbiter (
     input  wire         clk,
     input  wire         rst_n,
 
-    // Port 0 (High Priority - ref_frame_buffer)
+    // Port 0 (ref_frame_buffer)
     input  wire         p0_arvalid,
     output wire         p0_arready,
     input  wire [32:0]  p0_araddr,
@@ -16,7 +16,7 @@ module axi_read_arbiter (
     output wire [255:0] p0_rdata,
     output wire         p0_rlast,
 
-    // Port 1 (Low Priority - frame_store)
+    // Port 1 (frame_store)
     input  wire         p1_arvalid,
     output wire         p1_arready,
     input  wire [32:0]  p1_araddr,
@@ -44,8 +44,16 @@ module axi_read_arbiter (
     reg sel;          // 0 for p0, 1 for p1 (latched during AR handshake for R-channel)
     reg active_read;  // 1 while waiting for R-data after AR handshake
 
-    wire arb_sel = !p0_arvalid && p1_arvalid; // 0 for p0, 1 for p1
+    // Round robin at burst boundaries. Lock AR payload even before ARREADY.
+    // AW/W/B run independently of the two read clients.
     wire ar_handshake = m_arvalid && m_arready;
+    reg locked, held_sel, prefer_one;
+    wire arb_sel = locked ? held_sel : (p1_arvalid && (!p0_arvalid || prefer_one));
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin locked<=0; held_sel<=0; prefer_one<=0; end
+        else if (ar_handshake) begin locked<=0; prefer_one<=!arb_sel; end
+        else if (m_arvalid) begin locked<=1; held_sel<=arb_sel; end
+    end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

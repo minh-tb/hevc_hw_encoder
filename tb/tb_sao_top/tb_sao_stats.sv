@@ -43,6 +43,36 @@ module tb_sao_stats;
     logic [74:0] eo_offset;
     logic [14:0] band_pos;
     logic [59:0] bo_offset;
+    logic        sao_merge_left;
+    logic        sao_merge_up;
+
+    logic        left_sao_valid;
+    logic [5:0]  left_sao_type;
+    logic [5:0]  left_eo_class;
+    logic [74:0] left_eo_offset;
+    logic [14:0] left_band_pos;
+    logic [59:0] left_bo_offset;
+    logic        top_sao_valid;
+    logic [5:0]  top_sao_type;
+    logic [5:0]  top_eo_class;
+    logic [74:0] top_eo_offset;
+    logic [14:0] top_band_pos;
+    logic [59:0] top_bo_offset;
+
+    logic        par_sao_merge_left;
+    logic        par_sao_merge_up;
+
+    // Legacy FULL_FRAME_EO_EN=0 instance signals
+    logic        leg_done;
+    logic        leg_rec_rd_valid, leg_org_rd_valid;
+    logic [5:0]  leg_rec_rd_x, leg_rec_rd_y, leg_org_rd_x, leg_org_rd_y;
+    logic [1:0]  leg_rec_rd_comp, leg_org_rd_comp;
+    logic [9:0]  leg_rec_resp_data, leg_org_resp_data;
+    logic [5:0]  leg_sao_type, leg_eo_class;
+    logic [74:0] leg_eo_offset;
+    logic [14:0] leg_band_pos;
+    logic [59:0] leg_bo_offset;
+    logic        leg_sao_merge_left, leg_sao_merge_up;
 
     logic [9:0]  par_rec_resp_y, par_rec_resp_cb, par_rec_resp_cr;
     logic [9:0]  par_org_resp_y, par_org_resp_u,  par_org_resp_v;
@@ -86,7 +116,21 @@ module tb_sao_stats;
         .eo_class(eo_class),
         .eo_offset(eo_offset),
         .band_pos(band_pos),
-        .bo_offset(bo_offset)
+        .bo_offset(bo_offset),
+        .left_sao_valid(left_sao_valid),
+        .left_sao_type(left_sao_type),
+        .left_eo_class(left_eo_class),
+        .left_eo_offset(left_eo_offset),
+        .left_band_pos(left_band_pos),
+        .left_bo_offset(left_bo_offset),
+        .top_sao_valid(top_sao_valid),
+        .top_sao_type(top_sao_type),
+        .top_eo_class(top_eo_class),
+        .top_eo_offset(top_eo_offset),
+        .top_band_pos(top_band_pos),
+        .top_bo_offset(top_bo_offset),
+        .sao_merge_left(sao_merge_left),
+        .sao_merge_up(sao_merge_up)
     );
 
     sao_stats #(
@@ -120,7 +164,70 @@ module tb_sao_stats;
         .eo_class(par_eo_class),
         .eo_offset(par_eo_offset),
         .band_pos(par_band_pos),
-        .bo_offset(par_bo_offset)
+        .bo_offset(par_bo_offset),
+        .left_sao_valid(left_sao_valid),
+        .left_sao_type(left_sao_type),
+        .left_eo_class(left_eo_class),
+        .left_eo_offset(left_eo_offset),
+        .left_band_pos(left_band_pos),
+        .left_bo_offset(left_bo_offset),
+        .top_sao_valid(top_sao_valid),
+        .top_sao_type(top_sao_type),
+        .top_eo_class(top_eo_class),
+        .top_eo_offset(top_eo_offset),
+        .top_band_pos(top_band_pos),
+        .top_bo_offset(top_bo_offset),
+        .sao_merge_left(par_sao_merge_left),
+        .sao_merge_up(par_sao_merge_up)
+    );
+
+    sao_stats #(
+        .SINGLE_PASS_CAUSAL_SYNC(0),
+        .PARALLEL_YCBCR_MODE(0),
+        .FULL_FRAME_EO_EN(0)
+    ) dut_legacy (
+        .clk(clk),
+        .rst_n(rst_n),
+        .start(start),
+        .done(leg_done),
+        .ctu_x(ctu_x),
+        .ctu_y(ctu_y),
+        .frame_width_px(frame_width_px),
+        .frame_height_px(frame_height_px),
+        .ctu_qp(ctu_qp),
+        .rec_rd_valid(leg_rec_rd_valid),
+        .rec_rd_x(leg_rec_rd_x),
+        .rec_rd_y(leg_rec_rd_y),
+        .rec_rd_comp(leg_rec_rd_comp),
+        .rec_resp_data(leg_rec_resp_data),
+        .org_rd_valid(leg_org_rd_valid),
+        .org_rd_x(leg_org_rd_x),
+        .org_rd_y(leg_org_rd_y),
+        .org_rd_comp(leg_org_rd_comp),
+        .org_resp_data(leg_org_resp_data),
+        .rec_cb_resp_data(10'd0),
+        .rec_cr_resp_data(10'd0),
+        .org_u_resp_data(10'd0),
+        .org_v_resp_data(10'd0),
+        .sao_type(leg_sao_type),
+        .eo_class(leg_eo_class),
+        .eo_offset(leg_eo_offset),
+        .band_pos(leg_band_pos),
+        .bo_offset(leg_bo_offset),
+        .left_sao_valid(left_sao_valid),
+        .left_sao_type(left_sao_type),
+        .left_eo_class(left_eo_class),
+        .left_eo_offset(left_eo_offset),
+        .left_band_pos(left_band_pos),
+        .left_bo_offset(left_bo_offset),
+        .top_sao_valid(top_sao_valid),
+        .top_sao_type(top_sao_type),
+        .top_eo_class(top_eo_class),
+        .top_eo_offset(top_eo_offset),
+        .top_band_pos(top_band_pos),
+        .top_bo_offset(top_bo_offset),
+        .sao_merge_left(leg_sao_merge_left),
+        .sao_merge_up(leg_sao_merge_up)
     );
 
     initial begin
@@ -154,6 +261,16 @@ module tb_sao_stats;
             par_org_resp_u <= mem_org_cb[par_org_rd_y[4:0]][par_org_rd_x[4:0]];
             par_org_resp_v <= mem_org_cr[par_org_rd_y[4:0]][par_org_rd_x[4:0]];
         end
+        if (leg_rec_rd_valid) begin
+            if      (leg_rec_rd_comp == 2'd0) leg_rec_resp_data <= mem_rec_y [leg_rec_rd_y][leg_rec_rd_x];
+            else if (leg_rec_rd_comp == 2'd1) leg_rec_resp_data <= mem_rec_cb[leg_rec_rd_y[4:0]][leg_rec_rd_x[4:0]];
+            else                              leg_rec_resp_data <= mem_rec_cr[leg_rec_rd_y[4:0]][leg_rec_rd_x[4:0]];
+        end
+        if (leg_org_rd_valid) begin
+            if      (leg_org_rd_comp == 2'd0) leg_org_resp_data <= mem_org_y [leg_org_rd_y][leg_org_rd_x];
+            else if (leg_org_rd_comp == 2'd1) leg_org_resp_data <= mem_org_cb[leg_org_rd_y[4:0]][leg_org_rd_x[4:0]];
+            else                              leg_org_resp_data <= mem_org_cr[leg_org_rd_y[4:0]][leg_org_rd_x[4:0]];
+        end
     end
 
     int total_errors = 0;
@@ -175,15 +292,17 @@ module tb_sao_stats;
         int cyc_par = 0;
         logic seq_seen = 1'b0;
         logic par_seen = 1'b0;
+        logic leg_seen = 1'b0;
         @(posedge clk);
         start = 1'b1;
         @(posedge clk);
         start = 1'b0;
-        while ((!seq_seen || !par_seen) && cyc < 30000) begin
+        while ((!seq_seen || !par_seen || !leg_seen) && cyc < 30000) begin
             @(posedge clk);
             cyc++;
             if (done)     begin seq_seen = 1'b1; cyc_seq = cyc; end
             if (par_done) begin par_seen = 1'b1; cyc_par = cyc; end
+            if (leg_done) begin leg_seen = 1'b1; end
         end
         @(posedge clk);
         if (!seq_seen) begin
@@ -194,13 +313,23 @@ module tb_sao_stats;
             $display("[FAIL] %s: PARALLEL TIMEOUT!", label);
             total_errors++;
         end
+        if (!leg_seen) begin
+            $display("[FAIL] %s: LEGACY TIMEOUT!", label);
+            total_errors++;
+        end
         if (sao_type !== par_sao_type || eo_class !== par_eo_class ||
-            eo_offset !== par_eo_offset || band_pos !== par_band_pos || bo_offset !== par_bo_offset) begin
-            $display("[FAIL] %s: PARALLEL MISMATCH seq(t=%b c=%b bp=%h) vs par(t=%b c=%b bp=%h)",
-                     label, sao_type, eo_class, band_pos, par_sao_type, par_eo_class, par_band_pos);
+            eo_offset !== par_eo_offset || band_pos !== par_band_pos || bo_offset !== par_bo_offset ||
+            sao_merge_left !== par_sao_merge_left || sao_merge_up !== par_sao_merge_up) begin
+            $display("[FAIL] %s: PARALLEL MISMATCH seq(t=%b c=%b bp=%h m=%b%b) vs par(t=%b c=%b bp=%h m=%b%b)",
+                     label, sao_type, eo_class, band_pos, sao_merge_left, sao_merge_up,
+                     par_sao_type, par_eo_class, par_band_pos, par_sao_merge_left, par_sao_merge_up);
             total_errors++;
         end else begin
             $display("  [PAR CHECK] %s matched in %0d cyc (vs %0d cyc seq)", label, cyc_par, cyc_seq);
+        end
+        if (sao_merge_left === 1'b1 && sao_merge_up === 1'b1) begin
+            $display("[FAIL] %s: Both sao_merge_left and sao_merge_up asserted simultaneously!", label);
+            total_errors++;
         end
         // Mandatory norm checks across all tests
         if (sao_type[5:4] !== sao_type[3:2]) begin
@@ -279,6 +408,9 @@ module tb_sao_stats;
         frame_width_px = 12'd128; frame_height_px = 12'd128;
         ctu_qp = 6'd29;
         rec_resp_data = 0; org_resp_data = 0;
+        leg_rec_resp_data = 0; leg_org_resp_data = 0;
+        left_sao_valid = 1'b0; left_sao_type = 0; left_eo_class = 0; left_eo_offset = 0; left_band_pos = 0; left_bo_offset = 0;
+        top_sao_valid  = 1'b0; top_sao_type  = 0; top_eo_class  = 0; top_eo_offset  = 0; top_band_pos  = 0; top_bo_offset  = 0;
         fill_flat(10'd512, 10'd512);
         repeat (5) @(posedge clk);
         rst_n = 1;
@@ -322,9 +454,9 @@ module tb_sao_stats;
             end else $display("[PASS] T2: Non-last Y BO=+15 (clamped, border ignored) & joint C=OFF");
         end
 
-        // Test 3: Non-last CTU (0,1) -> EO pattern suppressed to {OFF,BO}, cyclic band 31/0 + C border skip
+        // Test 3: Non-last CTU (0,1) -> FULL_FRAME_EO_EN=1 picks EO_0 + Cb/Cr BO, while FULL_FRAME_EO_EN=0 suppresses EO
         ctu_x = 0; ctu_y = 1; ctu_qp = 6'd29;
-        fill_eo_pattern(0); // Would love EO_0, but is_last_col==0 so must NOT pick EO
+        fill_eo_pattern(0); // EO_0 on Y; Cb/Cr overwritten below with BO (+8,-6)
         for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) begin
             if (x >= 28) begin // un-deblocked right col of C since ctu_x=0
                 mem_rec_cb[y][x] = 10'd995; mem_org_cb[y][x] = 10'd700;
@@ -344,12 +476,13 @@ module tb_sao_stats;
             dcr = 5'd0  - band_pos[14:10];
             off_cb = bo_offset[20 + dcb[1:0]*5 +: 5];
             off_cr = bo_offset[40 + dcr[1:0]*5 +: 5];
-            if (sao_type[1:0] == 2'd1 || sao_type[5:2] !== 4'b10_10 ||
-                dcb >= 5'd4 || dcr >= 5'd4 || off_cb !== 5'sd8 || off_cr !== -5'sd6) begin
-                $display("[FAIL] T3: Exp no-EO Y and Cb/Cr BO (+8,-6); got type=%b cb_bp=%0d(%0d) cr_bp=%0d(%0d)",
-                         sao_type, band_pos[9:5], off_cb, band_pos[14:10], off_cr);
+            if (sao_type[1:0] !== 2'd1 || eo_class[1:0] !== 2'd0 || sao_type[5:2] !== 4'b10_10 ||
+                dcb >= 5'd4 || dcr >= 5'd4 || off_cb !== 5'sd8 || off_cr !== -5'sd6 ||
+                leg_sao_type[1:0] == 2'd1 || leg_sao_type[5:2] !== 4'b10_10) begin
+                $display("[FAIL] T3: Exp FullFrame EO_0 on Y & Cb/Cr BO (+8,-6), legacy no-EO; got type=%b cls=%b leg_type=%b cb_bp=%0d(%0d) cr_bp=%0d(%0d)",
+                         sao_type, eo_class, leg_sao_type, band_pos[9:5], off_cb, band_pos[14:10], off_cr);
                 total_errors++;
-            end else $display("[PASS] T3: CTU(0,1) suppressed EO & solved distinct Cb(+8)/Cr(-6) BO");
+            end else $display("[PASS] T3: CTU(0,1) picked Full-Frame EO_0 + Cb(+8)/Cr(-6) BO while legacy FULL_FRAME_EO_EN=0 suppressed EO");
         end
 
         // Test 4..7: Last CTU (1,1) -> All 4 EO classes (0, 1, 2, 3)
@@ -398,6 +531,55 @@ module tb_sao_stats;
             $display("[FAIL] T8b: High QP=51 should reject weak BO to OFF, got %b", sao_type);
             total_errors++;
         end else $display("[PASS] T8b: High QP=51 rejected weak BO to OFF");
+
+        // Test 9a: SAO Merge Left (G-24): exact matching Left params win over standalone; wrong Left params do not merge
+        ctu_x = 1; ctu_y = 0; ctu_qp = 6'd29;
+        fill_eo_pattern(0);
+        // Subcase 1: mismatching Left (OFF) -> merge must stay 0
+        left_sao_valid = 1'b1; left_sao_type = 6'b00_00_00; left_eo_class = 6'd0; left_eo_offset = 75'd0; left_band_pos = 15'd0; left_bo_offset = 60'd0;
+        top_sao_valid  = 1'b0; top_sao_type  = 6'd0; top_eo_class = 6'd0; top_eo_offset = 75'd0; top_band_pos = 15'd0; top_bo_offset = 60'd0;
+        run_dut("T9a-neg: Mismatched Left (OFF) must NOT merge");
+        if (sao_merge_left !== 1'b0 || sao_merge_up !== 1'b0 || sao_type[1:0] !== 2'd1) begin
+            $display("[FAIL] T9a-neg: Exp merge=00 and EO_0, got merge=%b%b type=%b", sao_merge_left, sao_merge_up, sao_type);
+            total_errors++;
+        end else begin
+            // Subcase 2: feed exact winning params from subcase 1 as Left neighbor -> must select MERGE_LEFT!
+            left_sao_valid  = 1'b1;
+            left_sao_type   = sao_type;
+            left_eo_class   = eo_class;
+            left_eo_offset  = eo_offset;
+            left_band_pos   = band_pos;
+            left_bo_offset  = bo_offset;
+            run_dut("T9a-pos: Exact Left match -> MERGE_LEFT");
+            if (sao_merge_left !== 1'b1 || sao_merge_up !== 1'b0) begin
+                $display("[FAIL] T9a-pos: Exp sao_merge_left=1 sao_merge_up=0, got %b%b (type=%b)", sao_merge_left, sao_merge_up, sao_type);
+                total_errors++;
+            end else $display("[PASS] T9a: SAO Merge Left selected cleanly (and rejected mismatched Left)");
+        end
+
+        // Test 9b: SAO Merge Up (G-24): ctu(1,1) with Left=OFF (mismatched) and Top=matching EO_1 -> MERGE_UP
+        ctu_x = 1; ctu_y = 1; ctu_qp = 6'd29;
+        fill_eo_pattern(1);
+        left_sao_valid = 1'b1; left_sao_type = 6'b00_00_00; left_eo_class = 6'd0; left_eo_offset = 75'd0; left_band_pos = 15'd0; left_bo_offset = 60'd0;
+        top_sao_valid  = 1'b0; top_sao_type  = 6'd0; top_eo_class = 6'd0; top_eo_offset = 75'd0; top_band_pos = 15'd0; top_bo_offset = 60'd0;
+        run_dut("T9b-baseline: Acquire EO_1 params");
+        if (sao_merge_left !== 1'b0 || sao_merge_up !== 1'b0 || sao_type[1:0] !== 2'd1 || eo_class[1:0] !== 2'd1) begin
+            $display("[FAIL] T9b-baseline: Exp merge=00 and EO_1, got merge=%b%b type=%b cls=%b", sao_merge_left, sao_merge_up, sao_type, eo_class);
+            total_errors++;
+        end else begin
+            top_sao_valid  = 1'b1;
+            top_sao_type   = sao_type;
+            top_eo_class   = eo_class;
+            top_eo_offset  = eo_offset;
+            top_band_pos   = band_pos;
+            top_bo_offset  = bo_offset;
+            run_dut("T9b-pos: Exact Top match + Left OFF -> MERGE_UP");
+            if (sao_merge_left !== 1'b0 || sao_merge_up !== 1'b1) begin
+                $display("[FAIL] T9b-pos: Exp sao_merge_left=0 sao_merge_up=1, got %b%b (type=%b)", sao_merge_left, sao_merge_up, sao_type);
+                total_errors++;
+            end else $display("[PASS] T9b: SAO Merge Up selected cleanly");
+        end
+        left_sao_valid = 1'b0; top_sao_valid = 1'b0;
 
         $display("=== SAO Stats Verification Completed ===");
         if (total_errors == 0)

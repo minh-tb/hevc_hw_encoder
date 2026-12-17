@@ -1,0 +1,154 @@
+"""Fast checks for the verification scripts. No simulator or video fixtures needed."""
+import contextlib
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import phase6_report
+import run_all_flaw_tb as flaws
+import verify
+import unit_runner
+from rtl_sources import FILELIST, ROOT, revision_sources, rtl_inventory, rtl_sources
+from stream_cases import FOREMAN, STREAMS, SYNTHETIC
+from stream_checks import check_decoder, check_reference, compare_reconstruction
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+
+class InventoryTests(Scratch):
+    def setUp(self):
+        super().setUp()
+        (self.root / "rtl/common").mkdir(parents=True)
+        self.header = self.root / "rtl/common/table.vh"
+        self.design = self.root / "rtl/core.v"
+        self.header.touch()
+        self.design.touch()
+        self.manifest = self.root / FILELIST
+        self.manifest.write_text("// rtl/ignored.v\n+incdir+rtl/common\nrtl/common/table.vh\nrtl/core.v // top\n")
+
+    def test_headers_are_dependencies_only(self):
+        self.assertEqual(rtl_inventory(self.root), [self.header, self.design])
+        self.assertEqual(rtl_sources(self.root), [self.design])
+
+    def test_missing_unlisted_and_flattened_conflicts(self):
+        self.design.unlink()
+        with self.assertRaisesRegex(ValueError, "missing RTL file"):
+            rtl_sources(self.root)
+        self.design.touch()
+        (self.root / "rtl/common/core.v").touch()
+        with self.assertRaisesRegex(ValueError, "Missing from"):
+            rtl_inventory(self.root)
+        with self.manifest.open("a") as out:
+            out.write("rtl/common/core.v\n")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            rtl_inventory(self.root)
+
+    def test_archive_without_manifest(self):
+        self.manifest.unlink()
+        (self.root / "synth").mkdir()
+        (self.root / "synth/synth_vivado.tcl").write_text('set rtl_files [list "rtl/core.v"]')
+        self.assertEqual(revision_sources(self.root), [self.design])
+
+    def test_skip_compile_rechecks_headers_and_options(self):
+        (self.root / "bench.sv").touch()
+        obj = self.root / "build/obj_dir"
+        obj.mkdir(parents=True)
+        (obj / "Vbench.exe").touch()
+        tools = (Path("perl"), Path("verilator"), None, None, {})
+        with (patch.object(verify, "ROOT", self.root),
+              patch.object(verify, "rtl_inventory", lambda: rtl_inventory(self.root)),
+              patch.object(verify.rv, "resolve_verilator_tools", return_value=tools),
+              patch.object(verify, "run_cmd", return_value=0.1) as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            def build(defines=()):
+                verify.compile_verilator_tb(obj.parent, "bench.sv", "bench", defines, skip_compile=True)
+            build()
+            build()
+            self.assertEqual(run.call_count, 1)
+            self.header.write_text("changed")
+            build()
+            build(("QUIET_SIM",))
+            self.assertEqual(run.call_count, 3)
+
+
+class ResultTests(Scratch):
+    def test_catalog_matches_reference(self):
+        expected = json.loads((ROOT / "docs/phase6_integration.json").read_text())["streams"]
+        self.assertEqual(len(STREAMS), len(FOREMAN) + len(SYNTHETIC))
+        self.assertEqual(STREAMS.keys(), expected.keys())
+        for name, case in STREAMS.items():
+            with self.subTest(name=name):
+                self.assertEqual([case.width, case.height], expected[name]["dimensions"])
+                self.assertEqual(case.frames, expected[name]["frames"])
+                self.assertEqual(case.exact, expected[name]["source_exact"])
+
+    def test_hm_requires_complete_pictures_and_correct_hashes(self):
+        log = self.root / "decoder.log"
+        poc = "POC    0 TId: 0 [Checksum:0000,(OK)]\n"
+        log.write_text(poc)
+        check_decoder(self.root, 1)
+        with self.assertRaisesRegex(ValueError, "pictures"):
+            check_decoder(self.root, 2)
+        log.write_text(poc.replace("(OK)", "(unk)"))
+        check_decoder(self.root, 1, picture_hash=False)
+        with self.assertRaisesRegex(ValueError, "SEI"):
+            check_decoder(self.root, 1)
+        log.write_text(poc + "MISMATCH\n")
+        with self.assertRaisesRegex(ValueError, "MISMATCH"):
+            check_decoder(self.root, 1)
+
+    def test_truncation_and_single_wrong_sample(self):
+        for name in ("hw_recon.yuv", "decoded.yuv"):
+            (self.root / name).write_bytes(bytes(10))
+        with self.assertRaisesRegex(ValueError, "expected 12"):
+            compare_reconstruction(self.root, 2, 2, 1)
+        (self.root / "hw_recon.yuv").write_bytes(bytes(12))
+        (self.root / "decoded.yuv").write_bytes(bytes(10) + b"\xff\x03")
+        with self.assertRaisesRegex(ValueError, "max_diff=1023 at sample 5"):
+            compare_reconstruction(self.root, 2, 2, 1)
+
+    def test_input_hash_is_part_of_the_gate(self):
+        def digest(data):
+            return {"source_sha256": sha256(data).hexdigest()}
+
+        with self.assertRaisesRegex(ValueError, "source_sha256"):
+            check_reference("exact", digest(b"changed"), digest(b"original"))
+
+    def test_incomplete_summary_preserves_reference(self):
+        baseline = self.root / "reference.json"
+        baseline.write_text("previous report")
+        reference = json.loads((ROOT / "docs/phase6_integration.json").read_text())["streams"]
+        argv = ["phase6_report.py", "--build", str(self.root), "--output", str(baseline)]
+        with (patch.object(sys, "argv", argv),
+              patch.object(phase6_report, "check_stream", side_effect=lambda _, case: reference[case.name]),
+              self.assertRaisesRegex(SystemExit, "missing or inconsistent evidence")):
+            phase6_report.main()
+        self.assertEqual(baseline.read_text(), "previous report")
+
+    def test_bypass_is_not_a_pass_marker(self):
+        for text in ("BYPASS selected", "PASS\nERROR: unexpected result", "PASS\nFAILED"):
+            with self.subTest(text=text), self.assertRaises(RuntimeError):
+                unit_runner.check(self.root / "unit.log", text)
+
+    def test_modelsim_failure_reaches_the_shell(self):
+        with (patch.object(flaws, "TEST_CASES", flaws.TEST_CASES[:1]),
+              patch.object(flaws.subprocess, "run") as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            run.return_value.returncode = 1
+            run.return_value.stdout = "compiler failed"
+            self.assertNotEqual(flaws.main(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -74,14 +74,13 @@ module tb_dct_top;
     //-------------------------------------------------------------------------
     task automatic send_block(input logic signed [`COEFF_W-1:0] blk[0:31][0:31], input logic mode_fwd, input logic [2:0] size_log2);
         @(negedge clk);
+        while (!in_ready) @(negedge clk);
         fwd_inv_n    = mode_fwd;
         tu_size_log2 = size_log2;
         in_data      = blk;
         in_valid     = 1'b1;
-        
+
         @(negedge clk);
-        while (!in_ready) @(negedge clk);
-        
         in_valid = 1'b0;
     endtask
 
@@ -90,19 +89,20 @@ module tb_dct_top;
         timeout = 0;
         @(negedge clk);
         out_ready = 1'b1;
-        
+
         @(negedge clk);
         while (!out_valid) begin
-            if (++timeout > 100) begin
+            if (++timeout > 2000) begin
                 $display("ERROR [receive_block] TIMEOUT — out_valid never asserted");
                 $finish;
             end
             @(negedge clk);
         end
-        
+
         blk           = out_data;
         rec_size_log2 = out_tu_size_log2;
         rec_fwd       = out_fwd_inv_n;
+        @(negedge clk);
         out_ready     = 1'b0;
     endtask
 

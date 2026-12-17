@@ -7,37 +7,37 @@
   "hw_results": [
     {
       "qp": 22,
-      "bytes": 5249,
-      "bitrate_kbps": 419.92,
-      "psnr_y": 42.3266349769014,
-      "psnr_yuv": 43.05238061089636,
+      "bytes": 4426,
+      "bitrate_kbps": 354.08,
+      "psnr_y": 43.24914151414098,
+      "psnr_yuv": 43.922337015652325,
       "bit_exact": true,
       "max_diff": 0
     },
     {
       "qp": 27,
-      "bytes": 3118,
-      "bitrate_kbps": 249.44,
-      "psnr_y": 39.221938806953176,
-      "psnr_yuv": 40.008616170993925,
+      "bytes": 2359,
+      "bitrate_kbps": 188.72,
+      "psnr_y": 40.19898016702276,
+      "psnr_yuv": 40.92185597813278,
       "bit_exact": true,
       "max_diff": 0
     },
     {
       "qp": 32,
-      "bytes": 2071,
-      "bitrate_kbps": 165.68,
-      "psnr_y": 37.41441377255525,
-      "psnr_yuv": 37.99825555149695,
+      "bytes": 1370,
+      "bitrate_kbps": 109.6,
+      "psnr_y": 37.09663972462672,
+      "psnr_yuv": 38.12079222402496,
       "bit_exact": true,
       "max_diff": 0
     },
     {
       "qp": 37,
-      "bytes": 1440,
-      "bitrate_kbps": 115.2,
-      "psnr_y": 34.76904046306798,
-      "psnr_yuv": 35.308814098149654,
+      "bytes": 748,
+      "bitrate_kbps": 59.84,
+      "psnr_y": 33.770932587887025,
+      "psnr_yuv": 35.2834242521809,
       "bit_exact": true,
       "max_diff": 0
     }
@@ -73,7 +73,7 @@
     }
   ],
   "bd_metrics": {
-    "bd_rate_pct": 145.519,
-    "bd_psnr_db": -5.0248
+    "bd_rate_pct": 61.0695,
+    "bd_psnr_db": -2.7594
   }
 }

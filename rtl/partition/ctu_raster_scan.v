@@ -73,7 +73,14 @@ module ctu_raster_scan #(
 
     // Frame-level status
     output reg          frame_active,   // 1 while scanning a frame
-    output reg          frame_done      // pulse when last CTU accepted
+    output reg          frame_done,     // pulse when last CTU accepted
+
+    // runtime resolution (X/Z/0-safe)
+    input  wire [`FRAME_DIM_WIDTH-1:0] active_frame_width,
+    input  wire [`FRAME_DIM_WIDTH-1:0] active_frame_height,
+    input  wire [`CTU_COORD_WIDTH-1:0] active_w_ctus,
+    input  wire [`CTU_COORD_WIDTH-1:0] active_h_ctus,
+    input  wire [11:0]                 active_total_ctus
 );
 
     //-------------------------------------------------------------------------
@@ -92,6 +99,25 @@ module ctu_raster_scan #(
     localparam [`CTU_COORD_WIDTH-1:0] H_CTUS_COORD = H_CTUS[`CTU_COORD_WIDTH-1:0];
     localparam [`CTU_ADDR_WIDTH-1:0] TOTAL_ADDR = TOTAL_CTUS[`CTU_ADDR_WIDTH-1:0];
 
+`ifdef SYNTHESIS
+    wire [`FRAME_DIM_WIDTH-1:0] eff_fw    = (active_frame_width  != 0) ? active_frame_width  : FRAME_WIDTH[`FRAME_DIM_WIDTH-1:0];
+    wire [`FRAME_DIM_WIDTH-1:0] eff_fh    = (active_frame_height != 0) ? active_frame_height : FRAME_HEIGHT[`FRAME_DIM_WIDTH-1:0];
+    wire [`CTU_COORD_WIDTH-1:0] eff_w_ctu = (active_w_ctus       != 0) ? active_w_ctus       : W_CTUS_COORD;
+    wire [`CTU_COORD_WIDTH-1:0] eff_h_ctu = (active_h_ctus       != 0) ? active_h_ctus       : H_CTUS_COORD;
+    wire [`CTU_ADDR_WIDTH-1:0]  eff_total = (active_total_ctus   != 0) ? {1'b0, active_total_ctus} : TOTAL_ADDR;
+`else
+    wire fw_k = (^active_frame_width  === 1'b0) || (^active_frame_width  === 1'b1);
+    wire fh_k = (^active_frame_height === 1'b0) || (^active_frame_height === 1'b1);
+    wire wc_k = (^active_w_ctus       === 1'b0) || (^active_w_ctus       === 1'b1);
+    wire hc_k = (^active_h_ctus       === 1'b0) || (^active_h_ctus       === 1'b1);
+    wire tc_k = (^active_total_ctus   === 1'b0) || (^active_total_ctus   === 1'b1);
+    wire [`FRAME_DIM_WIDTH-1:0] eff_fw    = (fw_k && (active_frame_width  != 0)) ? active_frame_width  : FRAME_WIDTH[`FRAME_DIM_WIDTH-1:0];
+    wire [`FRAME_DIM_WIDTH-1:0] eff_fh    = (fh_k && (active_frame_height != 0)) ? active_frame_height : FRAME_HEIGHT[`FRAME_DIM_WIDTH-1:0];
+    wire [`CTU_COORD_WIDTH-1:0] eff_w_ctu = (wc_k && (active_w_ctus       != 0)) ? active_w_ctus       : W_CTUS_COORD;
+    wire [`CTU_COORD_WIDTH-1:0] eff_h_ctu = (hc_k && (active_h_ctus       != 0)) ? active_h_ctus       : H_CTUS_COORD;
+    wire [`CTU_ADDR_WIDTH-1:0]  eff_total = (tc_k && (active_total_ctus   != 0)) ? {1'b0, active_total_ctus} : TOTAL_ADDR;
+`endif
+
     //-------------------------------------------------------------------------
     // Counters
     //-------------------------------------------------------------------------
@@ -103,8 +129,8 @@ module ctu_raster_scan #(
     assign ctu_x           = cur_x;
     assign ctu_y           = cur_y;
     assign is_first_in_row = (cur_x == 0);
-    assign is_last_in_row  = (cur_x == W_CTUS_COORD - 1);
-    assign is_last_ctu     = (cur_addr == TOTAL_ADDR - 1);
+    assign is_last_in_row  = (cur_x == eff_w_ctu - 1);
+    assign is_last_ctu     = (cur_addr == eff_total - 1);
 
     //-------------------------------------------------------------------------
     // Fire condition
@@ -140,12 +166,12 @@ module ctu_raster_scan #(
                 slice_type      <= frame_slice_type;
                 $display("Time=%0t: [CTU_RASTER] Frame started. Latching slice_type=%0d, qp=%0d", $time, frame_slice_type, (frame_qp_in != 6'd0) ? frame_qp_in : `QP_DEFAULT);
                 qp              <= (frame_qp_in != 6'd0) ? frame_qp_in : `QP_DEFAULT;
-                frame_width_px  <= FRAME_WIDTH[13:0];
-                frame_height_px <= FRAME_HEIGHT[13:0];
+                frame_width_px  <= eff_fw;
+                frame_height_px <= eff_fh;
                 ctu_valid       <= 1'b1;
             end else if (frame_active && fire) begin
                 // Current CTU completed — advance to next or finish frame
-                if (cur_addr == TOTAL_ADDR - 1) begin
+                if (cur_addr == eff_total - 1) begin
                     // Entire frame completed
                     frame_active    <= 1'b0;
                     frame_done      <= 1'b1;
@@ -157,7 +183,7 @@ module ctu_raster_scan #(
                     // Advance raster position
                     cur_addr <= cur_addr + 1;
 
-                    if (cur_x == W_CTUS_COORD - 1) begin
+                    if (cur_x == eff_w_ctu - 1) begin
                         cur_x <= 0;
                         cur_y <= cur_y + 1;
                     end else begin
@@ -181,7 +207,7 @@ module ctu_raster_scan #(
                          poc, $time);
             if (frame_done)
                 $display("INFO  [ctu_raster_scan] frame done POC=%0d total CTUs=%0d at time=%0t",
-                         poc, TOTAL_CTUS, $time);
+                         poc, eff_total, $time);
         end
     end
     // synthesis translate_on

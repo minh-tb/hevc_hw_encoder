@@ -23,6 +23,8 @@ module db_filter_luma (
 
     input  wire [1:0]   bs,             // from boundary_strength (0,1,2)
     input  wire [5:0]   edge_qp,        // averaged QP from boundary_strength
+    input  wire signed [3:0] beta_offset_div2, // X/Z-safe slice/PPS beta_offset_div2
+    input  wire signed [3:0] tc_offset_div2,   // X/Z-safe slice/PPS tc_offset_div2
 
     // 8 luma samples (10-bit each), p closest to boundary
     input  wire [`PIXEL_WIDTH-1:0] p0, p1, p2, p3,
@@ -172,10 +174,20 @@ module db_filter_luma (
     wire signed [11:0] in_p0q0 = $signed({2'b0, p0}) - $signed({2'b0, q0});
     wire [10:0] in_abs_p0q0 = in_p0q0[11] ? (~in_p0q0[10:0] + 11'd1) : in_p0q0[10:0];
 
-    // Line 0 thresholds and strong decision
-    wire [9:0] in_beta0 = {3'b0, beta_table(edge_qp)} << (`BIT_DEPTH - 8);
-    wire [6:0] in_tc_idx0 = {1'b0, edge_qp} + ((bs == 2'd2) ? 7'd2 : 7'd0);
-    wire [9:0] in_tc0   = {3'b0, tc_table(in_tc_idx0)} << (`BIT_DEPTH - 8);
+    // Line 0 thresholds and strong decision (with X/Z-safe beta/tc offset clamping)
+    wire              beta_off_known = (^beta_offset_div2 === 1'b0) || (^beta_offset_div2 === 1'b1);
+    wire              tc_off_known   = (^tc_offset_div2   === 1'b0) || (^tc_offset_div2   === 1'b1);
+    wire signed [3:0] eff_beta_off   = beta_off_known ? beta_offset_div2 : 4'sd0;
+    wire signed [3:0] eff_tc_off     = tc_off_known   ? tc_offset_div2   : 4'sd0;
+    wire signed [7:0] raw_beta_idx0  = $signed({2'b00, edge_qp}) + ($signed({{4{eff_beta_off[3]}}, eff_beta_off}) <<< 1);
+    wire [5:0]        in_beta_idx0   = (raw_beta_idx0 < 8'sd0)  ? 6'd0 :
+                                       (raw_beta_idx0 > 8'sd51) ? 6'd51 : raw_beta_idx0[5:0];
+    wire signed [7:0] raw_tc_idx0    = $signed({2'b00, edge_qp}) + ((bs == 2'd2) ? 8'sd2 : 8'sd0) +
+                                       ($signed({{4{eff_tc_off[3]}}, eff_tc_off}) <<< 1);
+    wire [6:0]        in_tc_idx0     = (raw_tc_idx0 < 8'sd0)  ? 7'd0 :
+                                       (raw_tc_idx0 > 8'sd53) ? 7'd53 : raw_tc_idx0[6:0];
+    wire [9:0] in_beta0 = {3'b0, beta_table(in_beta_idx0)} << (`BIT_DEPTH - 8);
+    wire [9:0] in_tc0   = {3'b0, tc_table(in_tc_idx0)}     << (`BIT_DEPTH - 8);
     wire [12:0] tc5_1_2_0 = ({1'b0, in_tc0, 2'b0} + {3'b0, in_tc0} + 13'd1) >> 1;
 
     wire in_st0 = ({in_d_val, 1'b0} < {5'b0, in_beta0[9:2]}) &&

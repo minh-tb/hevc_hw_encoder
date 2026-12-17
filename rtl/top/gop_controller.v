@@ -28,9 +28,17 @@ module gop_controller #(
     output reg                      encode_done,
 
     // Interface to CTU Raster Scan (Frame Start Trigger)
+    input wire multi_ref,lt_enable,
+    input wire [7:0] lt_interval,
+    output wire [31:0] st_rps,
+    output wire [5:0] st_length,
+    output wire lt_present,lt_used,
+    output wire [15:0] lt_poc,
+    output wire source_request,
+    input wire source_ready,
     output reg                      frame_start,
     input  wire                     frame_done,
-    output reg  [9:0]               frame_poc,
+    output reg  [15:0]               frame_poc,
     output reg  [1:0]               frame_slice_type,
     
     // NAL Writer Info
@@ -40,7 +48,7 @@ module gop_controller #(
     // Interface to frame_store (DPB Slot Management)
     output reg                      alloc_valid,
     input  wire                     alloc_ready,
-    output reg  [9:0]               alloc_poc,
+    output reg  [15:0]               alloc_poc,
     input  wire [2:0]               alloc_slot,
 
     output reg                      free_valid,
@@ -63,243 +71,169 @@ module gop_controller #(
     localparam NAL_IDR_W_RADL = 6'd19;
     localparam NAL_CRA_NUT    = 6'd21;
 
-    // FSM States
-    localparam S_IDLE       = 3'd0;
-    localparam S_CRA        = 3'd1;
-    localparam S_ALLOC      = 3'd2;
-    localparam S_START      = 3'd3;
-    localparam S_WAIT_FRAME = 3'd4;
-    localparam S_NEXT       = 3'd5;
-    localparam S_DONE       = 3'd6;
+    localparam IDLE=0, PLAN=1, DROP=2, ALLOC=3, SOURCE=4, RUN=5, FINISH=6;
+    reg [2:0] state;
+    reg [15:0] base_poc,frames_encoded,anchor;
+    reg [4:0] rank;
+    reg [7:0] age;
+    reg [7:0] occupied;
+    reg [15:0] slots[0:7];
+    reg [2:0] l0,l1,second0,second1;
+    assign ref_l0={9'd0,second0,l0};
+    assign ref_l1={9'd0,second1,l1};
+    wire hierarchy=cfg_gop_structure==2;
+    wire multi=multi_ref===1'b1;
+    wire idr=frames_encoded==0;
+    wire [15:0] remaining=total_frames-1-base_poc;
+    wire [4:0] span=remaining>=16 ? 16 : remaining>=8 ? 8 : remaining>=4 ? 4 : remaining>=2 ? 2 : 1;
+    wire [7:0] period=lt_interval>=2 ? lt_interval : 2;
+    // Balanced GOP schedule. Short tails use the largest power of two that fits.
+    // offset, lower and upper bracket, TID, ST retention mask, RPS length and bits
+    reg [72:0] schedule;
+    always @* begin
+        case (span+rank)
+            5'd1: schedule={5'd1,5'd0,5'd0,3'd0,17'h00001,6'd7,32'h00000017};
+            5'd2: schedule={5'd2,5'd0,5'd0,3'd0,17'h00001,6'd9,32'h00000055};
+            5'd3: schedule={5'd1,5'd0,5'd2,3'd1,17'h00005,6'd11,32'h0000012f};
+            5'd4: schedule={5'd4,5'd0,5'd0,3'd0,17'h00001,6'd11,32'h00000149};
+            5'd5: schedule={5'd2,5'd0,5'd4,3'd1,17'h00011,6'd15,32'h00001255};
+            5'd6: schedule={5'd1,5'd0,5'd2,3'd2,17'h00015,6'd15,32'h000013f4};
+            5'd7: schedule={5'd3,5'd2,5'd4,3'd2,17'h00015,6'd15,32'h00001ad3};
+            5'd8: schedule={5'd8,5'd0,5'd0,3'd0,17'h00001,6'd13,32'h00000511};
+            5'd9: schedule={5'd4,5'd0,5'd8,3'd1,17'h00101,6'd19,32'h00012249};
+            5'd10: schedule={5'd2,5'd0,5'd4,3'd2,17'h00111,6'd21,32'h0004d548};
+            5'd11: schedule={5'd1,5'd0,5'd2,3'd3,17'h00115,6'd23,32'h00113d08};
+            5'd12: schedule={5'd3,5'd2,5'd4,3'd3,17'h00115,6'd21,32'h0006f4c8};
+            5'd13: schedule={5'd6,5'd4,5'd8,3'd2,17'h00111,6'd21,32'h00069485};
+            5'd14: schedule={5'd5,5'd4,5'd6,3'd3,17'h00151,6'd21,32'h0006f234};
+            5'd15: schedule={5'd7,5'd6,5'd8,3'd3,17'h00141,6'd17,32'h00006b33};
+            5'd16: schedule={5'd16,5'd0,5'd0,3'd0,17'h00001,6'd15,32'h00001421};
+            5'd17: schedule={5'd8,5'd0,5'd16,3'd1,17'h10001,6'd23,32'h00121111};
+            5'd18: schedule={5'd4,5'd0,5'd8,3'd2,17'h10101,6'd27,32'h01324910};
+            5'd19: schedule={5'd2,5'd0,5'd4,3'd3,17'h10111,6'd31,32'h11154810};
+            5'd20: schedule={5'd1,5'd0,5'd2,3'd4,17'h10115,6'd31,32'h117d0810};
+            5'd21: schedule={5'd3,5'd2,5'd4,3'd4,17'h10115,6'd31,32'h1934c810};
+            5'd22: schedule={5'd6,5'd4,5'd8,3'd3,17'h10111,6'd29,32'h06d48510};
+            5'd23: schedule={5'd5,5'd4,5'd6,3'd4,17'h10151,6'd31,32'h19323410};
+            5'd24: schedule={5'd7,5'd6,5'd8,3'd4,17'h10141,6'd25,32'h006f3310};
+            5'd25: schedule={5'd12,5'd8,5'd16,3'd2,17'h10101,6'd27,32'h01a24409};
+            5'd26: schedule={5'd10,5'd8,5'd12,3'd3,17'h11101,6'd29,32'h06d44148};
+            5'd27: schedule={5'd9,5'd8,5'd10,3'd4,17'h11501,6'd31,32'h19310d08};
+            5'd28: schedule={5'd11,5'd10,5'd12,3'd4,17'h11401,6'd25,32'h006f14c8};
+            5'd29: schedule={5'd14,5'd12,5'd16,3'd3,17'h11001,6'd23,32'h001a5185};
+            5'd30: schedule={5'd13,5'd12,5'd14,3'd4,17'h15001,6'd23,32'h001bc634};
+            5'd31: schedule={5'd15,5'd14,5'd16,3'd4,17'h14001,6'd19,32'h0001ac73};
+            default: schedule=0;
+        endcase
+    end
+    wire [4:0] pos,lo,hi;
+    wire [2:0] tid;
+    wire [16:0] keep_mask;
+    assign {pos,lo,hi,tid,keep_mask,st_length,st_rps}=schedule;
+    wire [15:0] next_poc=idr ? 0 : hierarchy ? base_poc+pos : frames_encoded;
+    wire b_slice=hierarchy ? rank!=0 : cfg_gop_structure==1 && frames_encoded>=2;
+    assign lt_present=hierarchy && lt_enable && !idr && anchor!=base_poc;
+    assign lt_used=lt_present && !b_slice && multi;
+    assign lt_poc=anchor;
+    wire two=multi && (hierarchy ? b_slice || lt_used : frames_encoded>=2);
+    wire [15:0] prev_poc=hierarchy ? base_poc+lo : frames_encoded-1;
+    wire [15:0] next_ref=hierarchy ? base_poc+hi : prev_poc;
+    wire [15:0] other=hierarchy ? anchor : frames_encoded-2;
 
-    reg [2:0] state, next_state;
-
-    // GOP Tracking
-    reg [9:0] base_poc;         // POC of the last I-frame (0, 32, 64...)
-    reg [4:0] gop_idx;          // 0 to 15 (Index into the 16-frame ROM)
-    reg [15:0] frames_encoded;
-    
-    // Internal POC to Slot Mapping (DPB Cache)
-    reg [9:0] slot_map_poc [0:7];
-    reg       slot_map_valid [0:7];
-
-    // Active reference slot 0 registers (upper unused slots tied to 0)
-    reg [2:0] int_ref_l0_0;
-    reg [2:0] int_ref_l1_0;
-
-    assign ref_l0 = {12'd0, int_ref_l0_0};
-    assign ref_l1 = {12'd0, int_ref_l1_0};
-
-    // Active sequential IP / Low-Delay IPBB control; hierarchical-B ROM removed
-    // (can be reconstructed from git history if B-frame reordering is added later).
-
-    //-------------------------------------------------------------------------
-    // Function: Find physical slot for a given POC
-    // Maps the calculated target reference POC to the slot index (0-7)
-    //-------------------------------------------------------------------------
     function [2:0] find_slot;
-        input [9:0] target_poc;
-        integer i;
+        input [15:0] poc;
+        integer j;
         begin
-            find_slot = 3'd0; // Default
-            for (i = 0; i < 8; i = i + 1) begin
-                if (slot_map_valid[i] && slot_map_poc[i] == target_poc) begin
-                    find_slot = i[2:0];
-                end
-            end
+            find_slot=0;
+            for (j=0;j<8;j=j+1)
+                if (occupied[j] && slots[j]==poc) find_slot=j[2:0];
         end
     endfunction
 
-    // FSM State Register
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) state <= S_IDLE;
-        else        state <= next_state;
+    // Drop obsolete pictures one at a time, before allocation. A slot remains
+    // owned through the final reconstruction, hash and write response.
+    reg [7:0] discard;
+    reg [2:0] victim;
+    integer i;
+    always @* begin
+        victim=0;
+        for (i=0;i<8;i=i+1) begin
+            discard[i]=occupied[i] && !(hierarchy ?
+                ((slots[i]>=base_poc && slots[i]-base_poc<=16 && keep_mask[slots[i]-base_poc]) ||
+                 (lt_present && slots[i]==anchor)) :
+                (slots[i]==prev_poc || (two && slots[i]==other)));
+            if (discard[i]) victim=i[2:0];
+        end
+        free_valid=(state==DROP) && |discard;
+        free_slot=victim;
+        alloc_valid=state==ALLOC;
+        alloc_poc=frame_poc;
     end
+    assign source_request=state==SOURCE;
 
-    // FSM Next State Logic
-    always @(*) begin
-        next_state = state;
-        case (state)
-            S_IDLE: begin
-                if (encode_start) next_state = (total_frames == 16'd0) ? S_DONE : S_CRA;
-            end
-            S_CRA: begin
-                next_state = S_ALLOC;
-            end
-            S_ALLOC: begin
-                if (alloc_ready) next_state = S_START;
-            end
-            S_START: begin
-                next_state = S_WAIT_FRAME;
-            end
-            S_WAIT_FRAME: begin
-                if (frame_done) next_state = S_NEXT;
-            end
-            S_NEXT: begin
-                if (frames_encoded + 16'd1 >= total_frames) begin
-                    next_state = S_DONE;
-                end else begin
-                    // IP pattern: next frame is P (go to S_ALLOC)
-                    next_state = S_ALLOC;
-                end
-            end
-            S_DONE: begin
-                next_state = S_IDLE;
-            end
-            default: next_state = S_IDLE;
-        endcase
-    end
-
-    reg is_intra;
-
-    // FSM Output & Datapath
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            frame_start      <= 1'b0;
-            encode_done      <= 1'b0;
-            alloc_valid      <= 1'b0;
-            free_valid       <= 1'b0;
-            is_intra         <= 1'b0;
-            frame_slice_type <= SLICE_I;
-            frame_poc        <= 10'd0;
-            temporal_id      <= 3'd0;
-            nal_type         <= NAL_IDR_W_RADL;
-            alloc_poc        <= 10'd0;
-            free_slot        <= 3'd0;
-            ref_l0_count     <= 3'd0;
-            ref_l1_count     <= 3'd0;
-            int_ref_l0_0     <= 3'd0;
-            int_ref_l1_0     <= 3'd0;
-            
-            base_poc         <= 10'd0;
-            gop_idx          <= 5'd0;
-            frames_encoded   <= 16'd0;
-            
-            slot_map_valid[0] <= 1'b0; slot_map_poc[0] <= 10'd0;
-            slot_map_valid[1] <= 1'b0; slot_map_poc[1] <= 10'd0;
-            slot_map_valid[2] <= 1'b0; slot_map_poc[2] <= 10'd0;
-            slot_map_valid[3] <= 1'b0; slot_map_poc[3] <= 10'd0;
-            slot_map_valid[4] <= 1'b0; slot_map_poc[4] <= 10'd0;
-            slot_map_valid[5] <= 1'b0; slot_map_poc[5] <= 10'd0;
-            slot_map_valid[6] <= 1'b0; slot_map_poc[6] <= 10'd0;
-            slot_map_valid[7] <= 1'b0; slot_map_poc[7] <= 10'd0;
+            state<=IDLE;
+            occupied<=0;
+            frame_start<=0;
+            encode_done<=0;
+            frame_poc<=0;
+            frame_slice_type<=SLICE_I;
+            nal_type<=NAL_IDR_W_RADL;
+            temporal_id<=0;
+            ref_l0_count<=0; ref_l1_count<=0;
+            l0<=0; l1<=0; second0<=0; second1<=0;
+            frames_encoded<=0; rank<=0; anchor<=0; age<=0; base_poc<=0;
         end else begin
-            // Default pulse clears
-            frame_start <= 1'b0;
-            encode_done <= 1'b0;
-            alloc_valid <= 1'b0;
-            free_valid  <= 1'b0;
-
+            frame_start<=0;
+            encode_done<=0;
             case (state)
-                S_IDLE: begin
-                    if (encode_start) begin
-                        base_poc       <= 10'd0;
-                        gop_idx        <= 5'd0;
-                        frames_encoded <= 16'd0;
-                        is_intra       <= 1'b1;
+                IDLE: if (encode_start) begin
+                    frames_encoded<=0; rank<=0; anchor<=0; age<=0; base_poc<=0;
+                    occupied<=0;
+                    state<=total_frames==0 ? FINISH : PLAN;
+                end
+                PLAN: begin
+                    frame_poc<=next_poc;
+                    frame_slice_type<=idr ? SLICE_I : b_slice ? SLICE_B : SLICE_P;
+                    temporal_id<=hierarchy && !idr ? tid : 0;
+                    nal_type<=idr ? NAL_IDR_W_RADL : hierarchy && tid==4 ? 6'd0 : NAL_TRAIL_R;
+                    l0<=find_slot(prev_poc);
+                    l1<=b_slice ? find_slot(next_ref) : 0;
+                    second0<=two ? find_slot(hierarchy && b_slice ? next_ref : other) : 0;
+                    second1<=two && b_slice ? find_slot(hierarchy ? prev_poc : other) : 0;
+                    ref_l0_count<=idr ? 0 : two ? 2 : 1;
+                    ref_l1_count<=b_slice ? (two ? 2 : 1) : 0;
+                    state<=DROP;
+                end
+                DROP: if (free_valid) occupied[victim]<=0;
+                      else state<=ALLOC;
+                ALLOC: if (alloc_ready) begin
+                    occupied[alloc_slot]<=1;
+                    slots[alloc_slot]<=frame_poc;
+                    state<=SOURCE;
+                end
+                SOURCE: if (source_ready!==1'b0) begin
+                    frame_start<=1;
+                    state<=RUN;
+                end
+                RUN: if (frame_done) begin
+                    frames_encoded<=frames_encoded+1'b1;
+                    if (!idr && hierarchy) begin
+                        if (rank==span-1) begin
+                            rank<=0;
+                            base_poc<=base_poc+span;
+                            if (age==period-1) begin
+                                anchor<=base_poc+span;
+                                age<=0;
+                            end else age<=age+1'b1;
+                        end else rank<=rank+1'b1;
                     end
+                    state<=frames_encoded+1>=total_frames ? FINISH : PLAN;
                 end
-
-                S_CRA: begin
-                    // Setup IDR Intra Frame
-                    frame_slice_type <= SLICE_I;
-                    frame_poc        <= base_poc;
-                    temporal_id      <= 3'd0;
-                    nal_type         <= NAL_IDR_W_RADL;
-                    
-                    alloc_poc        <= base_poc;
-                    is_intra         <= 1'b1;
-                    
-                    // I-frames don't have reference lists
-                    ref_l0_count     <= 3'd0;
-                    ref_l1_count     <= 3'd0;
-                end
-
-                S_ALLOC: begin
-                    if (!is_intra) begin
-                        if (cfg_gop_structure == 2'd1 && frames_encoded >= 16'd2) begin
-                            // B-Slice for IPBB pattern
-                            frame_slice_type <= SLICE_B;
-                            frame_poc        <= base_poc;
-                            temporal_id      <= 3'd0;
-                            nal_type         <= NAL_TRAIL_R;
-                            alloc_poc        <= base_poc;
-                            
-                            ref_l0_count     <= 3'd1;
-                            ref_l1_count     <= 3'd1;
-                            int_ref_l0_0     <= find_slot(base_poc - 10'd1);
-                            int_ref_l1_0     <= find_slot(base_poc - 10'd1); // Aligned with HM RefPicList1 (RPS delta=-1)
-                        end else begin
-                            // P-Frame for IP pattern
-                            frame_slice_type <= SLICE_P;
-                            frame_poc        <= base_poc;
-                            temporal_id      <= 3'd0;
-                            nal_type         <= NAL_TRAIL_R;
-                            alloc_poc        <= base_poc;
-                            
-                            ref_l0_count     <= 3'd1;
-                            ref_l1_count     <= 3'd0;
-                            int_ref_l0_0     <= find_slot(base_poc - 10'd1);
-                            int_ref_l1_0     <= 3'd0;
-                        end
-                    end
-
-                    // Fire allocation to frame_store
-                    alloc_valid <= 1'b1;
-                    if (alloc_ready) begin
-                        // Map the physical slot so we can use it in the future
-                        slot_map_valid[alloc_slot] <= 1'b1;
-                        slot_map_poc[alloc_slot]   <= base_poc;
-                        $display("Time=%0t: [GOP] ALLOC slot=%0d poc=%0d is_intra=%0b ref_l0[0]=%0d find_slot(%0d)=%0d", 
-                                 $time, alloc_slot, base_poc, is_intra, find_slot(base_poc - 10'd1), base_poc - 10'd1, find_slot(base_poc - 10'd1));
-                        $display("Time=%0t: [GOP] slot_map: v[0]=%b p[0]=%0d, v[1]=%b p[1]=%0d, v[2]=%b p[2]=%0d, v[3]=%b p[3]=%0d",
-                                 $time, slot_map_valid[0], slot_map_poc[0], slot_map_valid[1], slot_map_poc[1],
-                                 slot_map_valid[2], slot_map_poc[2], slot_map_valid[3], slot_map_poc[3]);
-                    end
-                end
-
-                S_WAIT_FRAME: begin
-                    // Free the obsolete reference frame (POC - 1) as soon as the current
-                    // frame completes, 2 cycles before S_ALLOC for the next frame.
-                    // Ensures frame_store clears slot_valid[free_slot] before alloc_slot
-                    // is evaluated, enforcing strict 2-slot ping-pong (0 <-> 1) so
-                    // latched_wr_slot[0] never aliases ref_slot_0[0] in the 2-slot DPB BRAMs.
-                    if (frame_done && frames_encoded >= 16'd1) begin
-                        free_valid <= 1'b1;
-                        free_slot  <= find_slot(base_poc - 10'd1);
-                        slot_map_valid[find_slot(base_poc - 10'd1)] <= 1'b0;
-                        // synthesis translate_off
-                        $display("Time=%0t: [GOP] FREE slot=%0d poc=%0d",
-                                 $time, find_slot(base_poc - 10'd1), base_poc - 10'd1);
-                        // synthesis translate_on
-                    end
-                end
-
-                S_START: begin
-                    frame_start <= 1'b1;
-                    $display("Time=%0t: [GOP_CONTROLLER] Started frame POC=%0d, gop_idx=%0d", $time, frame_poc, gop_idx);
-                end
-
-                S_NEXT: begin
-                    frames_encoded <= frames_encoded + 16'd1;
-                    
-                    // Advance POC
-                    base_poc  <= base_poc + 10'd1;
-                    alloc_poc <= base_poc + 10'd1;
-                    frame_poc <= base_poc + 10'd1;
-                    is_intra  <= 1'b0;
-                    if (gop_idx == (`GOP_SIZE - 1)) begin
-                        gop_idx <= 5'd0;
-                    end else begin
-                        gop_idx <= gop_idx + 5'd1;
-                    end
-                end
-
-                S_DONE: begin
-                    encode_done <= 1'b1;
-                end
+                FINISH: begin encode_done<=1; state<=IDLE; end
+                default: state<=IDLE;
             endcase
         end
     end
-
 endmodule

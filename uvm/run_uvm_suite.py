@@ -27,14 +27,18 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from rtl_sources import rtl_inventory, rtl_sources
+
+
 VIVADO_BIN = Path(r"D:\Xilinx\2026.1\Vivado\bin")
 XVLOG_BAT = VIVADO_BIN / "xvlog.bat"
 XELAB_BAT = VIVADO_BIN / "xelab.bat"
 XSIM_BAT = VIVADO_BIN / "xsim.bat"
 DEFAULT_LICENSE_FILE = r"C:\Users\Admin\.Xilinx\Xilinx.lic"
 
+EXPECTED_RTL_FILE_COUNT = 78  # 75 Verilog design units and 3 headers
 EXPECTED_YUV_BYTES_64X64_10BIT = 12288  # 64*64*2 (Y) + 2*32*32*2 (Cb, Cr)
-EXPECTED_RTL_FILE_COUNT = 64
 
 
 @dataclass
@@ -144,21 +148,6 @@ def run_exe_command(
     if verbose and proc.stdout:
         print(proc.stdout)
     return proc.returncode, proc.stdout or "", elapsed
-
-
-def parse_rtl_files_from_tcl(tcl_path: Path, repo_root: Path) -> List[Path]:
-    text = tcl_path.read_text(encoding="utf-8")
-    match = re.search(r"set\s+rtl_files\s+\[list(.*?)\]", text, re.DOTALL)
-    if not match:
-        raise RuntimeError(f"Could not locate 'set rtl_files [list ...]' in {tcl_path}")
-    rel_paths = re.findall(r'"([^"]+)"', match.group(1))
-    resolved: List[Path] = []
-    for rel in rel_paths:
-        p = (repo_root / rel).resolve()
-        if not p.is_file():
-            raise FileNotFoundError(f"RTL file listed in synth_vivado.tcl not found: {p}")
-        resolved.append(p)
-    return resolved
 
 
 def parse_uvm_report_counts(log_text: str) -> Dict[str, int]:
@@ -465,8 +454,7 @@ def compile_xsim_tier2_axi_top(
     env: Dict[str, str],
     verbose: bool,
 ) -> Tuple[bool, str, float, List[str]]:
-    tcl_path = repo_root / "synth" / "synth_vivado.tcl"
-    rtl_files = parse_rtl_files_from_tcl(tcl_path, repo_root)
+    rtl_files = rtl_sources(repo_root)
     rtl_common = (repo_root / "rtl" / "common").as_posix()
 
     vip_files = [
@@ -578,11 +566,14 @@ def run_xsim_tier2_full_uvm(
 
 def find_hm_decoder(repo_root: Path) -> Optional[Path]:
     if os.name == "nt":
-        win_default = (
-            repo_root / "HM" / "bin" / "mgwmake" / "gcc-mingw-14.2" / "x86_64" / "release" / "TAppDecoder.exe"
-        )
-        if win_default.is_file():
-            return win_default
+        candidates = [
+            repo_root / "HM" / "bin" / "mgwmake" / "gcc-mingw-14.2" / "x86_64" / "release" / "TAppDecoder.exe",
+            Path(r"D:\UIT_Doc\hevc_hw_encoder\HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe"),
+            repo_root / "demo" / "TAppDecoder.exe",
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                return cand
         for name in ("TAppDecoder.exe", "TAppDecoder"):
             found = shutil.which(name)
             if found:
@@ -687,10 +678,9 @@ def run_tier2_hm_decode(
 
 def run_gate_g6_sha256_parity(repo_root: Path) -> CheckResult:
     t_start = time.monotonic()
-    rtl_root = repo_root / "rtl"
     ip_src_root = repo_root / "ip_repo" / "hevc_encoder_v1_0" / "src"
 
-    rtl_files = {p.name: p for p in rtl_root.rglob("*") if p.is_file() and p.suffix in (".v", ".vh")}
+    rtl_files = {p.name: p for p in rtl_inventory(repo_root)}
     ip_files = {p.name: p for p in ip_src_root.rglob("*") if p.is_file() and p.suffix in (".v", ".vh")}
 
     missing_in_ip = sorted(set(rtl_files.keys()) - set(ip_files.keys()))
@@ -712,8 +702,7 @@ def run_gate_g6_sha256_parity(repo_root: Path) -> CheckResult:
     elapsed = time.monotonic() - t_start
     total_rtl = len(rtl_files)
     passed = (
-        total_rtl == EXPECTED_RTL_FILE_COUNT
-        and len(ip_files) == EXPECTED_RTL_FILE_COUNT
+        len(ip_files) == total_rtl == EXPECTED_RTL_FILE_COUNT
         and matched == total_rtl
         and len(missing_in_ip) == 0
         and len(extra_in_ip) == 0

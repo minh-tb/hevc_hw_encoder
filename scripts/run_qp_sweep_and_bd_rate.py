@@ -14,13 +14,30 @@ import math
 import shutil
 import json
 
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from calc_psnr_ssim import evaluate_yuv_sequence
+from calc_bd_rate import bd_rate, bd_psnr
 import plot_rd_curves
+import run_verilator
+import run_xsim
+from rtl_sources import ROOT, modelsim_sources
 
-WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HM_ENC = os.path.join(WORKSPACE, r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppEncoder.exe")
-HM_DEC = os.path.join(WORKSPACE, r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe")
-HM_CFG = os.path.join(WORKSPACE, r"HM\cfg\encoder_lowdelay_main10.cfg")
+WORKSPACE = str(ROOT)
+
+
+def _resolve_hm_path(rel_path, fallbacks=()):
+    for rel in (rel_path,) + tuple(fallbacks):
+        for root in (WORKSPACE, r"D:\UIT_Doc\hevc_hw_encoder"):
+            cand = os.path.join(root, rel)
+            if os.path.exists(cand):
+                return cand
+    return os.path.join(WORKSPACE, rel_path)
+
+HM_ENC = _resolve_hm_path(r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppEncoder.exe")
+HM_DEC = _resolve_hm_path(
+    r"HM\bin\mgwmake\gcc-mingw-14.2\x86_64\release\TAppDecoder.exe",
+    fallbacks=(r"demo\TAppDecoder.exe",),
+)
+HM_CFG = _resolve_hm_path(r"HM\cfg\encoder_lowdelay_main10.cfg")
 ORIG_YUV = os.path.join(WORKSPACE, "orig_foreman_128x128_10b.yuv")
 TB_PATH = "tb/tb_full_encoder/tb_b_frame_encoder.v"
 MODELSIM_DIR = r"C:\altera\13.0sp1\modelsim_ase\win32aloem"
@@ -34,75 +51,6 @@ HEIGHT = 128
 FRAMES = 3
 FPS = 30
 
-# Explicit list of all RTL source files to prevent ModelSim -y library caching bug
-RTL_SOURCES = [
-    "rtl/common/parameter_pkg.vh",
-    "rtl/common/axi_read_arbiter.v",
-    "rtl/common/hadamard_satd_4x4.v",
-    "rtl/entropy/bin_encoder.v",
-    "rtl/entropy/cabac_enc_top.v",
-    "rtl/entropy/coeff_buffer.v",
-    "rtl/entropy/ctx_model_store.v",
-    "rtl/entropy/param_set_writer.v",
-    "rtl/entropy/range_coder.v",
-    "rtl/entropy/syntax_coeff.v",
-    "rtl/entropy/syntax_cu.v",
-    "rtl/entropy/syntax_pred.v",
-    "rtl/entropy/syntax_sao.v",
-    "rtl/inloop_filters/boundary_strength.v",
-    "rtl/inloop_filters/db_filter_chroma.v",
-    "rtl/inloop_filters/db_filter_luma.v",
-    "rtl/inloop_filters/deblock_top.v",
-    "rtl/inloop_filters/sao_band_offset.v",
-    "rtl/inloop_filters/sao_edge_offset.v",
-    "rtl/inloop_filters/sao_stats.v",
-    "rtl/inloop_filters/sao_top.v",
-    "rtl/input_output/nal_writer.v",
-    "rtl/inter/fme_search.v",
-    "rtl/inter/hpel_filter_chroma.v",
-    "rtl/inter/hpel_filter_luma.v",
-    "rtl/inter/inter_pred_top.v",
-    "rtl/inter/mc_unit.v",
-    "rtl/inter/mvp_predictor.v",
-    "rtl/inter/ref_frame_buffer.v",
-    "rtl/inter/ref_search_cache.v",
-    "rtl/inter/sad_4x4.v",
-    "rtl/inter/mc_window_fetch.v",
-    "rtl/inter/subpel_interpolation_core.v",
-    "rtl/inter/tz_search.v",
-    "rtl/intra/intra_angular.v",
-    "rtl/intra/intra_dc.v",
-    "rtl/intra/intra_planar.v",
-    "rtl/intra/intra_rmd.v",
-    "rtl/intra/intra_pred_top.v",
-    "rtl/intra/ref_sample_filter.v",
-    "rtl/partition/ctu_partitioner.v",
-    "rtl/partition/ctu_raster_scan.v",
-    "rtl/partition/mode_decision.v",
-    "rtl/partition/pu_cu_splitter.v",
-    "rtl/partition/rate_estimator.v",
-    "rtl/quant/fwd_quant.v",
-    "rtl/quant/inv_quant.v",
-    "rtl/rate_control/lambda_calc.v",
-    "rtl/rate_control/rate_controller.v",
-    "rtl/recon/frame_store.v",
-    "rtl/recon/recon_unit.v",
-    "rtl/recon/residual_sub.v",
-    "rtl/top/address_generator.v",
-    "rtl/top/decoder_inloop_filters.v",
-    "rtl/top/gop_controller.v",
-    "rtl/top/hevc_encoder_top.v",
-    "rtl/top/slice_controller.v",
-    "rtl/transform/transform_1d_core.v",
-    "rtl/transform/transpose_ram_32x32.v",
-    "rtl/transform/dct_top.v",
-]
-
-sys.path.insert(0, os.path.join(WORKSPACE, "scripts"))
-from calc_psnr_ssim import evaluate_yuv_sequence
-from calc_bd_rate import bd_rate, bd_psnr
-import plot_rd_curves
-import run_xsim
 
 def verify_bit_exact(hw_yuv, dec_yuv, width=128, height=128, frames=3):
     """Verifies sample-by-sample bit-exact match between HW reconstruction and HM decoded YUV."""
@@ -145,7 +93,7 @@ def verify_bit_exact(hw_yuv, dec_yuv, width=128, height=128, frames=3):
     print(f"  [Bit-Exact Conformance] Total Exact: {total_exact}/{total_samples} ({exact_pct:.2f}%) | Max Diff: {global_max_diff}")
     return (global_max_diff == 0), global_max_diff
 
-def run_hw_encoder(qp, force=False, sim="modelsim"):
+def run_hw_encoder(qp, force=False, sim="modelsim", threads=None, build_jobs=None):
     bin_file = os.path.join(WORKSPACE, f"str_b_frame_qp{qp}.bin")
     rec_file = os.path.join(WORKSPACE, f"hw_recon_qp{qp}.yuv")
     dec_file = os.path.join(WORKSPACE, f"dec_hw_qp{qp}.yuv")
@@ -167,6 +115,30 @@ def run_hw_encoder(qp, force=False, sim="modelsim"):
         print(f"      Bitstream: {bin_file} ({os.path.getsize(bin_file)} bytes)")
         print(f"      Recon YUV: {rec_file} ({os.path.getsize(rec_file)} bytes)")
         print(f"=======================================================")
+    elif sim == "verilator":
+        # Clean up stale files before simulation
+        for f in [bin_file, rec_file, dec_file, default_bin, default_rec]:
+            if os.path.exists(f):
+                try: os.remove(f)
+                except: pass
+
+        v_threads = threads or run_verilator.DEFAULT_MAX_THREADS
+        v_jobs = build_jobs or run_verilator.DEFAULT_MAX_THREADS
+        print(f"\n=======================================================")
+        print(f" [HW] Running HW Encoder Simulation (Verilator --threads {v_threads}): QP = {qp}")
+        print(f"=======================================================")
+        try:
+            run_verilator.run_verilator_profile(
+                mode=f"qp{qp}",
+                frames=FRAMES,
+                threads=v_threads,
+                build_jobs=v_jobs,
+                verify=False,
+                verbose=False,
+            )
+        except Exception as e:
+            print(f"  [ERROR] Verilator failed for QP={qp}: {e}")
+            return None
     elif sim == "xsim":
         # Clean up stale files before simulation
         for f in [bin_file, rec_file, dec_file, default_bin, default_rec]:
@@ -206,7 +178,7 @@ def run_hw_encoder(qp, force=False, sim="modelsim"):
 
         # 1. Compile ALL explicit RTL sources + testbench with SWEEP_QP_{qp}, CFG_SAO_ENABLE, and CFG_TOTAL_FRAMES=3
         # Passing explicit RTL files completely eliminates ModelSim -y library caching issues!
-        sources_str = " ".join(RTL_SOURCES)
+        sources_str = " ".join(modelsim_sources())
         vlog_cmd = (
             f'"{VLOG}" -work {work_lib} -sv +define+SWEEP_QP_{qp} +define+CFG_SAO_ENABLE +define+CFG_TOTAL_FRAMES={FRAMES} '
             f'+incdir+rtl/common +incdir+rtl/top {sources_str} {TB_PATH}'
@@ -287,7 +259,19 @@ def run_hw_encoder(qp, force=False, sim="modelsim"):
         "max_diff": max_diff
     }
 
-def run_hm_encoder(qp, force=False):
+def _load_cached_hm_results():
+    json_out = os.path.join(WORKSPACE, "qp_sweep_results.json")
+    if not os.path.isfile(json_out):
+        return {}
+    try:
+        with open(json_out, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return {int(r["qp"]): r for r in data.get("hm_results", []) if "qp" in r}
+    except Exception as exc:
+        print(f"  [WARNING] Could not load cached HM anchors from {json_out}: {exc}")
+        return {}
+
+def run_hm_encoder(qp, force=False, cached_hm=None):
     bin_file = os.path.join(WORKSPACE, f"hm_foreman_qp{qp}.bin")
     rec_file = os.path.join(WORKSPACE, f"hm_rec_foreman_qp{qp}.yuv")
 
@@ -309,6 +293,17 @@ def run_hm_encoder(qp, force=False):
             "psnr_y": psnr_y,
             "psnr_yuv": psnr_yuv
         }
+
+    if not os.path.isfile(HM_ENC):
+        if cached_hm and qp in cached_hm:
+            entry = dict(cached_hm[qp])
+            print(f"\n=======================================================")
+            print(f" [HM] TAppEncoder.exe missing — reusing cached HM 18.0 anchor from qp_sweep_results.json: QP = {qp}")
+            print(f"=======================================================")
+            print(f"  [HM] Size: {entry['bytes']} bytes ({entry['bitrate_kbps']:.2f} kbps), PSNR-Y = {entry['psnr_y']:.2f} dB")
+            return entry
+        print(f"  [ERROR] HM Encoder not found at {HM_ENC} and no cached anchor for QP={qp}")
+        return None
 
     print(f"\n=======================================================")
     print(f" [HM] Running HM 18.0 Reference Encoder: QP = {qp}")
@@ -376,13 +371,33 @@ def main():
     parser.add_argument("-f", "--force", action="store_true", help="Force re-running HW simulation and HM encoder")
     parser.add_argument(
         "--sim",
-        choices=("auto", "xsim", "modelsim"),
+        choices=("auto", "verilator", "xsim", "modelsim"),
         default="auto",
-        help="RTL simulator backend (default: auto, prefers Vivado xsim if installed)",
+        help="RTL simulator backend (default: auto, prefers Verilator then Vivado xsim)",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=run_verilator.DEFAULT_MAX_THREADS,
+        help=f"Verilator runtime threads (default: {run_verilator.DEFAULT_MAX_THREADS})",
+    )
+    parser.add_argument(
+        "--build-jobs",
+        type=int,
+        default=run_verilator.DEFAULT_MAX_THREADS,
+        help=f"Parallel C++ build jobs for Verilator (default: {run_verilator.DEFAULT_MAX_THREADS})",
     )
     args = parser.parse_args()
 
-    active_sim = "xsim" if (args.sim == "xsim" or (args.sim == "auto" and run_xsim.has_xsim())) else "modelsim"
+    if args.sim == "auto":
+        if run_verilator.has_verilator():
+            active_sim = "verilator"
+        elif run_xsim.has_xsim():
+            active_sim = "xsim"
+        else:
+            active_sim = "modelsim"
+    else:
+        active_sim = args.sim
 
     print("================================================================================")
     print("      MULTI-QP RATE-DISTORTION (RD) BENCHMARKING & BD-RATE EVALUATION           ")
@@ -390,18 +405,32 @@ def main():
     print(f"Sequence: Foreman 128x128 10-bit ({FRAMES} frames)")
     print(f"QPs to evaluate: {QP_LIST}")
     print(f"Simulator: {active_sim}")
+    if active_sim == "verilator":
+        print(f"Verilator Threads/Jobs: --threads {args.threads}, -j {args.build_jobs}")
     if args.force:
         print("Mode: FORCED RE-SIMULATION (ignoring cached outputs)")
 
     hw_results = []
     hm_results = []
+    cached_hm_by_qp = _load_cached_hm_results()
 
     try:
-        # 1. Run HW sweeps concurrently across all QPs
+        # 1. Run HW sweeps (single worker when Verilator already fans across all CPU threads)
         import concurrent.futures
-        print(f"\n[ORCHESTRATOR] Launching concurrent HW simulation workers for QPs: {QP_LIST}...")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            future_to_qp = {executor.submit(run_hw_encoder, qp, force=args.force, sim=active_sim): qp for qp in QP_LIST}
+        workers = 1 if active_sim == "verilator" else 2
+        print(f"\n[ORCHESTRATOR] Launching HW simulation workers (max_workers={workers}) for QPs: {QP_LIST}...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            future_to_qp = {
+                executor.submit(
+                    run_hw_encoder,
+                    qp,
+                    force=args.force,
+                    sim=active_sim,
+                    threads=args.threads,
+                    build_jobs=args.build_jobs,
+                ): qp
+                for qp in QP_LIST
+            }
             res_dict = {}
             for future in concurrent.futures.as_completed(future_to_qp):
                 qp = future_to_qp[future]
@@ -413,9 +442,9 @@ def main():
                     sys.exit(1)
             hw_results = [res_dict[qp] for qp in QP_LIST]
 
-        # 2. Run HM reference sweeps
+        # 2. Run HM reference sweeps (or reuse cached HM 18.0 anchors if TAppEncoder.exe is absent)
         for qp in QP_LIST:
-            res = run_hm_encoder(qp, force=args.force)
+            res = run_hm_encoder(qp, force=args.force, cached_hm=cached_hm_by_qp)
             if res:
                 hm_results.append(res)
             else:

@@ -94,6 +94,7 @@ module range_coder (
     input  wire        byte_ready,       // downstream can accept (backpressure)
 
     // ── Status ───────────────────────────────────────────────────────────────
+    output reg [2:0]   read_step,  // Main10 decoder renormalization and bypass reads
     output wire        coder_busy        // 0 = ready for new slice or bin
 );
 
@@ -269,6 +270,7 @@ module range_coder (
             ret_state        <= S_READY;
             range_r          <= 9'd510;
             low_r            <= 32'd0;
+            read_step        <= 0;
             bits_left        <= 7'd23;
             buf_byte         <= 8'hFF;
             num_ff           <= 16'd0;
@@ -280,6 +282,7 @@ module range_coder (
             byte_out         <= 8'd0;
             flush_done       <= 1'b0;
         end else begin
+            read_step <= 0;
             flush_done <= 1'b0;
 
             // ── Slice init ─────────────────────────────────────────────────
@@ -318,6 +321,7 @@ module range_coder (
                             low_r     <= low_r << 1;
                             range_r   <= (range_r - 9'd2) << 1;
                             bits_left <= bits_left - 7'd1;
+                            read_step <= 1;
                             if (bits_left - 7'd1 < 7'd12) begin
                                 state     <= S_WRITEOUT_LEAD;
                                 ret_state <= S_READY;
@@ -333,6 +337,7 @@ module range_coder (
                     bin_ready <= 1'b0;
                     low_r     <= (low_r << 1) + (bin_value ? {23'd0, range_r} : 32'd0);
                     bits_left <= bits_left - 7'd1;
+                    read_step <= 1;
                     if (bits_left - 7'd1 < 7'd12) begin
                         state     <= S_WRITEOUT_LEAD;
                         ret_state <= S_READY;
@@ -348,6 +353,7 @@ module range_coder (
                             low_r     <= low_r << 1;
                             range_r   <= new_range_v << 1;
                             bits_left <= bits_left - 7'd1;
+                            read_step <= 1;
                             if (bits_left - 7'd1 < 7'd12) begin
                                 state     <= S_WRITEOUT_LEAD;
                                 ret_state <= S_READY;
@@ -363,6 +369,7 @@ module range_coder (
                         low_r     <= (low_r + {23'd0, new_range_v}) << renorm_shift_v;
                         range_r   <= {1'b0, lps_val_v} << renorm_shift_v;
                         bits_left <= bits_left - {4'd0, renorm_shift_v};
+                        read_step <= renorm_shift_v;
                         if (bits_left - {4'd0, renorm_shift_v} < 7'd12) begin
                             state     <= S_WRITEOUT_LEAD;
                             ret_state <= S_READY;
@@ -396,6 +403,7 @@ module range_coder (
                     range_r   <= range_r << 1;
                     low_r     <= low_r << 1;
                     bits_left <= bits_left - 7'd1;
+                    read_step <= 1;
                     if ((range_r << 1) >= 9'd256 && (bits_left - 7'd1 >= 7'd12)) begin
                         state     <= S_READY;
                         bin_ready <= 1'b1;

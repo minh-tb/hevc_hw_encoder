@@ -4,6 +4,9 @@
 .agent/
 .vscode/
 _ide/
+/.venv/
+/.pytest_cache/
+/.ruff_cache/
 .Xil/
 
 # External Reference Software
@@ -22,17 +25,16 @@ slides_text.txt
 *.vpd
 *.fsdb
 *.wlf
-dump.vcd
-vsim.wlf
+*.wdb
 
 # ModelSim / QuestaSim Work & Library Directories
 work/
-**/work/
+/_unit_work/
+/work_utb/
 modelsim.ini
 transcript
 transcript.txt
-**/transcript
-**/transcript.txt
+/transcript_*.txt
 *.log
 *.cr.mti
 *.mpf
@@ -56,8 +58,7 @@ greybox_tmp/
 *.done
 *.qws
 *.jou
-*.backup.jou
-*.backup.log
+# *.jou and *.log also cover simulator backup files.
 tonghop/
 *.qpf
 *.qsf
@@ -93,7 +94,26 @@ synth/vivado_output_dct/
 visual_verification_dashboard.html
 
 # Vivado xsim, Verilator, & QuestaSim UVM build/coverage artifacts
-**/build_xsim/
+build_xsim/
+xsim.dir/
+xsim.covdb/
+obj_dir/
+coverage.dat
+xsim*.str
+xvlog.*
+xelab.*
+xvhdl.*
+webtalk*.xml
+webtalk*.html
+vivado*.str
+vivado_pid*.zip
+/*.dcp
+/*.bit
+/*.xsa
+/*.ltx
+/*.rpx
+/synth/ip_pack_tmp/
+/synth/verify_ip_tmp/
 build_verilator/
 *.pb
 *.ucdb
@@ -101,6 +121,6 @@ qwave.db
 
 # Downloaded source media, release zips, and local Vivado project workspaces
 *.y4m
-demo_hevc_*.zip
-hevc_ip/
-hevc_rtl/
+/demo_hevc_*.zip
+/hevc_ip/
+/hevc_rtl/

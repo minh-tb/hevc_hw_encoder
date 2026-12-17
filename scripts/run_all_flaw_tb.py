@@ -10,15 +10,17 @@ Reports dual-state verification status:
 """
 
 import os
-import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 import time
 
-MODELSIM_DIR = r"C:\altera\13.0sp1\modelsim_ase\win32aloem"
+MODELSIM_DIR = os.environ.get("MODELSIM_DIR", r"C:\altera\13.0sp1\modelsim_ase\win32aloem")
+VLIB = os.path.join(MODELSIM_DIR, "vlib.exe")
 VLOG = os.path.join(MODELSIM_DIR, "vlog.exe")
 VSIM = os.path.join(MODELSIM_DIR, "vsim.exe")
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 TEST_CASES = [
     {
@@ -245,74 +247,55 @@ TEST_CASES = [
     },
 ]
 
-def run_cmd(cmd, cwd=REPO_ROOT):
-    proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    return proc.returncode, proc.stdout
+def compile_argument(arg):
+    """Resolve only the source paths. ModelSim runs inside a private work library."""
+    if arg.startswith("+incdir+"):
+        return "+incdir+" + (REPO_ROOT / arg[len("+incdir+"):]).as_posix()
+    if arg.startswith(("tb/", "rtl/")):
+        return (REPO_ROOT / arg).as_posix()
+    return arg
+
+
+def run_mode(case, mode, folder):
+    command = list(case["vlog_cmd" if mode == "buggy" else "remed_cmd"])
+    if mode == "buggy" and "+define+NO_REMEDIATION" not in command:
+        command.insert(4, "+define+NO_REMEDIATION")
+    for step, args in (("compile", [compile_argument(a) for a in command]),
+                       ("simulation", case[mode + "_sim"])):
+        proc = subprocess.run(args, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace")
+        if proc.returncode:
+            print(f"{case['id']} {mode} {step} exited with {proc.returncode}\n{proc.stdout[-1800:]}")
+            return "FAIL"
+    marker = case[mode + "_marker"]
+    if not marker or marker not in proc.stdout:
+        print(f"{case['id']} {mode} missing {marker!r}\n{proc.stdout[-1800:]}")
+        return "UNCONFIRMED" if mode == "buggy" else "FAIL"
+    return "PROVEN (FAIL)" if mode == "buggy" else "PASS (100%)"
+
 
 def main():
-    print("=" * 80)
-    print(" HEVC Main10 Hardware Video Encoder - Algorithmic Flaw Testbench Suite")
-    print(" ModelSim Altera 10.1d Headless Batch Regression")
-    print("=" * 80)
-    
+    start = time.monotonic()
     results = []
-    start_time = time.time()
-    
-    for tc in TEST_CASES:
-        t_id = tc["id"]
-        name = tc["name"]
-        subsys = tc["subsys"]
-        print(f"\n>>> [{t_id}] Running {name} ({subsys}) ...")
-        
-        # 1. Compile Buggy RTL
-        buggy_cmd = list(tc["vlog_cmd"])
-        if "+define+NO_REMEDIATION" not in buggy_cmd:
-            buggy_cmd.insert(4, "+define+NO_REMEDIATION")
-        rc, out = run_cmd(buggy_cmd)
-        if rc != 0:
-            print(f"    [COMPILE ERROR] vlog failed for {name}!")
-            print(out)
-            results.append((t_id, subsys, name, "COMPILE_FAIL", "N/A"))
-            continue
-            
-        # 2. Simulate Buggy RTL
-        rc, out = run_cmd(tc["buggy_sim"])
-        buggy_status = "FAIL"
-        if tc["buggy_marker"] and tc["buggy_marker"] in out:
-            buggy_status = "PROVEN (FAIL)"
-        else:
-            buggy_status = "UNCONFIRMED"
-        print(f"    Buggy Run: {buggy_status}")
-        
-        # 3. Simulate Remediated RTL if available
-        remed_status = "N/A"
-        if tc["remed_sim"]:
-            if tc["remed_cmd"]:
-                rc, out = run_cmd(tc["remed_cmd"])
-                if rc != 0:
-                    print(f"    [REMED COMPILE ERROR] vlog failed for {name}!")
-                    print(out)
-                    remed_status = "REMED_COMPILE_FAIL"
-            if remed_status != "REMED_COMPILE_FAIL":
-                rc, out = run_cmd(tc["remed_sim"])
-                if tc["remed_marker"] and tc["remed_marker"] in out:
-                    remed_status = "PASS (100%)"
-                else:
-                    remed_status = "FAIL"
-            print(f"    Remediated Run: {remed_status}")
-            
-        results.append((t_id, subsys, name, buggy_status, remed_status))
-        
-    elapsed = time.time() - start_time
-    
-    print("\n" + "=" * 80)
-    print(f" REGRESSION SUMMARY TABLE (Completed in {elapsed:.1f}s)")
-    print("=" * 80)
-    print(f"{'Flaw ID':<8} | {'Subsystem':<22} | {'Testbench':<24} | {'Buggy Mode':<16} | {'Remediated Mode':<16}")
-    print("-" * 94)
-    for r in results:
-        print(f"{r[0]:<8} | {r[1]:<22} | {r[2]:<24} | {r[3]:<16} | {r[4]:<16}")
-    print("=" * 80)
+    with TemporaryDirectory(prefix="hevc_flaw_") as tmp:
+        folders = {}
+        for mode in ("buggy", "remed"):
+            folder = Path(tmp) / mode
+            folder.mkdir()
+            subprocess.run([VLIB, "work"], cwd=folder, check=True)
+            folders[mode] = folder
+        for case in TEST_CASES:
+            print(f"[{case['id']}] {case['name']} ({case['subsys']})", flush=True)
+            buggy = run_mode(case, "buggy", folders["buggy"])
+            live = run_mode(case, "remed", folders["remed"])
+            results.append((case["id"], case["subsys"], case["name"], buggy, live))
+
+    print(f"\nREGRESSION SUMMARY ({time.monotonic()-start:.1f}s)")
+    print(f"{'Flaw ID':<8} | {'Subsystem':<22} | {'Testbench':<24} | {'Buggy Mode':<16} | Remediated Mode")
+    for ident, subsystem, name, buggy, live in results:
+        print(f"{ident:<8} | {subsystem:<22} | {name:<24} | {buggy:<16} | {live}")
+    return 0 if results and all(row[-2:] == ("PROVEN (FAIL)", "PASS (100%)") for row in results) else 1
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

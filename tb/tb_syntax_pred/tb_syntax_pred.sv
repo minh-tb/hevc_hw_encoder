@@ -21,6 +21,7 @@ module tb_syntax_pred;
     logic signed [MVD_W-1:0] mvd_l0_x;
     logic signed [MVD_W-1:0] mvd_l0_y;
 
+    logic                  mvd_l1_zero_flag = 1'b0;
     logic [2:0]            ref_idx_l1;
     logic                  mvp_flag_l1;
     logic signed [MVD_W-1:0] mvd_l1_x;

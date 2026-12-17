@@ -17,6 +17,7 @@ module tb_db_filter_chroma;
     logic [1:0]               bs;
     logic [5:0]               edge_qp;
     logic [1:0]               comp;
+    logic signed [3:0]        tc_offset_div2 = 4'sd0;
     logic [`PIXEL_WIDTH-1:0]  p0, p1, q0, q1;
     
     logic                     out_valid;
