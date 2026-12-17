@@ -11,7 +11,7 @@ catch {set_param general.maxThreads 2}
 if { [info exists env(VIVADO_PART)] } {
     set target_part $env(VIVADO_PART)
 } else {
-    set target_part "xczu19eg-ffvb1517-2-e"
+    set target_part "xczu7ev-ffvc1156-2-e"
 }
 
 set top_module    "hevc_encoder_axi_top"
@@ -159,9 +159,9 @@ foreach p {FRAME_WIDTH FRAME_HEIGHT GOP_STRUCTURE BASE_QP RC_ENABLE TARGET_BITRA
 # Set parameter display names and descriptions
 catch {
     set_property display_name "Frame Width" [ipx::get_user_parameters FRAME_WIDTH -of_objects $core]
-    set_property description "Luma Frame Width in Pixels (e.g., 64, 128, 256, 1920, 3840)" [ipx::get_user_parameters FRAME_WIDTH -of_objects $core]
+    set_property description "Maximum luma width in pixels (default 1920)" [ipx::get_user_parameters FRAME_WIDTH -of_objects $core]
     set_property display_name "Frame Height" [ipx::get_user_parameters FRAME_HEIGHT -of_objects $core]
-    set_property description "Luma Frame Height in Pixels (e.g., 64, 128, 256, 1080, 2160)" [ipx::get_user_parameters FRAME_HEIGHT -of_objects $core]
+    set_property description "Maximum luma height in pixels (default 1080)" [ipx::get_user_parameters FRAME_HEIGHT -of_objects $core]
     set_property display_name "GOP Structure" [ipx::get_user_parameters GOP_STRUCTURE -of_objects $core]
     set_property description "0: IPP (Low Latency), 1: IPBB (Low-Delay B), 2: Hierarchical B" [ipx::get_user_parameters GOP_STRUCTURE -of_objects $core]
     set_property display_name "Base QP" [ipx::get_user_parameters BASE_QP -of_objects $core]

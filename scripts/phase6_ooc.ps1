@@ -23,6 +23,8 @@ function Invoke-Phase6Synthesis([string]$Device) {
     $flow = $flow.Replace('set output_dir "synth/vivado_output"', ('set output_dir "'+$dir+'"'))
     if ($Size -eq '512x256') {
         $flow = $flow.Replace('-verilog_define {SYNTHESIS=1}', '-generic {FRAME_WIDTH=512 FRAME_HEIGHT=256} -verilog_define {SYNTHESIS=1 DEFAULT_FRAME_WIDTH=512 DEFAULT_FRAME_HEIGHT=256}')
+    } else {
+        $flow = $flow.Replace('-verilog_define {SYNTHESIS=1}', '-generic {FRAME_WIDTH=128 FRAME_HEIGHT=128} -verilog_define {SYNTHESIS=1 DEFAULT_FRAME_WIDTH=128 DEFAULT_FRAME_HEIGHT=128}')
     }
     if (!$flow.Contains('set output_dir "'+$dir+'"')) { throw 'Output directory override failed' }
     Set-Content -LiteralPath "$dir/synth.tcl" -Value $flow -Encoding ascii

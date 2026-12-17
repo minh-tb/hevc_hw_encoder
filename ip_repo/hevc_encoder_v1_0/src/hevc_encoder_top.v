@@ -3967,9 +3967,23 @@ module hevc_encoder_top #(
     wire        next_top_right_avail   = check_top_right_avail(next_tu_avail_x, next_tu_avail_y, next_tu_avail_n, next_tu_pic_x, latched_cu_ctu_y);
     wire        next_bottom_left_avail = check_bottom_left_avail(next_tu_avail_x, next_tu_avail_y, next_tu_avail_n, next_tu_pic_y, latched_cu_ctu_x);
 
+    // The first extension sample may be available even when the far end
+    // of the 2N reference crosses the picture edge. Repeat the last active
+    // sample before filtering, including the 32x32 strong smoothing test.
+    function automatic [5:0] last_intra_sample;
+        input [11:0] extent;
+        input [5:0] ctu_index;
+        begin
+            last_intra_sample = (extent[11:6] == ctu_index)
+                              ? extent[5:0] - 6'd1 : 6'd63;
+        end
+    endfunction
+    wire [5:0] tu_last_x = last_intra_sample(active_w, latched_cu_ctu_x);
+    wire [5:0] tu_last_y = last_intra_sample(active_h, latched_cu_ctu_y);
+
     reg        reg_is_luma_comp;
     reg [5:0]  reg_tu_n;
-    reg [5:0]  reg_max_ctu_dim;
+    reg [5:0]  max_ctu_col, max_ctu_row;
     reg        reg_top_right_avail;
     reg        reg_bottom_left_avail;
 
@@ -3977,19 +3991,22 @@ module hevc_encoder_top #(
         if (!rst_n) begin
             reg_is_luma_comp      <= 1'b1;
             reg_tu_n              <= 6'd4;
-            reg_max_ctu_dim       <= 6'd63;
+            max_ctu_col           <= 6'd63;
+            max_ctu_row           <= 6'd63;
             reg_top_right_avail   <= 1'b0;
             reg_bottom_left_avail <= 1'b0;
         end else if (ctu_frame_start) begin
             reg_is_luma_comp      <= 1'b1;
             reg_tu_n              <= 6'd4;
-            reg_max_ctu_dim       <= 6'd63;
+            max_ctu_col           <= 6'd63;
+            max_ctu_row           <= 6'd63;
             reg_top_right_avail   <= 1'b0;
             reg_bottom_left_avail <= 1'b0;
         end else if (tu_valid && tu_ready_signal) begin
             reg_is_luma_comp      <= next_is_luma_comp;
             reg_tu_n              <= next_tu_n;
-            reg_max_ctu_dim       <= next_is_luma_comp ? 6'd63 : 6'd31;
+            max_ctu_col           <= next_is_luma_comp ? tu_last_x : (tu_last_x >> 1);
+            max_ctu_row           <= next_is_luma_comp ? tu_last_y : (tu_last_y >> 1);
             reg_top_right_avail   <= next_top_right_avail;
             reg_bottom_left_avail <= next_bottom_left_avail;
         end
@@ -3997,7 +4014,6 @@ module hevc_encoder_top #(
 
     wire       is_luma_comp      = reg_is_luma_comp;
     wire [5:0] tu_n              = reg_tu_n;
-    wire [5:0] max_ctu_dim       = reg_max_ctu_dim;
     wire       top_right_avail   = reg_top_right_avail;
     wire       bottom_left_avail = reg_bottom_left_avail;
 
@@ -4007,12 +4023,14 @@ module hevc_encoder_top #(
     wire [6:0] top_col_unclamped = {1'b0, reg_tu_x} + {1'b0, top_idx_rel[5:0]};
     wire top_col_use_unclamped = (top_idx_rel < {2'b0, tu_n}) || top_right_avail;
     wire [6:0] top_col_effective = top_col_use_unclamped ? top_col_unclamped : ({1'b0, reg_tu_x} + {1'b0, tu_n} - 7'd1);
-    wire [5:0] top_col_clamped = (top_col_effective <= {1'b0, max_ctu_dim}) ? top_col_effective[5:0] : (reg_tu_x + tu_n - 6'd1);
+    wire [5:0] top_col_clamped = (top_col_effective <= {1'b0, max_ctu_col})
+                                                ? top_col_effective[5:0] : max_ctu_col;
 
     wire [6:0] left_row_unclamped = {1'b0, reg_tu_y} + {1'b0, left_idx_rel[5:0]};
     wire left_row_use_unclamped = (left_idx_rel < {2'b0, tu_n}) || bottom_left_avail;
     wire [6:0] left_row_effective = left_row_use_unclamped ? left_row_unclamped : ({1'b0, reg_tu_y} + {1'b0, tu_n} - 7'd1);
-    wire [5:0] left_row_clamped = (left_row_effective <= {1'b0, max_ctu_dim}) ? left_row_effective[5:0] : (reg_tu_y + tu_n - 6'd1);
+    wire [5:0] left_row_clamped = (left_row_effective <= {1'b0, max_ctu_row})
+                                                ? left_row_effective[5:0] : max_ctu_row;
 
     wire [5:0] ref_calc_row = (intra_ref_idx == 0) ? (reg_tu_y - 6'd1) :
                               (intra_ref_idx <= intra_ref_half) ? (reg_tu_y - 6'd1) :
@@ -4275,6 +4293,7 @@ module hevc_encoder_top #(
     wire [5:0] rmd_N              = 6'd1 << rmd_eff_size_log2;
 
     reg [5:0]  rmd_N_r;
+    reg [5:0]  rmd_last_x, rmd_last_y;
     reg [7:0]  rmd_ref_max_r;
     reg [7:0]  rmd_ref_half_r;
     reg        rmd_top_right_avail_r;
@@ -4361,12 +4380,16 @@ module hevc_encoder_top #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rmd_N_r                 <= 6'd32;
+            rmd_last_x              <= 6'd63;
+            rmd_last_y              <= 6'd63;
             rmd_ref_max_r           <= 8'd128;
             rmd_ref_half_r          <= 8'd64;
             rmd_top_right_avail_r   <= 1'b0;
             rmd_bottom_left_avail_r <= 1'b0;
         end else begin
             rmd_N_r                 <= rmd_N;
+            rmd_last_x              <= last_intra_sample(active_w, rmd_latched_ctu_x);
+            rmd_last_y              <= last_intra_sample(active_h, rmd_latched_ctu_y);
             rmd_ref_max_r           <= rmd_ref_max;
             rmd_ref_half_r          <= rmd_ref_half;
             rmd_top_right_avail_r   <= rmd_top_right_avail;
@@ -4377,12 +4400,14 @@ module hevc_encoder_top #(
     wire [6:0] rmd_top_col_unclamped = {1'b0, rmd_eff_pu_x} + {1'b0, rmd_top_idx_rel[5:0]};
     wire rmd_top_col_use_unclamped = (rmd_top_idx_rel < {2'b0, rmd_N_r}) || rmd_top_right_avail_r;
     wire [6:0] rmd_top_col_effective = rmd_top_col_use_unclamped ? rmd_top_col_unclamped : ({1'b0, rmd_eff_pu_x} + {1'b0, rmd_N_r} - 7'd1);
-    wire [5:0] rmd_top_col_clamped = (rmd_top_col_effective <= 7'd63) ? rmd_top_col_effective[5:0] : (rmd_eff_pu_x + rmd_N_r - 6'd1);
+    wire [5:0] rmd_top_col_clamped = (rmd_top_col_effective <= {1'b0, rmd_last_x})
+                                                ? rmd_top_col_effective[5:0] : rmd_last_x;
 
     wire [6:0] rmd_left_row_unclamped = {1'b0, rmd_eff_pu_y} + {1'b0, rmd_left_idx_rel[5:0]};
     wire rmd_left_row_use_unclamped = (rmd_left_idx_rel < {2'b0, rmd_N_r}) || rmd_bottom_left_avail_r;
     wire [6:0] rmd_left_row_effective = rmd_left_row_use_unclamped ? rmd_left_row_unclamped : ({1'b0, rmd_eff_pu_y} + {1'b0, rmd_N_r} - 7'd1);
-    wire [5:0] rmd_left_row_clamped = (rmd_left_row_effective <= 7'd63) ? rmd_left_row_effective[5:0] : (rmd_eff_pu_y + rmd_N_r - 6'd1);
+    wire [5:0] rmd_left_row_clamped = (rmd_left_row_effective <= {1'b0, rmd_last_y})
+                                                ? rmd_left_row_effective[5:0] : rmd_last_y;
 
     wire [11:0] rmd_abs_top_x_raw = {6'd0, rmd_latched_ctu_x, 6'd0} + {5'd0, rmd_top_col_effective};
     wire [11:0] rmd_abs_ref_top_x = (rmd_abs_top_x_raw < active_w) ? rmd_abs_top_x_raw : (active_w - 12'd1);
@@ -4400,12 +4425,14 @@ module hevc_encoder_top #(
     wire [5:0] rmd_top_col_c_unclamped = {1'b0, rmd_latched_pu_x_c} + rmd_top_idx_c_rel;
     wire rmd_top_col_c_use_unclamped = (rmd_top_idx_c_rel < rmd_N_c) || rmd_top_right_avail_r;
     wire [5:0] rmd_top_col_c_effective = rmd_top_col_c_use_unclamped ? rmd_top_col_c_unclamped : ({1'b0, rmd_latched_pu_x_c} + rmd_N_c - 6'd1);
-    wire [4:0] rmd_top_col_c_clamped = (rmd_top_col_c_effective <= 6'd31) ? rmd_top_col_c_effective[4:0] : (rmd_latched_pu_x_c + rmd_N_c[4:0] - 5'd1);
+    wire [4:0] rmd_top_col_c_clamped = (rmd_top_col_c_effective <= {1'b0, rmd_last_x[5:1]})
+                                                ? rmd_top_col_c_effective[4:0] : rmd_last_x[5:1];
 
     wire [5:0] rmd_left_row_c_unclamped = {1'b0, rmd_latched_pu_y_c} + rmd_left_idx_c_rel;
     wire rmd_left_row_c_use_unclamped = (rmd_left_idx_c_rel < rmd_N_c) || rmd_bottom_left_avail_r;
     wire [5:0] rmd_left_row_c_effective = rmd_left_row_c_use_unclamped ? rmd_left_row_c_unclamped : ({1'b0, rmd_latched_pu_y_c} + rmd_N_c - 6'd1);
-    wire [4:0] rmd_left_row_c_clamped = (rmd_left_row_c_effective <= 6'd31) ? rmd_left_row_c_effective[4:0] : (rmd_latched_pu_y_c + rmd_N_c[4:0] - 5'd1);
+    wire [4:0] rmd_left_row_c_clamped = (rmd_left_row_c_effective <= {1'b0, rmd_last_y[5:1]})
+                                                ? rmd_left_row_c_effective[4:0] : rmd_last_y[5:1];
 
     wire [11:0] rmd_abs_top_x_c_raw = {7'd0, rmd_latched_ctu_x, 5'd0} + {6'd0, rmd_top_col_c_effective};
     wire [11:0] rmd_abs_ref_top_x_c = (rmd_abs_top_x_c_raw < active_w_c) ? rmd_abs_top_x_c_raw : (active_w_c - 12'd1);

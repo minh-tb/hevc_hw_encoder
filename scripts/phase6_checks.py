@@ -35,6 +35,7 @@ def units():
     tests = {case: directory / f"tb_phase6_{case}.sv" for case in cases}
     tests["leaf"] = directory / "tb_cu_bypass_pcm_policy.sv"
     run_units(tests, BUILD)
+    run_units({"intra_tail": Path("tb/tb_full_encoder/tb_intra_reference_tail.sv")}, BUILD)
 
 
 def reference(name):

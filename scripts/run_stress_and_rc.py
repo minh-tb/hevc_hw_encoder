@@ -50,7 +50,7 @@ STRESS_TESTS = [
     }
 ]
 
-VLOG_OPTS = "+incdir+rtl/common +incdir+rtl/top +incdir+. " + " ".join(modelsim_sources())
+VLOG_OPTS = "+define+DEFAULT_FRAME_WIDTH=128+DEFAULT_FRAME_HEIGHT=128 +incdir+rtl/common +incdir+rtl/top +incdir+. " + " ".join(modelsim_sources())
 
 
 def get_latest_rtl_mtime():

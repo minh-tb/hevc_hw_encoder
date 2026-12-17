@@ -14,7 +14,7 @@ catch {set_param general.maxThreads 2}
 if { [info exists env(VIVADO_PART)] } {
     set target_part $env(VIVADO_PART)
 } else {
-    set target_part "xczu19eg-ffvb1517-2-e"
+    set target_part "xczu7ev-ffvc1156-2-e"
 }
 
 set ip_repo_path  "ip_repo/hevc_encoder_v1_0"
@@ -45,7 +45,7 @@ foreach ipdef $matched_ips {
 }
 
 if {[llength $matched_ips] == 0} {
-    puts "[ERROR] hevc_encoder IP not found in IP Catalog!"
+    puts {ERROR: hevc_encoder IP not found in IP Catalog!}
     exit 1
 }
 
@@ -56,6 +56,12 @@ puts "================================================================="
 set test_inst [create_ip -name hevc_encoder -vendor uit.edu.vn -library video -version 1.0 -module_name test_hevc_inst]
 
 # 5. Customize User Parameters
+foreach {key expected} [list FRAME_WIDTH 1920 FRAME_HEIGHT 1080 C_S_AXIS_VIDEO_DATA_WIDTH 32] {
+    set value [get_property CONFIG.$key [get_ips test_hevc_inst]]
+    if {$value ne $expected} {error "Unexpected $key default $value, expected $expected"}
+    puts "PASS default $key=$value"
+}
+
 puts " Customizing IP Parameters (FRAME_WIDTH=128, FRAME_HEIGHT=128, BASE_QP=28)..."
 set_property -dict [list \
     CONFIG.FRAME_WIDTH {128} \
@@ -65,6 +71,9 @@ set_property -dict [list \
 ] [get_ips test_hevc_inst]
 
 # 6. Generate Instantiation Targets
+foreach key {FRAME_WIDTH FRAME_HEIGHT} {
+    if {[get_property CONFIG.$key [get_ips test_hevc_inst]] != 128} {error "Legacy preset failed for $key"}
+}
 puts " Generating Instantiation Template..."
 generate_target {instantiation_template} [get_ips test_hevc_inst]
 

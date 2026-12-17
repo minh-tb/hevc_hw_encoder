@@ -21,8 +21,9 @@ module tb_runtime_resolution_axi;
     localparam MAX_H       = 1080;
     localparam DRAM_ADDR_B = 28; // 256 MB
     localparam DRAM_WORDS  = (1 << (DRAM_ADDR_B - 5));
-    localparam MAX_PIX_Y   = 512 * 256;
-    localparam MAX_PIX_C   = (512 / 2) * (256 / 2);
+    // One full-size lossless picture or up to three smaller frames.
+    localparam MAX_PIX_Y   = MAX_W * MAX_H;
+    localparam MAX_PIX_C   = MAX_PIX_Y / 4;
 
     reg clk = 0;
     always #(CLK_PERIOD/2) clk = ~clk;
@@ -102,8 +103,6 @@ module tb_runtime_resolution_axi;
     wire         irq;
 
     hevc_encoder_axi_top #(
-        .FRAME_WIDTH         (MAX_W),
-        .FRAME_HEIGHT        (MAX_H),
         .GOP_STRUCTURE       (1),
         .BASE_QP             (27),
         .RC_ENABLE           (0),
@@ -321,9 +320,18 @@ module tb_runtime_resolution_axi;
         end
     endtask
 
-    reg [9:0] vid_y [0:3*MAX_PIX_Y-1];
-    reg [9:0] vid_u [0:3*MAX_PIX_C-1];
-    reg [9:0] vid_v [0:3*MAX_PIX_C-1];
+    reg [9:0] vid_y [0:MAX_PIX_Y-1];
+    reg [9:0] vid_u [0:MAX_PIX_C-1];
+    reg [9:0] vid_v [0:MAX_PIX_C-1];
+
+    integer accepted_samples = 0, ctu_ends = 0, frame_starts = 0;
+    always @(posedge clk) begin
+        if (rst_n && s_axis_video_tvalid && s_axis_video_tready) begin
+            accepted_samples <= accepted_samples + 1;
+            if (s_axis_video_tlast) ctu_ends <= ctu_ends + 1;
+            if (s_axis_video_tuser) frame_starts <= frame_starts + 1;
+        end
+    end
 
     task run_sequence(
         input integer seq_id,
@@ -352,6 +360,8 @@ module tb_runtime_resolution_axi;
             ctus_x = (w + 63) / 64;
             ctus_y = (h + 63) / 64;
             total_ctus = ctus_x * ctus_y;
+            if (frames * pix_y > MAX_PIX_Y)
+                $fatal(1, "Input exceeds AXI fixture storage");
 
             $readmemh(hex_y_path, vid_y, 0, frames * pix_y - 1);
             $readmemh(hex_u_path, vid_u, 0, frames * pix_c - 1);
@@ -401,6 +411,10 @@ module tb_runtime_resolution_axi;
                     s_axis_video_tuser  <= 1'b0;
                     s_axis_video_tlast  <= 1'b0;
                     repeat (64) @(posedge clk);
+                    if ((ctu_i+1) % ctus_x == 0) begin
+                        $display("Completed input CTU row %0d/%0d at %0t", (ctu_i+1)/ctus_x, ctus_y, $time);
+                        $fflush();
+                    end
                 end
             end
 
@@ -465,17 +479,29 @@ module tb_runtime_resolution_axi;
         check_invalid(16'd128,  16'd128,  12'd128, 12'd0, 32'h0000_0000, "crop_r_ge_width");
         check_invalid(16'd256,  16'd256,  12'd0,   12'd0, 32'h0001_0000, "tile_cols_2_at_256");
 
-        $display("[TEST 3] 4 Back-to-Back No-Reset Multi-Resolution Encodes");
-        run_sequence(1, 16'd512, 16'd256, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h0, 32'h0101_0000,
-                     "seq1/in_y.hex", "seq1/in_u.hex", "seq1/in_v.hex", "seq1/out.bin");
-        run_sequence(2, 16'd128, 16'd128, 16'd3, 6'd27, csr28_rst,                 32'h0000_0000, 4'h0, 32'h0000_0000,
-                     "seq2/in_y.hex", "seq2/in_u.hex", "seq2/in_v.hex", "seq2/out.bin");
-        run_sequence(3, 16'd64,  16'd192, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h8, 32'h0000_0000,
-                     "seq3/in_y.hex", "seq3/in_u.hex", "seq3/in_v.hex", "seq3/out.bin");
-        run_sequence(4, 16'd136, 16'd136, 16'd3, 6'd27, csr28_rst | 32'h0000_0004, 32'h0004_0004, 4'h0, 32'h0000_0000,
-                     "seq4/in_y.hex", "seq4/in_u.hex", "seq4/in_v.hex", "seq4/out.bin");
+        if ($test$plusargs("LOSSLESS")) begin : lossless
+            integer width, height, ctus;
+            width = $test$plusargs("SMALL_FRAME") ? 136 : MAX_W;
+            height = $test$plusargs("SMALL_FRAME") ? 136 : MAX_H;
+            ctus = ((width+63)/64) * ((height+63)/64);
+            run_sequence(1, width, height, 1, 22, csr28_rst | 32'h24, 0, 2, 0,
+                         "in_y.hex", "in_u.hex", "in_v.hex", "out.bin");
+            if (accepted_samples != ctus*4096 || ctu_ends != ctus || frame_starts != 1)
+                $fatal(1, "Bad AXI framing %0d %0d %0d", accepted_samples, ctu_ends, frame_starts);
+            $display("PASS lossless %0dx%0d samples=%0d CTUs=%0d", width, height, accepted_samples, ctu_ends);
+        end else begin
+            $display("[TEST 3] 4 Back-to-Back No-Reset Multi-Resolution Encodes");
+            run_sequence(1, 16'd512, 16'd256, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h0, 32'h0101_0000,
+                         "seq1/in_y.hex", "seq1/in_u.hex", "seq1/in_v.hex", "seq1/out.bin");
+            run_sequence(2, 16'd128, 16'd128, 16'd3, 6'd27, csr28_rst,                 32'h0000_0000, 4'h0, 32'h0000_0000,
+                         "seq2/in_y.hex", "seq2/in_u.hex", "seq2/in_v.hex", "seq2/out.bin");
+            run_sequence(3, 16'd64,  16'd192, 16'd1, 6'd22, csr28_rst | 32'h0000_0024, 32'h0000_0000, 4'h8, 32'h0000_0000,
+                         "seq3/in_y.hex", "seq3/in_u.hex", "seq3/in_v.hex", "seq3/out.bin");
+            run_sequence(4, 16'd136, 16'd136, 16'd3, 6'd27, csr28_rst | 32'h0000_0004, 32'h0004_0004, 4'h0, 32'h0000_0000,
+                         "seq4/in_y.hex", "seq4/in_u.hex", "seq4/in_v.hex", "seq4/out.bin");
 
-        $display("[SUCCESS] ALL RUNTIME RESOLUTION AXI TESTS PASSED!");
+            $display("[SUCCESS] ALL RUNTIME RESOLUTION AXI TESTS PASSED!");
+        end
         $finish;
     end
 

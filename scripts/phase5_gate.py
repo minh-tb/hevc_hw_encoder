@@ -63,9 +63,12 @@ def compile_sim(src,b,frames=3,defines=()):
     end
     // Instantiate Top-Level''')
     (b/tb.name).write_text(s,encoding='utf8')
+    # Signed-off legacy input is 128x128. Preserve larger explicit presets.
+    defaults = [f"{key}=128" for key in ("DEFAULT_FRAME_WIDTH", "DEFAULT_FRAME_HEIGHT")
+                if not any(d.startswith(key + "=") for d in defines)]
     cmd = v.verilator_command(
         perl, veri, src, b / 'obj_dir', rtl, Path(tb.name), 'tb_b_frame_encoder',
-        ['CFG_SAO_ENABLE', f'CFG_TOTAL_FRAMES={frames}', *defines],
+        ['CFG_SAO_ENABLE', f'CFG_TOTAL_FRAMES={frames}', *defaults, *defines],
         threads=1, build_jobs=10, cflags='-O2 -march=native',
     )
     run(b, cmd, 'compile.log', env)

@@ -46,7 +46,7 @@ def main():
     sources_str = " ".join(modelsim_sources())
     vlog_cmd = (
         f'"{VLOG}" -work work -sv +define+ENABLE_RC +define+CFG_SAO_ENABLE +define+CFG_TOTAL_FRAMES=3 '
-        f'+incdir+rtl/common +incdir+rtl/top +incdir+rtl/entropy +incdir+rtl/inloop_filters '
+        f'+define+DEFAULT_FRAME_WIDTH=128+DEFAULT_FRAME_HEIGHT=128 +incdir+rtl/common +incdir+rtl/top +incdir+rtl/entropy +incdir+rtl/inloop_filters '
         f'{sources_str} {TB_PATH}'
     )
     res = subprocess.run(vlog_cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True)

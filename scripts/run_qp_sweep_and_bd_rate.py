@@ -181,7 +181,7 @@ def run_hw_encoder(qp, force=False, sim="modelsim", threads=None, build_jobs=Non
         sources_str = " ".join(modelsim_sources())
         vlog_cmd = (
             f'"{VLOG}" -work {work_lib} -sv +define+SWEEP_QP_{qp} +define+CFG_SAO_ENABLE +define+CFG_TOTAL_FRAMES={FRAMES} '
-            f'+incdir+rtl/common +incdir+rtl/top {sources_str} {TB_PATH}'
+            f'+define+DEFAULT_FRAME_WIDTH=128+DEFAULT_FRAME_HEIGHT=128 +incdir+rtl/common +incdir+rtl/top {sources_str} {TB_PATH}'
         )
         print(f"  > Compiling RTL + TB explicitly for QP={qp} into {work_lib}...")
         res = subprocess.run(vlog_cmd, shell=True, cwd=WORKSPACE, capture_output=True, text=True)

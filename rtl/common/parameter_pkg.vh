@@ -34,10 +34,10 @@
 // 2. DEFAULT FRAME DIMENSIONS & TOP-LEVEL DEFAULTS
 //-----------------------------------------------------------------------------
 `ifndef DEFAULT_FRAME_WIDTH
-`define DEFAULT_FRAME_WIDTH      128    // Default frame width (64, 128, 256, 1280, 1920, 3840 in ROM)
+`define DEFAULT_FRAME_WIDTH      1920   // Default runtime resolution ceiling
 `endif
 `ifndef DEFAULT_FRAME_HEIGHT
-`define DEFAULT_FRAME_HEIGHT     128    // Default frame height
+`define DEFAULT_FRAME_HEIGHT     1080   // Default runtime resolution ceiling
 `endif
 `define DEFAULT_GOP_STRUCTURE    1      // 0: IPP, 1: Low-Delay B (IPBB), 2: Hierarchical B
 `define TARGET_BITRATE_DEFAULT   16'd5000 // Target bitrate in kbps

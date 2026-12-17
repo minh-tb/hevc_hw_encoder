@@ -349,6 +349,9 @@ module tb_hevc_encoder_axi_top;
         end else begin
             $display("  [PASS] Resolution %0dx%0d verified.", FRAME_W, FRAME_H);
         end
+        axi_lite_read(12'h04C, rd_val);
+        if (rd_val !== {16'd64, 16'd64}) $fatal(1, "Active resolution reset %h", rd_val);
+        $display("  [PASS] 0x4C mirrors the overridden 64x64 capability at reset.");
 
         //----------------------------------------------------------------------
         // Test 3: Verify Status Register at Reset (0x04)
