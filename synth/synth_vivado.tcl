@@ -27,8 +27,17 @@ puts "================================================================="
 puts " Starting Vivado Synthesis for $top_module on $target_part"
 puts "================================================================="
 
-# Limit threads to 2 on Windows to balance synthesis speed and allocator stability
-catch {set_param general.maxThreads 2}
+# Keep the two-thread default. A single process avoids helper startup on
+# Windows hosts where a child reports Common 17-1257 during synthesis.
+set synth_threads 2
+if {[info exists env(HEVC_SYNTH_THREADS)]} {
+    set synth_threads $env(HEVC_SYNTH_THREADS)
+    if {![string is integer -strict $synth_threads] || $synth_threads < 1 || $synth_threads > 8} {
+        error "HEVC_SYNTH_THREADS must be an integer from 1 to 8"
+    }
+}
+set_param general.maxThreads $synth_threads
+puts "Vivado thread limit: $synth_threads"
 
 # 1. Create in-memory project
 create_project -in_memory -part $target_part

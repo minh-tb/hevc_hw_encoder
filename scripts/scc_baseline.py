@@ -33,15 +33,14 @@ def frame_cycles(log, expected):
 def decode_again(workspace, payload, decoded, depth, frames, picture_hash=True):
     if workspace is None:
         return
-    # Use the component-safe HM 18.0 dump for every chroma format, including monochrome.
-    folder, decoder = workspace
+    folder, decoder, scm = workspace
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         path = Path(tmp)
         run_cmd(path, [decoder, "-b", payload.resolve(), "-o", "decoded.yuv", "-d", depth],
                 path / "decoder.log")
-        check_decoder(path, frames, picture_hash)
+        check_decoder(path, frames, picture_hash, scm=scm)
         if (path / "decoded.yuv").read_bytes() != decoded:
-            raise ValueError(f"HM re-decode mismatch: {payload}")
+            raise ValueError(f"Re-decode mismatch with {decoder}: {payload}")
 
 
 def collect(build, workspace=None):
@@ -173,7 +172,11 @@ def main():
     parser.add_argument("--rebaseline-v2", action="store_true", help="8B only, allow v2 latency changes")
     parser.add_argument("--formats", action="store_true", help="Also check 7B–7I and capture per-frame cycles")
     parser.add_argument("--prior-integration", type=Path, help="7H archive for the initial 7I capture only")
-    parser.add_argument("--redecode", type=Path, help="Build a separate monochrome-safe HM decoder here and re-decode every stream")
+    decoders = parser.add_mutually_exclusive_group()
+    decoders.add_argument("--redecode", type=Path,
+                          help="Build a separate monochrome-safe HM decoder here and re-decode every stream")
+    decoders.add_argument("--scm-decoder", type=Path,
+                          help="Re-decode every stream independently with this stock HM-16.21+SCM-8.8 executable")
     args = parser.parse_args()
     if args.prior_integration and (not args.formats or args.reference):
         parser.error("Use --prior-integration for the initial --formats capture only")
@@ -186,7 +189,11 @@ def main():
         if folder.is_relative_to(ROOT):
             parser.error("Use a decoder directory outside the checkout")
         folder.mkdir(parents=True, exist_ok=True)
-        workspace = (folder, decoder(folder, 3))
+        workspace = (folder, decoder(folder, 3), False)
+    elif args.scm_decoder:
+        if not args.scm_decoder.is_file():
+            parser.error("Expected the path to the SCM decoder executable")
+        workspace = (None, args.scm_decoder.resolve(), True)
     rows = collect(args.build, workspace)
     if args.formats:
         rows.extend(format_rows(args.build, args.prior_integration, workspace))
@@ -198,6 +205,8 @@ def main():
     if args.save:
         with args.save.open("x", encoding="utf8") as out:
             out.write("[\n" + ",\n".join(json.dumps(row) for row in rows) + "\n]\n")
+    if workspace:
+        print(f"PASS byte-exact re-decode with {workspace[1]}")
     print(f"PASS {len(rows)} runs, {sum(len(r['cycles']) for r in rows)} frame intervals")
 
 

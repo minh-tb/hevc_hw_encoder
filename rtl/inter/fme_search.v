@@ -4,7 +4,7 @@
 //=============================================================================
 // fme_search.v
 // Multi-Tile Fractional Motion Estimation (HPEL + QPEL) w/ Catch #2 Area
-// Normalization, Exp-Golomb MVD Rate, and Single Shared hpel_filter_luma
+// Normalization, Exp-Golomb MVD Rate, and Four-Lane Luma Interpolation
 //
 // Motion search coverage
 //   - Size modes (X/Z-safe for legacy 4x4 TBs):
@@ -23,7 +23,8 @@ module fme_search #(
     parameter MV_W         = `MV_TOTAL_BITS - `MV_FRAC_BITS, // 10
     parameter BEST_SAD_W   = 12,                             // Override in inter_pred_top
     parameter COST_W       = 20,                             // 20 default; override 22 for 64x64
-    parameter MV_TOTAL_BITS= `MV_TOTAL_BITS                  // 12
+    parameter MV_TOTAL_BITS= `MV_TOTAL_BITS,                 // 12
+    parameter SHARED_FIR = (PIXEL_WIDTH == 12)
 )(
     input wire weighted,
     input wire [15:0] tap_current,tap0,
@@ -328,15 +329,20 @@ module fme_search #(
     endgenerate
 
     // =========================================================================
-    // Single Shared Folded Interpolation Filter (FOLD_MODE = 1 -> 4 FIR lanes)
+    // Four-lane luma interpolation and candidate issue
     // =========================================================================
     wire filter_valid_out;
-    wire [255:0] h14,v14,hv14;
+    // The shared filter is idle when it returns a result. Start the next
+    // point on that edge while the previous cost enters the SAD pipeline.
+    wire next_point = SHARED_FIR && state == S_FEED_WAIT &&
+                      filter_valid_out && cur_pt < max_pt_idx;
+    wire filter_issue = state == S_FEED || next_point;
+    reg [3:0] score_pt;
     // Preserve Main10 motion decisions. The original folded search scored
     // weighted candidates using the offset alone. Final MC always uses the
     // interpolated samples. The other depths also use those samples for FME.
     wire offset_only = (PIXEL_WIDTH == 10) || (depth_code == 2'd1);
-    wire [255:0] filtered14 = cur_sel == 2 ? hv14 : cur_sel == 1 ? v14 : h14;
+    wire [255:0] filtered14;
     wire [255:0] raw14 = offset_only ? 256'd0 : filtered14;
     reg [255:0] l0_raw[0:3];
     // The list and physical reference slots are fixed for one search.
@@ -350,44 +356,61 @@ module fme_search #(
     end
     wire [16*PIXEL_WIDTH-1:0] weighted_sad;
     wire bi_mode=mode_r==2;
-    wire [PIXEL_WIDTH*16-1:0] h_out, v_out, hv_out;
+    wire [PIXEL_WIDTH*16-1:0] filter_selected, pred_l0_tile_cur;
+    wire [255:0] pred_l0_raw;
+    generate if (SHARED_FIR) begin : selected_phase
+        fme_luma_filter u_filter (
+            .clk(clk), .rst_n(rst_n), .depth_code(depth_code),
+            .valid_in(filter_issue), .frac_x(t_frac_x), .frac_y(t_frac_y),
+            .ref_ext_flat(ext_11x11), .valid_out(filter_valid_out),
+            .pixels(filter_selected), .interm(filtered14)
+        );
 
-    hpel_filter_luma #(
-        .PIXEL_WIDTH (PIXEL_WIDTH),
-        .BLK_SIZE    (4),
-        .FOLD_MODE   (1)
-    ) u_filter (
-        .depth_code(depth_code),
-        .clk          (clk),
-        .rst_n        (rst_n),
-        .valid_in     (state == S_FEED),
-        .frac_x       (t_frac_x),
-        .frac_y       (t_frac_y),
-        .ref_ext_flat (ext_11x11),
-        .valid_out    (filter_valid_out),
-        .h_out_flat   (h_out),
-        .v_out_flat   (v_out),
-        .hv_out_flat  (hv_out),
-        .h_interm_flat(h14),.v_interm_flat(v14),.hv_interm_flat(hv14)
-    );
+        // A BI evaluation follows a completed L0 search. Read its tile in
+        // parallel with interpolation, before the weighting multipliers.
+        reg [PIXEL_WIDTH*16-1:0] l0_pixels;
+        reg [255:0] l0_interm;
+        always @(posedge clk) if (state == S_FEED) begin
+            l0_pixels <= pred_l0_tiles[tile_idx];
+            l0_interm <= l0_raw[tile_idx];
+        end
+        assign pred_l0_tile_cur = l0_pixels;
+        assign pred_l0_raw = l0_interm;
+    end else begin : all_phases
+        wire [255:0] h14,v14,hv14;
+        wire [PIXEL_WIDTH*16-1:0] h_out, v_out, hv_out;
 
-    reg [PIXEL_WIDTH*16-1:0] filter_selected;
-    always @(*) begin
-        if (cur_sel == 2'd2)      filter_selected = hv_out;
-        else if (cur_sel == 2'd1) filter_selected = v_out;
-        else                      filter_selected = h_out;
-    end
+        hpel_filter_luma #(
+            .PIXEL_WIDTH (PIXEL_WIDTH),
+            .BLK_SIZE    (4),
+            .FOLD_MODE   (1)
+        ) u_filter (
+            .depth_code(depth_code),
+            .clk          (clk),
+            .rst_n        (rst_n),
+            .valid_in     (state == S_FEED),
+            .frac_x       (t_frac_x),
+            .frac_y       (t_frac_y),
+            .ref_ext_flat (ext_11x11),
+            .valid_out    (filter_valid_out),
+            .h_out_flat   (h_out),
+            .v_out_flat   (v_out),
+            .hv_out_flat  (hv_out),
+            .h_interm_flat(h14),.v_interm_flat(v14),.hv_interm_flat(hv14)
+        );
+        assign filter_selected = cur_sel == 2 ? hv_out : cur_sel == 1 ? v_out : h_out;
+        assign filtered14 = cur_sel == 2 ? hv14 : cur_sel == 1 ? v14 : h14;
+        assign pred_l0_tile_cur = pred_l0_tiles[tile_idx];
+        assign pred_l0_raw = l0_raw[tile_idx];
+    end endgenerate
 
-    // =========================================================================
-    // Single 4x4 SAD Unit (always 12-bit sad_out!) + Optional L0/L1 Bi Blend
-    // =========================================================================
-    wire [PIXEL_WIDTH*16-1:0] pred_l0_tile_cur = pred_l0_tiles[tile_idx];
+    // Single 4x4 SAD unit with optional L0/L1 blend.
     wire [PIXEL_WIDTH*16-1:0] bi_avg_selected;
     genvar gp;
     generate
         for (gp = 0; gp < 16; gp = gp + 1) begin : gen_bi_blend
             wp_blend #(.PIXEL_WIDTH(PIXEL_WIDTH)) unit_wp(.depth_code(depth_code),
-                .pred0(bi_mode ? l0_raw[tile_idx][16*gp +: 16] : raw14[16*gp +: 16]),
+                .pred0(bi_mode ? pred_l0_raw[16*gp +: 16] : raw14[16*gp +: 16]),
                 .pred1(raw14[16*gp +: 16]),.tap0(wp_tap_a),.tap1(wp_tap_b),
                 .bi(bi_mode),.pixel(weighted_sad[PIXEL_WIDTH*gp +: PIXEL_WIDTH]));
             wire [PIXEL_WIDTH:0] sum_p = {1'b0, pred_l0_tile_cur[gp*PIXEL_WIDTH +: PIXEL_WIDTH]} +
@@ -398,6 +421,25 @@ module fme_search #(
     endgenerate
     wire [PIXEL_WIDTH*16-1:0] sad_ref_in = wp_enable ? weighted_sad : (mode_r == 2'd2) ? bi_avg_selected : filter_selected;
 
+    // Split the weighted prediction and the SAD absolute difference.
+    // orig_tile_r is held through S_SAD_WAIT until the result is consumed.
+    wire [PIXEL_WIDTH*16-1:0] sad_pixels;
+    wire sad_issue;
+    generate if (SHARED_FIR) begin : register_sad
+        reg [PIXEL_WIDTH*16-1:0] prediction;
+        reg valid;
+        always @(posedge clk or negedge rst_n) begin
+            if (!rst_n) valid <= 1'b0;
+            else valid <= filter_valid_out;
+        end
+        always @(posedge clk) if (filter_valid_out) prediction <= sad_ref_in;
+        assign sad_pixels = prediction;
+        assign sad_issue = valid;
+    end else begin : direct_sad
+        assign sad_pixels = sad_ref_in;
+        assign sad_issue = filter_valid_out;
+    end endgenerate
+
     wire        sad_valid_out;
     wire [11:0] tile_sad_val;
 
@@ -407,9 +449,9 @@ module fme_search #(
         .depth_code(depth_code),
         .clk       (clk),
         .rst_n     (rst_n),
-        .valid_in  (filter_valid_out),
+        .valid_in  (sad_issue),
         .orig_flat (orig_tile_r),
-        .ref_flat  (sad_ref_in),
+        .ref_flat  (sad_pixels),
         .valid_out (sad_valid_out),
         .sad_out   (tile_sad_val)
     );
@@ -486,6 +528,7 @@ module fme_search #(
             tile_idx          <= 2'd0;
             pt_cnt            <= 4'd0;
             cur_pt            <= 4'd0;
+            score_pt          <= 4'd0;
             cur_sel           <= 2'd0;
             pick_idx          <= 4'd0;
             cur_best_mv_x     <= {MV_TOTAL_BITS{1'b0}};
@@ -528,6 +571,12 @@ module fme_search #(
                 best_cost        <= best_cost + tz_rate_cost_28[COST_W-1:0];
                 tz_cost_stage2_r <= 1'b0;
             end
+
+            // The shared FIR takes at least nine cycles. The SAD
+            // returns in four, so there is only one outstanding score.
+            if (SHARED_FIR && filter_valid_out) score_pt <= cur_pt;
+            if (SHARED_FIR && sad_valid_out)
+                cand_sad[score_pt] <= cand_sad[score_pt] + {2'b00, tile_sad_val};
 
             if (filter_valid_out && (mode_r == 2'd1)) begin
                 begin
@@ -643,19 +692,24 @@ module fme_search #(
 
                 S_FEED: begin
                     cur_sel <= t_sel;
-                    cur_pt  <= pt_cnt;
-                    state   <= S_FEED_WAIT;
+                    cur_pt <= pt_cnt;
+                    if (SHARED_FIR && pt_cnt < max_pt_idx) pt_cnt <= pt_cnt + 1'b1;
+                    state <= S_FEED_WAIT;
                 end
 
                 S_FEED_WAIT: begin
                     if (filter_valid_out) begin
-                        state <= S_SAD_WAIT;
+                        if (next_point) begin
+                            cur_pt <= pt_cnt;
+                            if (pt_cnt < max_pt_idx) pt_cnt <= pt_cnt + 1'b1;
+                        end else state <= S_SAD_WAIT;
                     end
                 end
 
                 S_SAD_WAIT: begin
                     if (sad_valid_out) begin
-                        cand_sad[cur_pt] <= cand_sad[cur_pt] + {2'b00, tile_sad_val};
+                        if (!SHARED_FIR)
+                            cand_sad[cur_pt] <= cand_sad[cur_pt] + {2'b00, tile_sad_val};
                         if (pt_cnt < max_pt_idx) begin
                             pt_cnt <= pt_cnt + 4'd1;
                             state  <= S_FEED;

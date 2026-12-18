@@ -149,6 +149,22 @@ class ResultTests(Scratch):
         with self.assertRaisesRegex(ValueError, "MISMATCH"):
             check_decoder(self.root, 1)
 
+    def test_scm_requires_its_own_decoder_version(self):
+        log = self.root / "decoder.log"
+        correct = ("HM software: Decoder Version [16.21_SCM8.8] (including RExt)\n"
+                   "POC    0 TId: 0 [Checksum:0000,(OK)]\n")
+        log.write_text(correct)
+        check_decoder(self.root, 1, scm=True)
+        with self.assertRaisesRegex(ValueError, "HM 18.0"):
+            check_decoder(self.root, 1)
+        for wrong in ("18.0", "16.21", "16.21_SCM8.7"):
+            log.write_text(correct.replace("16.21_SCM8.8", wrong))
+            with self.assertRaisesRegex(ValueError, "SCM8.8"):
+                check_decoder(self.root, 1, scm=True)
+        log.write_text(correct.replace("(OK)", "(**ERROR**)"))
+        with self.assertRaisesRegex(ValueError, "ERROR"):
+            check_decoder(self.root, 1, scm=True)
+
     def test_truncation_and_single_wrong_sample(self):
         for name in ("hw_recon.yuv", "decoded.yuv"):
             (self.root / name).write_bytes(bytes(10))

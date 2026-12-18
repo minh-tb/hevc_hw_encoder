@@ -11,17 +11,18 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check_hm_version(directory):
+def check_hm_version(directory, *, scm=False):
+    version = "16.21_SCM8.8" if scm else "18.0"
     path = directory / "decoder.log"
     with path.open("rb") as log:
-        require(b"HM software: Decoder Version [18.0]" in log.read(1024),
-                f"{path}: expected HM 18.0 decoder")
+        require(f"HM software: Decoder Version [{version}]".encode("ascii") in log.read(1024),
+                f"{path}: expected HM {version} decoder")
 
 
-def check_decoder(directory, frames, picture_hash=True, collect_entries=False):
+def check_decoder(directory, frames, picture_hash=True, collect_entries=False, *, scm=False):
     """Read verbose HM traces incrementally, keeping only entry-point syntax."""
     path = directory / "decoder.log"
-    check_hm_version(directory)
+    check_hm_version(directory, scm=scm)
     pictures = hashes = 0
     entries = []
     with path.open("rb") as log:

@@ -30,7 +30,7 @@ module rdpcm_skip (
     wire signed [15:0] in_coeff = scaled > 32767 ? 16'sh7fff :
                                    scaled < -32768 ? 16'sh8000 : scaled[15:0];
 
-    fwd_quant #(.HALF_ROUND(1)) u_quant (
+    fwd_quant #(.HALF_ROUND(1), .PREPARE_TU_SCALE(1)) u_quant (
         .clk(clk), .rst_n(rst_n), .depth_code(depth_code), .chroma_format(chroma_format),
         .qp(qp), .tu_comp(comp), .cb_qp_offset(cb_offset), .cr_qp_offset(cr_offset),
         .tu_size_log2(3'd2), .is_intra(1'b0), .tq_bypass(1'b0),
@@ -42,7 +42,7 @@ module rdpcm_skip (
 
     wire restored;
     wire signed [15:0] dequant;
-    inv_quant u_inverse (
+    inv_quant #(.PREPARE_TU_SCALE(1)) u_inverse (
         .clk(clk), .rst_n(rst_n), .depth_code(depth_code), .chroma_format(chroma_format),
         .qp(qp), .tu_comp(comp), .cb_qp_offset(cb_offset), .cr_qp_offset(cr_offset),
         .tu_size_log2(3'd2), .tq_bypass(1'b0), .scaling_en(scaling), .weight(weight),

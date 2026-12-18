@@ -10,7 +10,14 @@ module rdpcm_select (
 );
     reg signed [15:0] left;
     reg signed [15:0] above [0:31];
-    reg [26:0] raw, horizontal, vertical;
+    // Register this sample's costs beside the preceding prefix sums.
+    // Include the registered tail combinationally so the transform can
+    // consume the final decision on the edge immediately after last valid.
+    reg [16:0] direct_q, h_q, v_q;
+    reg [26:0] raw_prefix, h_prefix, v_prefix;
+    wire [26:0] raw = raw_prefix + direct_q;
+    wire [26:0] horizontal = h_prefix + h_q;
+    wire [26:0] vertical = v_prefix + v_q;
     wire first = x == 0 && y == 0;
     function automatic [16:0] magnitude;
         input signed [16:0] v;
@@ -23,9 +30,12 @@ module rdpcm_select (
         if (valid && enabled && !intra) begin
             left <= sample;
             above[x] <= sample;
-            raw <= first ? direct : raw + direct;
-            horizontal <= first ? h : horizontal + h;
-            vertical <= first ? v : vertical + v;
+            direct_q <= direct;
+            h_q <= h;
+            v_q <= v;
+            raw_prefix <= first ? 27'd0 : raw;
+            h_prefix <= first ? 27'd0 : horizontal;
+            v_prefix <= first ? 27'd0 : vertical;
         end
     end
     wire [1:0] explicit_mode = horizontal >= raw && vertical >= raw ? 2'd0 :

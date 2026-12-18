@@ -33,7 +33,8 @@
 `include "parameter_pkg.vh"
 
 module dct_top #(
-    parameter STREAM_IO = 0
+    parameter STREAM_IO = 0,
+    parameter FOLD_TRANSPOSE = 0
 ) (
     input  wire         clk,
     input  wire         rst_n,
@@ -175,7 +176,11 @@ module dct_top #(
     reg  [4:0]  ram_rd_col;
     wire [511:0] ram_rd_vec;
 
-    transpose_ram_32x32 u_transpose_ram (
+    wire ram_busy;
+    transpose_ram_32x32 #(.FOLD_WRITE(FOLD_TRANSPOSE && STREAM_IO)) u_transpose_ram (
+        .rst_n       (rst_n),
+        .tu_size_log2(latched_tu_size_log2),
+        .busy        (ram_busy),
         .clk    (clk),
         .wr_en  (ram_wr_en),
         .wr_row (ram_wr_row),
@@ -443,7 +448,9 @@ module dct_top #(
 
         wire [4:0] tu_half_m1 = tu_size[5:1] - 5'd1; // 1, 3, 7, 15
         wire       st_is_pass2 = (state == S_COL_FEED) || (state == S_COL_WAIT);
-        assign core_out_ready = st_is_pass2 ? !drain_active : 1'b1;
+        // A registered row request reserves the bank until its final four samples land.
+        wire row_ready = !FOLD_TRANSPOSE || (!ram_wr_en && !ram_busy);
+        assign core_out_ready = st_is_pass2 ? !drain_active : row_ready;
 
         // Single 1024x16 True Dual-Port Block RAM (1x RAMB18E2)
         (* ram_style = "block" *) reg signed [15:0] out_buf_ram [0:1023];
@@ -633,7 +640,7 @@ module dct_top #(
                             end
                         end
 
-                        if (core_out_valid) begin
+                        if (core_out_valid && core_out_ready) begin
                             ram_wr_en  <= 1'b1;
                             ram_wr_row <= wr_cnt[4:0];
                             ram_wr_vec <= core_out_vec;
@@ -662,7 +669,7 @@ module dct_top #(
                                 ts_mode_r <= 1'b0;
                                 state     <= S_DONE;
                             end
-                        end else if (core_out_valid) begin
+                        end else if (core_out_valid && core_out_ready) begin
                             ram_wr_en  <= 1'b1;
                             ram_wr_row <= wr_cnt[4:0];
                             ram_wr_vec <= core_out_vec;
@@ -674,6 +681,10 @@ module dct_top #(
                         end
                     end
 
+                    // The last row writes columns 0..3 on this edge. The first
+                    // synchronous read follows in S_COL_PREP. Four columns
+                    // drain per clock while pass two consumes at most one,
+                    // so its read never reaches an unwritten word.
                     S_ROW_DONE: begin
                         ram_rd_col <= 5'd0;
                         state      <= S_COL_PREP;

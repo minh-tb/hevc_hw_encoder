@@ -360,10 +360,10 @@ module hevc_encoder_top #(
     wire wp_active=(gop_frame_slice_type==SLICE_P && pred_scaling_tools[3]) ||
                    (gop_frame_slice_type==SLICE_B && pred_scaling_tools[4]);
     wire [3*PIXEL_WIDTH-1:0] source_mean;
-    reg [3*PIXEL_WIDTH-1:0] ref_mean[0:7];
-    reg [47:0] pred_weight[0:3];
+    wire [47:0] pred_weight[0:3];
     // Two weights per reference list, in the same order for MC and motion search.
-    wire [191:0] wp_table = {pred_weight[3], pred_weight[2], pred_weight[1], pred_weight[0]};
+    wire [191:0] wp_table;
+    assign {pred_weight[3], pred_weight[2], pred_weight[1], pred_weight[0]} = wp_table;
     wire [63:0] wp_luma_table = {
         pred_weight[3][15:0], pred_weight[2][15:0],
         pred_weight[1][15:0], pred_weight[0][15:0]
@@ -385,36 +385,13 @@ module hevc_encoder_top #(
     wire [63:0] ref_pocs = {pic_order[ref_l1[5:3]], pic_order[ref_l1[2:0]],
                             pic_order[ref_l0[5:3]], pic_order[ref_l0[2:0]]};
     wire [3:0] ref_long = {2'b00,lt_used,1'b0};
-    // Bounded gain estimate from the source picture means. Model the
-    // remaining DC shift in 8-bit offset units. Retain means per DPB slot
-    // so original-ring recycling cannot replace an anchor's statistics.
-    function automatic [15:0] estimate_tap;
-        input [PIXEL_WIDTH-1:0] cur,prev;
-        input chroma;
-        integer gain,offset,delta,scale;
-        // Offsets in pred_weight_table are in eight-bit units.
-        begin
-            scale = sample_depth-8;
-            gain=cur>prev+(2<<scale) ? 68 : cur+(2<<scale)<prev ? 60 : cur>prev ? 65 : cur<prev ? 63 : 64;
-            // Fit the chroma DC shift around midpoint 128 (Eq. 7-57).
-            delta=($signed({1'b0,cur})-$signed({1'b0,prev})+((1<<scale)>>1))>>>scale;
-            offset=chroma ? delta+128-((128*gain)>>>6) :
-                ($signed({1'b0,cur})*64-$signed({1'b0,prev})*gain+(32<<scale))>>>(6+scale);
-            if (offset>127) offset=127;
-            if (offset< -128) offset=-128;
-            estimate_tap={offset[7:0],gain[7:0]};
-        end
-    endfunction
-    integer wi;
-    always @(posedge clk) if (gop_frame_start) begin
-        ref_mean[latched_wr_slot]<=source_mean;
-        for (wi=0;wi<3;wi=wi+1) begin
-            pred_weight[0][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l0[2:0]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
-            pred_weight[1][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l0[5:3]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
-            pred_weight[2][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l1[2:0]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
-            pred_weight[3][16*wi +: 16]<=estimate_tap(source_mean[PIXEL_WIDTH*wi +: PIXEL_WIDTH],ref_mean[ref_l1[5:3]][PIXEL_WIDTH*wi +: PIXEL_WIDTH],wi!=0);
-        end
-    end
+    wp_estimator #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_wp_estimator (
+        .clk(clk), .accept(source_request && source_ready),
+        .frame_start(gop_frame_start), .sample_depth(sample_depth),
+        .source_mean(source_mean), .write_slot(latched_wr_slot),
+        .ref_l0(ref_l0[5:0]), .ref_l1(ref_l1[5:0]), .weights(wp_table)
+    );
+
     wire col_from_l0 = gop_frame_slice_type!=SLICE_B || ref_pocs[47:32]<=gop_frame_poc;
     wire [2:0] col_slot = col_from_l0 ? ref_l0[2:0] : ref_l1[2:0];
     wire no_backward = (ref_pocs[15:0]<=gop_frame_poc) &&
@@ -5340,15 +5317,33 @@ module hevc_encoder_top #(
         mc_bi_l0_q <= mc_bi_l0_ram[{win_y_s1[4:0], win_x_s1[4:0]}];
     end
 
+    // Reference selection stays fixed while the interpolation pipeline drains.
+    // Capture the final blend controls with the window to leave the output
+    // cycle for the weighting DSPs, clipping and prediction RAM input.
+    wire [15:0] mc_l0_tap = pred_weight[mc_refs[0]][16*reg_tu_comp +: 16];
+    wire [15:0] mc_l1_tap = pred_weight[2+mc_refs[1]][16*reg_tu_comp +: 16];
+    wire [32:0] mc_weights = {mc_needs_two_pass,
+                              mc_cur_dir==1 ? mc_l1_tap : mc_l0_tap, mc_l1_tap};
+    wire mc_blend_bi;
+    wire [15:0] mc_tap0, mc_tap1;
+    generate if (EXTENDED_PROFILE_EN) begin : prepare_weights
+        reg [32:0] selected;
+        always @(posedge clk) if (win_valid) selected <= mc_weights;
+        assign {mc_blend_bi,mc_tap0,mc_tap1} = selected;
+`ifndef SYNTHESIS
+        always @(posedge clk) if (rst_n && subpel_valid_l0 && selected !== mc_weights)
+            $fatal(1, "MC reference selection changed during interpolation");
+`endif
+    end else begin : direct_weights
+        assign {mc_blend_bi,mc_tap0,mc_tap1} = mc_weights;
+    end endgenerate
+
     wire [PIXEL_WIDTH-1:0] weighted_pixel;
     wp_blend #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_wp_final(
         .depth_code(depth_code),
-        .pred0(mc_needs_two_pass ? mc_bi_l0_q : interm_val_l0),.pred1(interm_val_l0),
-        .tap0(mc_cur_dir==1 ? pred_weight[2+mc_refs[1]][16*reg_tu_comp +: 16] :
-                               pred_weight[mc_refs[0]][16*reg_tu_comp +: 16]),
-        .tap1(pred_weight[2+mc_refs[1]][16*reg_tu_comp +: 16]),
-        .bi(mc_needs_two_pass),.pixel(weighted_pixel));
-    wire [PIXEL_WIDTH-1:0] pred_inter_val = wp_active ? weighted_pixel : (mc_needs_two_pass && mc_pass)
+        .pred0(mc_blend_bi ? mc_bi_l0_q : interm_val_l0),.pred1(interm_val_l0),
+        .tap0(mc_tap0),.tap1(mc_tap1),.bi(mc_blend_bi),.pixel(weighted_pixel));
+    wire [PIXEL_WIDTH-1:0] pred_inter_val = wp_active ? weighted_pixel : (mc_blend_bi && mc_pass)
         ? clip_sample(($signed({{9{mc_bi_l0_q[15]}}, mc_bi_l0_q}) + $signed({{9{interm_val_l0[15]}}, interm_val_l0}) + (mc_round <<< 1)) >>> (headroom + 1))
         : clip_sample(($signed({{9{interm_val_l0[15]}}, interm_val_l0}) + mc_round) >>> headroom);
 
@@ -5550,7 +5545,8 @@ module hevc_encoder_top #(
     wire shared_xform_out_fwd_inv_n;
 
     dct_top #(
-        .STREAM_IO (1)
+        .STREAM_IO (1),
+        .FOLD_TRANSPOSE (EXTENDED_PROFILE_EN)
     ) u_dct_top (
         .depth_code(depth_code),
         .clk                (clk),
