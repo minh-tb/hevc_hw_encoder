@@ -108,7 +108,25 @@ module tb_entropy_chain;
         .COEFF_W  (COEFF_W),
         .MVD_W    (MVD_W),
         .N_COEFF  (N_COEFF)
-    ) dut (.ccp_present(1'b0),.ccp_alpha(4'd0),.rdpcm_enabled(1'b0),.rdpcm_mode(2'd0),.tq_bypass(1'b0),.*);
+    ) dut (.ccp_present(1'b0),.ccp_alpha(4'd0),.rdpcm_enabled(1'b0),.rdpcm_mode(2'd0),.tq_bypass(1'b0),
+        .palette_enabled(1'b0),.cu_palette(1'b0),.palette_bin_valid(1'b0),
+        .palette_bin_value(1'b0),.palette_bin_ready(),
+        .pcm_valid(1'b0),.pcm_raw(1'b0),.pcm_payload('0),.depth_code(2'd1),
+        .picture_bins(),.arithmetic_restart(1'b0),.context_restart(1'b0),
+        .snapshot(1'b0),.restore(1'b0),.subset_trm(1'b0),
+        .cabac_record_overflow(),.ctu_read_limit_error(),
+        .tq_enabled(1'b0),.cu_is_intra_nxn(1'b0),.cu_intra_modes_nxn('0),
+        .cu_left2_intra_mode(6'd1),.cu_above1_intra_mode(6'd1),
+        .cu_part_mode_3b({1'b0,cu_part_mode}),.amp_enabled(1'b0),
+        .pu_emit_merge_flag(1'b0),.pu_is_merge(1'b0),.pu_merge_idx('0),
+        .pu_bipred_restricted(1'b0),.two_refs(1'b0),.append_current(1'b0),
+        .real_cbf_en(1'b0),.cu_cbf_cb(1'b0),.cu_cbf_cr(1'b0),
+        .sdh_en(1'b0),.ts_en(1'b0),.tu_ts_flag(1'b0),
+        .dqp_en(1'b0),.cu_code_dqp(1'b0),.cu_dqp_val('0),
+        .rqt_mode_en(1'b0),.rqt_emit_root_only(1'b0),.rqt_header_only(1'b0),
+        .rqt_tr_depth('0),.rqt_emit_split(1'b0),.rqt_split_val(1'b0),
+        .rqt_emit_cbf_cb(1'b0),.rqt_emit_cbf_cr(1'b0),
+        .rqt_infer_cbf_luma(1'b0),.rqt_valid_cbf(1'b0),.*);
 
     // =========================================================================
     // Clock & Reset

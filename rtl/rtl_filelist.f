@@ -1,5 +1,5 @@
 // Centralized HEVC Hardware Encoder RTL Compilation Filelist
-// Canonical inventory: 3 headers (.vh) + 97 synthesizable Verilog modules (.v) = 100 files
+// Canonical inventory: 3 headers (.vh) + 103 synthesizable Verilog modules (.v) = 106 files
 +incdir+rtl/common
 
 // Common definitions & arbiters
@@ -17,6 +17,7 @@ rtl/entropy/cabac_record_buffer.v
 rtl/entropy/coeff_buffer.v
 rtl/entropy/ctx_model_store.v
 rtl/entropy/ctu_read_budget.v
+rtl/entropy/palette_header.v
 rtl/entropy/param_set_writer.v
 rtl/entropy/pcm_sample_count.v
 rtl/entropy/pcm_output.v
@@ -34,6 +35,7 @@ rtl/inloop_filters/db_filter_chroma.v
 rtl/inloop_filters/db_filter_luma.v
 rtl/inloop_filters/deblock_motion_store.v
 rtl/inloop_filters/deblock_top.v
+rtl/inloop_filters/sample_protection.v
 rtl/inloop_filters/sao_band_offset.v
 rtl/inloop_filters/sao_edge_offset.v
 rtl/inloop_filters/sao_stats.v
@@ -70,6 +72,10 @@ rtl/intra/intra_dc.v
 rtl/intra/intra_planar.v
 rtl/intra/intra_pred_top.v
 rtl/intra/intra_rmd.v
+rtl/intra/palette_escape.v
+rtl/intra/palette_predictor.v
+rtl/intra/palette_dictionary.v
+rtl/intra/palette_trial.v
 rtl/intra/ref_sample_filter.v
 
 // Partitioning & mode decision

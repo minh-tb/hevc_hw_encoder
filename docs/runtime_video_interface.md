@@ -11,7 +11,7 @@ The two catalog cores use one RTL tree. Version 1.0 uses `hevc_encoder_axi_top` 
 
 | v2 address | Reset | Meaning |
 | --- | --- | --- |
-| `0x50` | `0x05` | Bits 1–0 select monochrome, 4:2:0, 4:2:2 or 4:4:4. Bits 3–2 select 8, 10, 12 or invalid. Bit 4 enables both implicit intra and explicit inter RDPCM. Bit 5 enables cross-component prediction on 4:4:4. Bit 6 enables IBC signaling and bit 7 enables Palette signaling. |
+| `0x50` | `0x05` | Bits 1–0 select monochrome, 4:2:0, 4:2:2 or 4:4:4. Bits 3–2 select 8, 10, 12 or invalid. Bit 4 enables both implicit intra and explicit inter RDPCM. Bit 5 enables cross-component prediction on 4:4:4. Bit 6 enables IBC signaling and bit 7 enables Palette coding. |
 | `0x54` | `0xFFFF` | Read-only. Each supported format sets bit `3 × chroma_format_idc + depth_code`. Bits 15–12 correspond to the four tool bits. |
 | `0x58` | `0` | Bits 0–7 indicate unsupported format, unsupported tools, framing or padding, DDR address bounds, read response, write response, capacity overflow, and a format write while busy. |
 
@@ -54,7 +54,7 @@ Check `0x54[14]` for IBC and `0x54[15]` for Palette before setting the correspon
 
 Setting either bit selects profile ID 9. Use a Screen-Extended Main or Main 10 decoder for 4:2:0 without RDPCM. All other SCC formats require the Screen-Extended Main 4:4:4 family at the selected depth. For example, `0x55` enables IBC signaling and RDPCM on 10-bit 4:2:0. The SPS still describes 4:2:0 samples and the input packing is unchanged.
 
-[Stage 8C](phase8c_verification.md) covers the 78 accepted format bytes and 178 invalid STARTs. [Stage 8D](phase8d_verification.md) adds pre-filter storage and candidate lookup. With IBC enabled, reserve the extra DDR space below before START. Palette flags remain zero at this stage.
+[Stage 8C](phase8c_verification.md) covers the 78 accepted format bytes and 178 invalid STARTs. [Stage 8D](phase8d_verification.md) adds pre-filter storage and candidate lookup. With IBC enabled, reserve the extra DDR space below before START. [Stage 8F](phase8f_verification.md) enables one-entry Palette coding for uniform 8×8, 16×16 and 32×32 leaves. The frontend keeps the 128-entry predictor on chip and restores it at WPP row starts. Palette adds no DDR surface. Multi-entry and escape-coded candidates remain unselected at this checkpoint.
 
 IBC uses explicit uni-L0 prediction for square 8×8, 16×16 and 32×32 CUs. An IDR picture carries a P slice with only the current picture in L0. In subsequent P and B slices, L0 ends with the current picture and L1 retains its temporal references. Weight tables and weighted prediction apply only to temporal references. Current-picture prediction reads committed samples before deblocking or SAO.
 

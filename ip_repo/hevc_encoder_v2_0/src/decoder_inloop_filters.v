@@ -45,7 +45,7 @@ module decoder_inloop_filters #(
     input  wire [PIXEL_WIDTH-1:0]   orig_in_v,
 
     // CU map update (for deblock boundary strength)
-    input  wire         map_protected,
+    input  wire         map_protected, map_palette,
     input  wire         map_update_valid,
     input  wire         map_update_cbf_only,
     input  wire [5:0]   map_update_x,
@@ -802,10 +802,7 @@ module decoder_inloop_filters #(
     reg  [PIXEL_WIDTH-1:0]  db_pix_resp_data;
     // Protect 8x8 CU owners. Deblock decisions still see the original samples
     // and both sides' bS, QP, gradients and deltas. Gate only destination writes.
-    reg [63:0] protect_map[0:1];
-    reg [7:0] protect_left,protect_top[0:63];
-    reg protect_corner;
-    wire [63:0] protect_cur=protect_map[proc_bank];
+    wire [63:0] protect_cur;
     function automatic [5:0] owner8(input [1:0] c,input [5:0] x,input [5:0] y);
         owner8 = {(c==0 || full_y) ? y[5:3] : y[4:2],
                   (c==0 || full_x) ? x[5:3] : x[4:2]};
@@ -2339,35 +2336,19 @@ module decoder_inloop_filters #(
                              1'b1 :
                              db_pix_wr_is_vert;
 
-    integer px,py;
-    always @(posedge clk) begin
-        if (eff_seq_clear) begin
-            protect_map[0] <= 64'd0;
-            protect_map[1] <= 64'd0;
-            protect_left   <= 8'd0;
-            protect_corner <= 1'b0;
-        end else begin
-            if(map_update_valid && !map_update_cbf_only)
-                for(py=0;py<8;py=py+1)
-                    for(px=0;px<8;px=px+1)
-                        if(map_mask[py*32+px*2])
-                            protect_map[fill_bank][py*8+px]<=map_protected===1'b1;
-            if(ctu_save_done) begin
-                protect_top[cur_ctu_x]<=protect_cur[63:56];
-                protect_corner<=protect_top[cur_ctu_x][7];
-                for(py=0;py<8;py=py+1) protect_left[py]<=protect_cur[py*8+7];
-            end
-        end
-    end
-
-    wire [5:0] db_owner=owner8(db_pix_wr_comp,db_pix_wr_x,db_pix_wr_y);
-    wire [5:0] neo_owner=owner8(neo_comp,neo_x,neo_y);
-    assign db_protected = !db_pix_wr_neighbor ? protect_cur[db_owner] :
-        db_wr_is_top_ctu && db_wr_is_left_ctu ? protect_corner :
-        db_wr_is_top_ctu ? protect_top[cur_ctu_x][db_owner[2:0]] : protect_left[db_owner[5:3]];
+    sample_protection u_protection (
+        .clk(clk), .clear(eff_seq_clear),
+        .update(map_update_valid && !map_update_cbf_only),
+        .fill_bank(fill_bank), .proc_bank(proc_bank), .save(ctu_save_done),
+        .lossless(map_protected===1'b1), .palette(map_palette===1'b1),
+        .mask(map_mask), .col(cur_ctu_x),
+        .db_owner(owner8(db_pix_wr_comp,db_pix_wr_x,db_pix_wr_y)),
+        .eo_owner(owner8(neo_comp,neo_x,neo_y)), .eo_region(neo_reg),
+        .neighbour(db_pix_wr_neighbor), .above(db_wr_is_top_ctu),
+        .left(db_wr_is_left_ctu), .sao_map(protect_cur),
+        .db_protected(db_protected), .eo_protected(neo_protected)
+    );
     assign db_pix_wr_valid=db_pix_wr_raw && !db_protected;
-    assign neo_protected = neo_reg==0 ? protect_corner :
-        neo_reg==1 ? protect_top[cur_ctu_x][neo_owner[2:0]] : protect_left[neo_owner[5:3]];
 
     wire [11:0] db_nbr_ctu_x = (db_wr_is_left_ctu && !col_start_r) ? ({6'd0, cur_ctu_x} - 12'd1) : {6'd0, cur_ctu_x};
     wire [11:0] db_nbr_ctu_y = (db_wr_is_top_ctu  && !row_start_r) ? ({6'd0, cur_ctu_y} - 12'd1) : {6'd0, cur_ctu_y};

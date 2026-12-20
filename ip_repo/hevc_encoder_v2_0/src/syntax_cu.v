@@ -85,7 +85,7 @@ module syntax_cu #(
     input  wire        cu_skip,        // cu_skip_flag value
     input  wire        cu_merge,       // merge_flag value (valid when !skip)
     input  wire [2:0]  cu_merge_idx,   // merge index 0..4 (if skip or merge)
-    input  wire        palette_enabled,
+    input  wire        palette_enabled, cu_palette,
     input  wire        cu_pred_intra,  // pred_mode_flag (1=intra, 0=inter)
     input  wire [1:0]  cu_part_mode,   // 0=2Nx2N,1=2NxN,2=Nx2N,3=NxN
     input  wire        cu_cbf,         // rqt_root_cbf (1=has residual)
@@ -244,7 +244,7 @@ module syntax_cu #(
             end
             S_PALETTE: begin
                 bin_valid = 1'b1;
-                bin_value = 1'b0; // Ordinary intra CU, including PCM.
+                bin_value = cu_palette===1'b1;
                 bin_ctx_id = 8'd200;
             end
             S_PRED_MODE: begin
@@ -311,7 +311,7 @@ module syntax_cu #(
 
             S_BYPASS: if (bin_rdy)
                 state <= !slice_is_intra ? S_SKIP : intra_header;
-            S_PALETTE: if (bin_rdy) state <= intra_tail;
+            S_PALETTE: if (bin_rdy) state <= cu_palette===1'b1 ? S_DONE : intra_tail;
             S_SKIP: begin
                 if (bin_rdy) state <= cu_skip ? S_MERGE_IDX0 : S_PRED_MODE;
             end

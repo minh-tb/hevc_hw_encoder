@@ -39,7 +39,8 @@ module tb_syntax_cu;
     syntax_cu #(
         .CTX_ID_W(8)
     ) dut (
-        .*
+        .cu_split_ctx(cu_depth), .cu_palette(1'b0), .palette_enabled(1'b0), .tq_enabled(1'b0), .tq_bypass(1'b0),
+        .cu_part_mode_3b({1'b0,cu_part_mode}), .amp_enabled(1'b0), .*
     );
 
     // -------------------------------------------------------------------------
@@ -154,21 +155,22 @@ module tb_syntax_cu;
         test_cu(0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '{ make_bin(1, 0, 0) });
 
         $display("--- Test 2: I-Slice Intra CU (Depth 3, 2Nx2N) ---");
-        // Expecting: split_flag=0(ctx=3), part_mode_0=1(ctx=10) -> DONE
-        test_cu(3, 0, 1, 0, 0, 0, 1, 0, 1, 0, '{ make_bin(0, 3, 0), make_bin(1, 10, 0) });
+        // At minimum CU size split is inferred. Only part_mode remains.
+        test_cu(3, 0, 1, 0, 0, 0, 1, 0, 1, 0, '{ make_bin(1, 8, 0) });
 
         $display("--- Test 3: Inter Skip CU (merge_idx = 2, skip_ctx = 1) ---");
-        // Expecting: split_flag=0(ctx=1), skip_flag=1(ctx=5), merge_idx0=1(ctx=8), merge_idx1=1(ep=1), merge_idx2=0(ep=1)
+        // Explicit split context 1, skip context 3+1, merge index 7 then EP.
         test_cu(1, 0, 0, 1, 0, 2, 0, 0, 0, 1, '{
-            make_bin(0, 1, 0), make_bin(1, 5, 0), make_bin(1, 8, 0), make_bin(1, 0, 1), make_bin(0, 0, 1)
+            make_bin(0, 1, 0), make_bin(1, 4, 0), make_bin(1, 7, 0),
+            make_bin(1, 0, 1), make_bin(0, 0, 1)
         });
 
         $display("--- Test 4: Inter Standard CU (Nx2N, cbf=0) ---");
-        // Expecting: split_flag=0(ctx=2), skip_flag=0(ctx=4), merge_flag=0(ctx=7), pred_mode=0(ctx=9), 
-        // part0=0(ctx=10), part1=0(ctx=11), part2=1(ctx=12), cbf=0(ctx=14)
+        // With AMP disabled, Nx2N uses 00. The per-PU merge flag and
+        // transform-tree root belong to syntax_pred and syntax_coeff.
         test_cu(2, 0, 0, 0, 0, 0, 0, 2, 0, 0, '{
-            make_bin(0, 2, 0), make_bin(0, 4, 0), make_bin(0, 7, 0), make_bin(0, 9, 0),
-            make_bin(0, 10, 0), make_bin(0, 11, 0), make_bin(1, 12, 0), make_bin(0, 14, 0)
+            make_bin(0, 2, 0), make_bin(0, 3, 0), make_bin(0, 12, 0),
+            make_bin(0, 8, 0), make_bin(0, 9, 0)
         });
 
         if (errors == 0) $display("=== [PASS] All syntax_cu tests passed! ===");

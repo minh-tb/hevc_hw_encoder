@@ -96,7 +96,7 @@ def selection_counts(log):
     return dict(zip(("idr", "p", "b", "odd420", "far", "weighted"), map(int, rows[0])))
 
 
-def check_trace(folder, decoder, depth, log):
+def check_trace(folder, decoder, depth, log, tool="IBC"):
     # Compare the actual decoder choices per POC, independent of the RTL
     # counters. Expand SCM's grouped EP operations for a bin-level check.
     with (folder / "bins.txt").open("wb") as trace, (folder / "trace.log").open("wb") as out:
@@ -104,12 +104,13 @@ def check_trace(folder, decoder, depth, log):
                        cwd=folder, stdout=out, stderr=trace, check=True)
     require((folder / "trace.yuv").read_bytes() == (folder / "hw_recon.yuv").read_bytes(),
             f"{folder} trace decoder mismatch")
-    return compare_trace((folder / "bins.txt").read_text(), log, folder)
+    return compare_trace((folder / "bins.txt").read_text(), log, folder, tool)
 
 
-def compare_trace(events, log, folder):
-    copies = Counter(re.findall(r"^SCC IBC (\d+)$", events, re.M))
-    require(copies and copies == Counter(re.findall(r"^COPY poc=(\d+) ", log, re.M)),
+def compare_trace(events, log, folder, tool="IBC"):
+    prefix = {"IBC": "COPY", "PLT": "PALETTE"}[tool]
+    copies = Counter(re.findall(rf"^SCC {tool} (\d+)$", events, re.M))
+    require(copies and copies == Counter(re.findall(rf"^{prefix} poc=(\d+) ", log, re.M)),
             f"{folder} decoder selection mismatch {copies}")
     bins = iter(re.findall(r"^BIN \d+ ([CET]) ([01]) \d+$", log, re.M))
     count = 0

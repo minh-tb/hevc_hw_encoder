@@ -3,7 +3,7 @@ module tb_palette_flag;
     reg clk=0,rst_n=0,cu_valid=0,bin_rdy=0;
     reg [1:0] cu_depth=1;
     reg slice_is_intra=1,cu_pred_intra=1,cu_is_split=0,cu_skip=0;
-    reg palette_enabled=1,tq_enabled=0;
+    reg palette_enabled=1,tq_enabled=0,cu_palette=0;
     wire bin_valid,bin_value,bin_is_ep,cu_done;
     wire [7:0] bin_ctx_id;
     always #1 clk=~clk;
@@ -28,12 +28,13 @@ module tb_palette_flag;
         if (bin_valid && bin_ctx_id==200 && !bin_rdy) stalls=stalls+1;
         if (bin_valid && bin_rdy) begin
             if (bin_ctx_id==200) begin
-                if (bin_value!==0 || bin_is_ep!==0 || prev_ctx!=(slice_is_intra ?
+                if (bin_value!==cu_palette || bin_is_ep!==0 || prev_ctx!=(slice_is_intra ?
                     (tq_enabled ? 185 : cu_depth==3 ? -1 : 0) : 12)) $fatal(1,"Palette bin order");
                 flags=flags+1;
             end
             if (palette_enabled && cu_pred_intra && bin_ctx_id==8 && prev_ctx!=200)
                 $fatal(1,"part_mode preceded palette_mode_flag");
+            if(cu_palette && prev_ctx==200) $fatal(1,"part_mode after Palette");
             prev_ctx=bin_ctx_id;
         end
     end
@@ -63,12 +64,13 @@ module tb_palette_flag;
             cu_depth=i;
             for(j=0;j<4;j=j+1) begin
                 slice_is_intra=j[0]; tq_enabled=j[1]; leaf(i!=0);
+            if(i!=0) begin cu_palette=1; leaf(1); cu_palette=0; end
             end
         end
         cu_depth=1; cu_is_split=1; leaf(0); cu_is_split=0;
         palette_enabled=0; leaf(0); palette_enabled=1;
         slice_is_intra=0; cu_pred_intra=0; leaf(0); cu_skip=1; leaf(0);
-        if (flags!=12 || !stalls) $fatal(1,"missing coverage");
+        if (flags!=24 || !stalls) $fatal(1,"missing coverage");
         $display("PASS %0d Palette flag bins, %0d stalls, I/P/B initialization and WPP restore",flags,stalls);
         $finish;
     end

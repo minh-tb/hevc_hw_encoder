@@ -544,10 +544,29 @@ module tb_b_frame_encoder;
     integer ccp_intra=0,ccp_inter=0,ccp_negative=0,ccp_positive=0;
     integer ccp_fix_cb=0,ccp_fix_cr=0,ccp_inverse=0,scale_ref,delta_ref;
     integer palette_flag_count=0;
+    integer palette_coded=0, palette_chosen=0;
+    always @(posedge clk) if (rst_n) begin
+        if (uut.trigger_leaf_cu && uut.leaf_palette) begin
+            if (!act_format[7] || uut.leaf_pcm || uut.leaf_ibc || uut.md_eff_skip_flag ||
+                !uut.md_eff_is_intra || !uut.palette_decided)
+                $fatal(1,"invalid Palette decision");
+            palette_chosen<=palette_chosen+1;
+            if ($test$plusargs("TRACE_PALETTE"))
+                $display("PALETTE poc=%0d x=%0d y=%0d n=%0d entries=%0d reuse=%0d runs=%0d escapes=%0d bypass=%0d sad=%0d",
+                    uut.gop_frame_poc,{uut.ctu_x,uut.cu_x[5:0]},{uut.ctu_y,uut.cu_y[5:0]},
+                    uut.cu_size,uut.palette_size,uut.palette_reuse_count,uut.palette_runs,
+                    uut.palette_escapes,uut.leaf_bypass,uut.palette_sad);
+        end
+        if(uut.palette_valid && (uut.pcm_recon || !uut.latched_palette))
+            $fatal(1,"Palette replay ownership");
+        if(uut.palette_read && (uut.ibc_orig_read || uut.pcm_recon || uut.recon_out_valid))
+            $fatal(1,"Palette source read conflict");
+    end
     always @(posedge clk) if (rst_n && uut.u_cabac_enc_top.sc_bin_valid &&
         uut.u_cabac_enc_top.cu_bin_rdy && uut.u_cabac_enc_top.sc_ctx_id==200) begin
         if (!act_format[7] || uut.u_cabac_enc_top.sc_is_ep) $fatal(1,"Unexpected Palette context");
         palette_flag_count <= palette_flag_count+1;
+        if(uut.u_cabac_enc_top.sc_bin_value) palette_coded <= palette_coded+1;
     end
     always @(posedge clk) if (rst_n && act_format[5]) begin
         if (uut.u_cabac_enc_top.u_sc.bin_valid && uut.u_cabac_enc_top.cu_bin_rdy &&
@@ -1313,6 +1332,7 @@ module tb_b_frame_encoder;
     integer fd_hw, h_f, h_i;
     always @(posedge clk) begin
         if (encode_done) begin
+            if (palette_chosen!=palette_coded) $fatal(1,"Palette flag/selection mismatch");
             if (act_format[7:6]!=0) $display("SCC palette_flags=%0d",palette_flag_count);
             if (act_format[6]) $display("IBC surface writes=%0d reads=%0d local=%0d matches=%0d",
                                         copy_writes,copy_reads,copy_local,copy_matches);
