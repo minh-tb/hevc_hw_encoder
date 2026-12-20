@@ -54,7 +54,7 @@ Check `0x54[14]` for IBC and `0x54[15]` for Palette before setting the correspon
 
 Setting either bit selects profile ID 9. Use a Screen-Extended Main or Main 10 decoder for 4:2:0 without RDPCM. All other SCC formats require the Screen-Extended Main 4:4:4 family at the selected depth. For example, `0x55` enables IBC signaling and RDPCM on 10-bit 4:2:0. The SPS still describes 4:2:0 samples and the input packing is unchanged.
 
-[Stage 8C](phase8c_verification.md) implements signaling only. It keeps temporal reference selection and sends zero for each eligible Palette flag. The 78 accepted format bytes and 178 invalid STARTs are covered by the SCM verification runner linked in that report.
+[Stage 8C](phase8c_verification.md) covers the 78 accepted format bytes and 178 invalid STARTs. [Stage 8D](phase8d_verification.md) adds pre-filter IBC storage and candidate lookup. The encoder still uses temporal references for inter coding and sends zero for eligible Palette flags. Enabling IBC now requires the additional DDR reservation below.
 
 ## Monochrome
 
@@ -81,11 +81,15 @@ Use coded dimensions before display cropping. Let `P = width × height` and `N =
 | Interface | Source bytes per CTU per slot | Segment bytes per CTU | Exclusive end | 1920×1080 reset format |
 | --- | ---: | ---: | --- | ---: |
 | v1 | 16,384 | 32,768 | 8S + 294912N | 200,171,520 |
-| v2 | 32,768 | 65,536 | 8S + 589824N | 350,576,640 |
+| v2 with IBC off | 32,768 | 65,536 | 8S + 589824N | 350,576,640 |
 
 The Verilator models index the full AXI word address and allocate only touched words. The extended wrapper records address faults on accepted address transactions. That diagnostic does not provide bus isolation.
 
-For the 1920×1080 ceiling, reserve **400,343,040 bytes** on v2 if any sequence can use 4:4:4. This covers eight slots of 12,441,600 bytes plus source and segment storage for 510 CTUs. Recalculate the offsets after switching formats.
+With IBC off, reserve **400,343,040 bytes** for 1920×1080 v2 if any sequence can use 4:4:4. This covers eight slots of 12,441,600 bytes plus source and segment storage for 510 CTUs. Recalculate the offsets after switching formats.
+
+When `0x50[6]` is set, the pre-filter surface starts at the previous exclusive end `8S + 589824N`. Reserve another `32768N` bytes, giving an exclusive end of `8S + 622592N`. The 1920×1080 reservation for 4:4:4 with IBC is **417,054,720 bytes**. The segment store retains its original limit. Palette alone does not change the allocation.
+
+Each raster CTU has a 32 KiB region with 8 KiB per plane in Y, Cb, Cr order and 8 KiB reserved. A 32-byte AXI beat stores one 4×4 block of sixteen zero-extended 16-bit samples in raster order. The byte address relative to the surface is `32768 × ctuAddrRs + 8192 × plane + 32 × (16 × blockY + blockX)`, where block coordinates are in the component grid of the CTU. Unused areas, padding and absent chroma planes receive no writes. The hardware reuses the region after frame completion.
 
 ## Reproducing the checks
 

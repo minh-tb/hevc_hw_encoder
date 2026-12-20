@@ -219,7 +219,7 @@ module tb_b_frame_encoder;
     localparam CHROMA_WIDTH    = TB_WIDTH / 2;
     localparam CHROMA_HEIGHT   = TB_HEIGHT / 2;
     localparam MAX_CTUS = ((TB_WIDTH + 63) / 64) * ((TB_HEIGHT + 63) / 64);
-    localparam DRAM_WORDS = (24 * TB_WIDTH * TB_HEIGHT + MAX_CTUS * (EXTENDED ? 589824 : 294912)) / 32;
+    localparam DRAM_WORDS = ((EXTENDED ? 48 : 24) * TB_WIDTH * TB_HEIGHT + MAX_CTUS * (EXTENDED ? 622592 : 294912)) / 32;
     wire [32:0] memory_end;
 
 
@@ -940,13 +940,77 @@ module tb_b_frame_encoder;
             else if (uut.filter_out_comp == 2'd2 && uut.filter_out_x < act_cw && uut.filter_out_y < act_ch)
                 hw_recon_cr[uut.gop_frame_poc][uut.filter_out_y * act_cw + uut.filter_out_x] <= uut.filter_out_pixel;
         end
-        if (uut.recon_out_valid) begin
-            if (uut.recon_out_comp == 2'd0 && uut.abs_recon_x < act_w && uut.abs_recon_y < act_h)
-                hw_pre_recon_y[uut.gop_frame_poc][uut.abs_recon_y * act_w_i + uut.abs_recon_x] <= uut.recon_out_pixel;
-            else if (uut.recon_out_comp == 2'd1 && uut.abs_recon_x_chr < act_cw && uut.abs_recon_y_chr < act_ch)
-                hw_pre_recon_cb[uut.gop_frame_poc][uut.abs_recon_y_chr * act_cw + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
-            else if (uut.recon_out_comp == 2'd2 && uut.abs_recon_x_chr < act_cw && uut.abs_recon_y_chr < act_ch)
-                hw_pre_recon_cr[uut.gop_frame_poc][uut.abs_recon_y_chr * act_cw + uut.abs_recon_x_chr] <= uut.recon_out_pixel;
+        if (uut.inloop_in_valid) begin
+            if (uut.inloop_in_comp == 2'd0 && uut.abs_recon_x < act_w && uut.abs_recon_y < act_h)
+                hw_pre_recon_y[uut.gop_frame_poc][uut.abs_recon_y * act_w_i + uut.abs_recon_x] <= uut.inloop_in_pixel;
+            else if (uut.inloop_in_comp == 2'd1 && uut.abs_recon_x_chr < act_cw && uut.abs_recon_y_chr < act_ch)
+                hw_pre_recon_cb[uut.gop_frame_poc][uut.abs_recon_y_chr * act_cw + uut.abs_recon_x_chr] <= uut.inloop_in_pixel;
+            else if (uut.inloop_in_comp == 2'd2 && uut.abs_recon_x_chr < act_cw && uut.abs_recon_y_chr < act_ch)
+                hw_pre_recon_cr[uut.gop_frame_poc][uut.abs_recon_y_chr * act_cw + uut.abs_recon_x_chr] <= uut.inloop_in_pixel;
+        end
+    end
+
+    // Reconstruct address and component indices independently of the DUT.
+    // The reference planes above sample the committed, pre-filter stream.
+    integer copy_writes, copy_reads, copy_local, copy_matches, copy_frames;
+    integer copy_word, copy_ctu, copy_plane, copy_lane, copy_x, copy_y;
+    integer copy_offset, copy_pitch, copy_expected, copy_limit;
+    reg [15:0] copy_sample;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            copy_writes <= 0;
+            copy_reads <= 0;
+            copy_local <= 0;
+            copy_matches <= 0;
+            copy_frames <= 0;
+        end else begin
+            copy_limit = 16*(act_pixels_y + 2*act_pixels_c) + act_total_ctus*(EXTENDED ? 589824 : 294912);
+            if (uut.ctu_frame_start) begin
+                if (memory_end !== copy_limit + (act_format[6] ? act_total_ctus*32768 : 0))
+                    $fatal(1,"IBC memory reservation mismatch %h",memory_end);
+                copy_frames <= copy_frames+1;
+            end
+            if (!act_format[6] && (uut.ibc_awvalid || uut.ibc_wvalid || uut.ibc_arvalid ||
+                                    uut.ibc_req_valid || uut.ibc_rsp_valid))
+                $fatal(1,"IBC traffic while disabled");
+            if (axi_arvalid && axi_arready && axi_araddr>=copy_limit) begin
+                if (!act_format[6] || axi_arlen!=0 || axi_araddr>=memory_end || !uut.ibc_arvalid)
+                    $fatal(1,"unexpected IBC AR");
+                copy_reads <= copy_reads+1;
+            end
+            if (uut.ibc_rsp_valid && uut.ibc_rsp_ready && uut.ibc_rsp_local)
+                copy_local <= copy_local+1;
+            if (uut.trigger_leaf_cu && uut.ibc_match) copy_matches <= copy_matches+1;
+            if (w_active && axi_wvalid && axi_wready && waddr_reg>=copy_limit) begin
+                if (!act_format[6] || axi_wstrb!==32'hffffffff || !axi_wlast || !uut.ibc_wvalid)
+                    $fatal(1,"unexpected IBC W");
+                copy_word = (waddr_reg-copy_limit)>>5;
+                copy_ctu = copy_word>>10;
+                copy_plane = (copy_word>>8)&3;
+                if (copy_ctu>=act_total_ctus || copy_plane==3 || (mono && copy_plane!=0))
+                    $fatal(1,"bad IBC plane address %h",waddr_reg);
+                copy_pitch = (copy_plane!=0 && act_format[1:0]==1) ? 32 : 64;
+                for (copy_lane=0;copy_lane<16;copy_lane=copy_lane+1) begin
+                    copy_x = (copy_ctu%act_ctus_x)*copy_pitch + (copy_word&15)*4 + (copy_lane%4);
+                    copy_y = (copy_ctu/act_ctus_x)*copy_pitch + ((copy_word>>4)&15)*4 + (copy_lane/4);
+                    if (copy_x >= (copy_plane ? act_cw:act_w_i) || copy_y >= (copy_plane ? act_ch:act_h_i))
+                        $fatal(1,"padded IBC sample at %0d,%0d",copy_x,copy_y);
+                    copy_offset = copy_y*(copy_plane ? act_cw:act_w_i)+copy_x;
+                    case(copy_plane)
+                        0: copy_sample=hw_pre_recon_y[uut.gop_frame_poc][copy_offset];
+                        1: copy_sample=hw_pre_recon_cb[uut.gop_frame_poc][copy_offset];
+                        default: copy_sample=hw_pre_recon_cr[uut.gop_frame_poc][copy_offset];
+                    endcase
+                    if (axi_wdata[16*copy_lane+:16]!==copy_sample)
+                        $fatal(1,"IBC prefilter mismatch c=%0d x=%0d y=%0d",copy_plane,copy_x,copy_y);
+                end
+                copy_writes <= copy_writes+1;
+            end
+            if (uut.sync_frame_done_pulse && act_format[6]) begin
+                copy_expected=copy_frames*((act_pixels_y+2*act_pixels_c)/16);
+                if (copy_writes!=copy_expected || !uut.ibc_idle)
+                    $fatal(1,"IBC frame fence writes=%0d expected=%0d",copy_writes,copy_expected);
+            end
         end
     end
 
@@ -1191,6 +1255,8 @@ module tb_b_frame_encoder;
     always @(posedge clk) begin
         if (encode_done) begin
             if (act_format[7:6]!=0) $display("SCC palette_flags=%0d",palette_flag_count);
+            if (act_format[6]) $display("IBC surface writes=%0d reads=%0d local=%0d matches=%0d",
+                                        copy_writes,copy_reads,copy_local,copy_matches);
             if (act_format[5]) begin
                 $display("CCP cb=%0d cr=%0d zero_cb=%0d zero_cr=%0d fix_cb=%0d fix_cr=%0d intra=%0d inter=%0d pos=%0d neg=%0d off=%0d inverse=%0d",
                     ccp_cb,ccp_cr,ccp_zero_cb,ccp_zero_cr,ccp_fix_cb,ccp_fix_cr,ccp_intra,ccp_inter,

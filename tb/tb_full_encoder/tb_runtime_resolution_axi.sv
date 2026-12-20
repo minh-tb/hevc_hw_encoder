@@ -25,7 +25,7 @@ module tb_runtime_resolution_axi;
     localparam EXTENDED = 0;
     `endif
     localparam MAX_CTUS = ((MAX_W + 63) / 64) * ((MAX_H + 63) / 64);
-    localparam DRAM_WORDS = (24 * MAX_W * MAX_H + MAX_CTUS * (EXTENDED ? 589824 : 294912)) / 32;
+    localparam DRAM_WORDS = ((EXTENDED ? 48 : 24) * MAX_W * MAX_H + MAX_CTUS * (EXTENDED ? 622592 : 294912)) / 32;
     wire [32:0] memory_end;
 
     `ifdef FULL_FRAME

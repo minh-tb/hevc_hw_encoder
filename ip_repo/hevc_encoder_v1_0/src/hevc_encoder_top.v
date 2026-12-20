@@ -230,7 +230,8 @@ module hevc_encoder_top #(
     reg [7:0]  active_mf_cols, active_mf_rows;
     reg [23:0] active_luma_px;
     reg [31:0] active_cb_off, active_cr_off, active_slot_stride, active_raw_div32;
-    reg [32:0] active_orig_base, active_stage_base;
+    reg [32:0] active_orig_base, active_stage_base, active_ibc_base;
+    wire ibc_ctu_ready, ibc_idle, ibc_decided;
     reg [7:0] active_format;
     wire rdpcm_enabled = EXTENDED_PROFILE_EN && active_format[4];
     wire ibc_enabled = EXTENDED_PROFILE_EN && active_format[6];
@@ -292,6 +293,7 @@ module hevc_encoder_top #(
             active_orig_base   <= INIT_ORIG_BASE;
             active_stage_base  <= INIT_STAGE_BASE;
             active_memory_end  <= INIT_STAGE_BASE + (INIT_CTUS * (EXTENDED_PROFILE_EN ? 65536 : 32768));
+            active_ibc_base  <= INIT_STAGE_BASE + (INIT_CTUS * (EXTENDED_PROFILE_EN ? 65536 : 32768));
             active_format      <= 8'h05;
             active_raw_div32   <= INIT_RAW_DIV32;
         end else begin
@@ -319,7 +321,8 @@ module hevc_encoder_top #(
                 active_slot_stride <= layout_stride;
                 active_orig_base   <= layout_source;
                 active_stage_base  <= layout_segment;
-                active_memory_end  <= layout_end;
+                active_ibc_base <= layout_end;
+                active_memory_end <= layout_end + (ibc_enabled ? {6'd0,active_total_ctus,15'd0} : 33'd0);
                 // RawMinCuBits * PicSizeInMinCbsY / 32 for 8x8 MinCBs.
                 // A MinCB contributes 64, 96, 128 or 192 samples, respectively.
                 case (depth_code)
@@ -1133,7 +1136,7 @@ module hevc_encoder_top #(
     wire [1:0] pcm_comp;
     wire leaf_pcm=policy_enable && policy_decided && policy_pcm;
     assign master_cu_ready = leaf_cu_start
-                           ? ((!policy_enable || policy_decided) && rqt_cu_ready && cabac_cu_ready && tq_cu_idle && (md_mode_valid || md_result_latched))
+                           ? (ibc_decided && (!policy_enable || policy_decided) && rqt_cu_ready && cabac_cu_ready && tq_cu_idle && (md_mode_valid || md_result_latched))
                            : node_split_start
                            ? (rqt_cu_ready && cabac_cu_ready && tq_cu_idle)
                            : 1'b0;
@@ -3450,7 +3453,7 @@ module hevc_encoder_top #(
 
     // Ping-Pong original CTU bank lifecycle & frontend CTU token counter
     wire cabac_fe_ctu_ready = (fe_ctus_before_trm < 2'd2);
-    assign ctu_pixels_ready = orig_bank_full[orig_rd_bank] && !fe_ctu_active && inloop_ready && cabac_fe_ctu_ready && above_cache_valid;
+    assign ctu_pixels_ready = orig_bank_full[orig_rd_bank] && !fe_ctu_active && inloop_ready && cabac_fe_ctu_ready && above_cache_valid && ibc_ctu_ready;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -6412,7 +6415,7 @@ module hevc_encoder_top #(
         .active_height      (active_h)
     );
 
-    wire combined_frame_done = cabac_finished && recon_finished && frame_committed && ((pcm_enabled || tq_enabled || segmented || framed) ? (slice_done_seen && nal_writer_ready) : (!eff_sei_hash_enable || slice_done_seen));
+    wire combined_frame_done = ibc_idle && cabac_finished && recon_finished && frame_committed && ((pcm_enabled || tq_enabled || segmented || framed) ? (slice_done_seen && nal_writer_ready) : (!eff_sei_hash_enable || slice_done_seen));
     reg  combined_frame_done_d;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) combined_frame_done_d <= 1'b0;
@@ -6591,6 +6594,118 @@ module hevc_encoder_top #(
     assign axi_wlast=spool_sel || capturing ? 1 : dpb_axi_wlast;
     assign dpb_axi_bvalid=!spool_sel && !capturing && axi_bvalid;
     assign axi_bready=spool_sel ? spool_bready : capturing ? src_bready : dpb_axi_bready;
+    // The segment scratch and the IBC surface are disjoint single-beat
+    // clients. Each gets a turn at the existing spool port. The outer
+    // arbitration still protects the DPB, replay and capture paths.
+    wire seg_awvalid,seg_awready,seg_wvalid,seg_wready,seg_bvalid,seg_bready;
+    wire seg_arvalid,seg_arready,seg_rvalid,seg_rready;
+    wire [32:0] seg_awaddr,seg_araddr;
+    wire [255:0] seg_wdata,word_rdata;
+    wire ibc_awvalid,ibc_awready,ibc_wvalid,ibc_wready,ibc_bvalid,ibc_bready;
+    wire ibc_arvalid,ibc_arready,ibc_rvalid,ibc_rready;
+    wire [32:0] ibc_awaddr,ibc_araddr;
+    wire [255:0] ibc_wdata;
+    wire ibc_req_valid,ibc_rsp_valid,ibc_rsp_ready,ibc_rsp_local;
+    wire ibc_match;
+    wire [8:0] ibc_candidate_x,ibc_candidate_y;
+
+    axi_word_arbiter u_word_arb (
+        .clk(clk),.rst_n(rst_n),
+        .p_awvalid({ibc_awvalid,seg_awvalid}),.p_awready({ibc_awready,seg_awready}),
+        .p_awaddr({ibc_awaddr,seg_awaddr}),
+        .p_wvalid({ibc_wvalid,seg_wvalid}),.p_wready({ibc_wready,seg_wready}),
+        .p_wdata({ibc_wdata,seg_wdata}),
+        .p_bvalid({ibc_bvalid,seg_bvalid}),.p_bready({ibc_bready,seg_bready}),
+        .p_arvalid({ibc_arvalid,seg_arvalid}),.p_arready({ibc_arready,seg_arready}),
+        .p_araddr({ibc_araddr,seg_araddr}),
+        .p_rvalid({ibc_rvalid,seg_rvalid}),.p_rready({ibc_rready,seg_rready}),.p_rdata(word_rdata),
+        .awvalid(spool_awvalid),.awready(spool_sel && axi_awready),.awaddr(spool_awaddr),
+        .wvalid(spool_wvalid),.wready(spool_sel && axi_wready),.wdata(spool_wdata),
+        .bvalid(spool_sel && axi_bvalid),.bready(spool_bready),
+        .arvalid(spool_arvalid),.arready(spool_arready),.araddr(spool_araddr),
+        .rvalid(spool_rvalid),.rready(spool_rready),.rdata(spool_rdata)
+    );
+
+    generate if (EXTENDED_PROFILE_EN) begin : current_picture
+        wire ready,query,result_valid,hit,req_ready;
+        wire [8:0] ref_x,ref_y;
+        wire [11:0] req_ctu;
+        wire [3:0] req_x,req_y;
+        wire [159:0] rsp_data;
+        wire bank_ready;
+        assign ibc_ctu_ready = !ibc_enabled || (bank_ready && ready);
+
+        // Retain the first four original luma samples of each 8x8 for
+        // hash lookup. Bank lifetime follows the existing source CTUs.
+        (* ram_style = "distributed" *) reg [39:0] anchors [0:127];
+        wire [6:0] anchor_index = {orig_rd_bank,cu_y[5:3],cu_x[5:3]};
+        wire [39:0] original = anchors[anchor_index];
+        always @(posedge clk) begin
+            if (ibc_enabled && core_in_valid && core_in_ready &&
+                orig_write_ptr[8:6] == 0 && orig_write_ptr[2:0] == 3)
+                anchors[{orig_wr_bank,orig_write_ptr[11:9],orig_write_ptr[5:3]}] <=
+                    {core_in_pixel_y[9:0],orig_me_pack_buf[2*PIXEL_WIDTH+:10],
+                     orig_me_pack_buf[PIXEL_WIDTH+:10],orig_me_pack_buf[9:0]};
+        end
+
+        ibc_directory u_directory (
+            .clk(clk),.rst_n(rst_n),.enable(ibc_enabled),.frame_start(ctu_frame_start),
+            .ctu_start(ctu_begin_pulse),.scope_start(xheads[ctu_x] && top_blocked[ctu_y]),
+            .ctu_x(ctu_x),.ctu_y(ctu_y),.chroma(active_format[1:0]),
+            .pixel_valid(inloop_in_valid),.pixel_comp(inloop_in_comp),
+            .pixel_x(inloop_in_x[5:0]),.pixel_y(inloop_in_y[5:0]),.pixel(inloop_in_pixel[9:0]),
+            .ready(ready),.query(query),.query_samples(original),.result_valid(result_valid),
+            .hit(hit),.ref_x(ref_x),.ref_y(ref_y)
+        );
+        ibc_probe u_probe (
+            .clk(clk),.rst_n(rst_n),.enable(ibc_enabled),.frame_start(ctu_frame_start),
+            .start(leaf_cu_start && rqt_cu_ready && (md_mode_valid || md_result_latched)),
+            .accept(trigger_leaf_cu),.x({ctu_x,cu_x[5:3]}),.y({ctu_y,cu_y[5:3]}),
+            .cols(active_ctu_cols),.samples(original),.done(ibc_decided),.match(ibc_match),
+            .candidate_x(ibc_candidate_x),.candidate_y(ibc_candidate_y),
+            .query(query),.ready(ready),.result_valid(result_valid),.hit(hit),
+            .ref_x(ref_x),.ref_y(ref_y),
+            .req_valid(ibc_req_valid),.req_ready(req_ready),.req_ctu(req_ctu),
+            .req_x(req_x),.req_y(req_y),.rsp_valid(ibc_rsp_valid),.rsp_ready(ibc_rsp_ready),
+            .rsp_data(rsp_data)
+        );
+        ibc_surface u_surface (
+            .clk(clk),.rst_n(rst_n),.enable(ibc_enabled),.frame_start(ctu_frame_start),
+            .ctu_start(ctu_begin_pulse),.seal(fe_ctu_recon_done_d1),
+            .ctu_ready(bank_ready),.idle(ibc_idle),.base(active_ibc_base),
+            .chroma(active_format[1:0]),.ctu_addr(ctu_addr[11:0]),.width(fe_eff_w),.height(fe_eff_h),
+            .pixel_valid(inloop_in_valid),.pixel_comp(inloop_in_comp),
+            .pixel_x(inloop_in_x[5:0]),.pixel_y(inloop_in_y[5:0]),.pixel(inloop_in_pixel[9:0]),
+            .req_valid(ibc_req_valid),.req_ready(req_ready),.req_ctu(req_ctu),
+            .req_comp(2'd0),.req_x(req_x),.req_y(req_y),.rsp_valid(ibc_rsp_valid),
+            .rsp_ready(ibc_rsp_ready),.rsp_local(ibc_rsp_local),.rsp_data(rsp_data),
+            .awvalid(ibc_awvalid),.awready(ibc_awready),.awaddr(ibc_awaddr),
+            .wvalid(ibc_wvalid),.wready(ibc_wready),.wdata(ibc_wdata),
+            .bvalid(ibc_bvalid),.bready(ibc_bready),
+            .arvalid(ibc_arvalid),.arready(ibc_arready),.araddr(ibc_araddr),
+            .rvalid(ibc_rvalid),.rready(ibc_rready),.rdata(word_rdata)
+        );
+    end else begin : temporal_only
+        assign ibc_ctu_ready = 1;
+        assign ibc_idle = 1;
+        assign ibc_decided = 1;
+        assign ibc_match = 0;
+        assign ibc_candidate_x = 0;
+        assign ibc_candidate_y = 0;
+        assign ibc_req_valid = 0;
+        assign ibc_rsp_valid = 0;
+        assign ibc_rsp_local = 0;
+        assign ibc_rsp_ready = 0;
+        assign ibc_awvalid = 0;
+        assign ibc_awaddr = 0;
+        assign ibc_wvalid = 0;
+        assign ibc_wdata = 0;
+        assign ibc_bready = 0;
+        assign ibc_arvalid = 0;
+        assign ibc_araddr = 0;
+        assign ibc_rready = 0;
+    end endgenerate
+
     wire replay_arvalid,replay_arready,replay_rvalid,replay_rready,replay_rlast;
     wire [32:0] replay_araddr;
     wire [255:0] replay_rdata;
@@ -9437,13 +9552,13 @@ module hevc_encoder_top #(
         .entries(stage_entries),.index(stage_index),.offset(stage_offset),.length_m1(stage_length_m1),
         .staged(staged),.play(stage_play),.done(stage_done),
         .out_valid(stage_valid),.out_byte(stage_byte),.out_ready(rbsp_ready),
-        .awvalid(spool_awvalid),.awready(spool_sel && axi_awready),.awaddr(spool_awaddr),
-        .wvalid(spool_wvalid),.wready(spool_sel && axi_wready),.wdata(spool_wdata),
-        .bvalid(spool_sel && axi_bvalid),.bready(spool_bready),
-        .arvalid(spool_arvalid),.arready(spool_arready),.araddr(spool_araddr),
-        .rvalid(spool_rvalid),.rready(spool_rready),.rdata(spool_rdata),
+        .awvalid(seg_awvalid),.awready(seg_awready),.awaddr(seg_awaddr),
+        .wvalid(seg_wvalid),.wready(seg_wready),.wdata(seg_wdata),
+        .bvalid(seg_bvalid),.bready(seg_bready),
+        .arvalid(seg_arvalid),.arready(seg_arready),.araddr(seg_araddr),
+        .rvalid(seg_rvalid),.rready(seg_rready),.rdata(word_rdata),
         .active_stage_base(active_stage_base),
-        .active_memory_end(active_memory_end),.segment_overflow(segment_overflow)
+        .active_memory_end(active_ibc_base),.segment_overflow(segment_overflow)
     );
     nal_writer u_nal_writer (
         .picture_start(gop_frame_start),.pad_final(!more_segments && (pcm_enabled || tq_enabled || segmented || framed)),
