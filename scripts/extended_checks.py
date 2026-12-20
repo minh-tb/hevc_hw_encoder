@@ -40,7 +40,8 @@ def directed(build):
     benches = {
         "tb_cabac/tb_pcm_sample_count": (None,),
         "tb_full_encoder/tb_mono_control": (None,),
-        "tb_full_encoder/tb_mono_slice": (None,),
+        "tb_full_encoder/tb_mono_slice": (None, "IBC=1"),
+        "tb_cabac/tb_palette_flag": (None,),
         "tb_cabac/tb_mono_pred": (None,),
         "tb_axi_top/tb_video_format": (None,),
         "tb_frame_store/tb_frame_read_lanes": (*lanes, "W=12,FORMAT=2", "W=12,FORMAT=3"),
@@ -68,7 +69,10 @@ def directed(build):
         "tb_intra_pred_top/tb_chroma_filter": (None,),
         "tb_cabac/tb_depth_headers": tuple(
             f"FORMAT={f},RDPCM={r}" for f in range(4) for r in (0, 1)) + tuple(
-            f"FORMAT=3,CCP=1,RDPCM={r},TS={t}" for r in (0, 1) for t in (0, 1)),
+            f"FORMAT=3,CCP=1,RDPCM={r},TS={t}" for r in (0, 1) for t in (0, 1)) + tuple(
+            f"FORMAT={f},RDPCM={r},IBC={s & 1},PALETTE={s >> 1},CCP={ccp},TS={ts}"
+            for f in (0, 1, 3) for r in (0, 1) for s in (1, 2, 3)
+            for ccp in range(2 if f == 3 else 1) for ts in range(2 if ccp else 1)),
         "tb_transform/tb_ccp_luma_store": (None,),
         "tb_transform/tb_ccp_residual": (None,),
         "tb_cabac/tb_ccp_syntax": (None,),

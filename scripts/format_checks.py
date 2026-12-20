@@ -48,7 +48,7 @@ def validate(order):
 
 def check_trace(log, order):
     lines = log.splitlines()
-    require(lines.count("PASS AXI rejected 226 invalid format bytes") == 1, "invalid START coverage")
+    require(lines.count("PASS AXI rejected 178 invalid format bytes") == 1, "invalid START coverage")
     require(lines.count("PASS AXI format matrix without reset") == 1, "incomplete AXI matrix")
     rows = [line for line in lines if line.startswith("FORMAT ")]
     require(rows == [f"FORMAT seq={i} code={fmt:02x} samples=4096"
@@ -128,7 +128,7 @@ def run_matrix(root, jobs, build_jobs):
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         rows = list(pool.map(lambda case: decode(mono, case), cases))
     results.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    print("PASS 144 ordered pairs, 18 RExt settings, 226 invalid STARTs, return to Main10")
+    print("PASS 144 ordered pairs, 18 RExt settings, 178 invalid STARTs, return to Main10")
     print(f"PASS AXI {len(rows)} HM decodes, {sum(r['planar_bytes'] for r in rows)} bytes, max_diff=0")
 
 

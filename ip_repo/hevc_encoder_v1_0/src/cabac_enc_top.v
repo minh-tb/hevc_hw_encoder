@@ -77,6 +77,7 @@ module cabac_enc_top #(
     input  wire        cu_merge,
     input  wire [2:0]  cu_merge_idx,
     input  wire        cu_pred_intra,
+    input  wire        palette_enabled,
     input  wire [5:0]  cu_intra_mode,
     input  wire [2:0]  cu_chroma_pred_mode,
     input  wire [5:0]  cu_left_intra_mode,
@@ -198,7 +199,7 @@ module cabac_enc_top #(
     wire [CTX_ID_W-1:0] upd_ctx_id;
     wire                 upd_bin;
 
-    ctx_model_store #(.CTX_ID_W(CTX_ID_W), .N_CTX(PIXEL_WIDTH > 10 ? 200 : 186)) u_ctx (
+    ctx_model_store #(.CTX_ID_W(CTX_ID_W), .N_CTX(PIXEL_WIDTH > 10 ? 201 : 186)) u_ctx (
         .clk        (clk),
         .rst_n      (rst_n),
         .snapshot(snapshot),.restore(restore),
@@ -308,6 +309,7 @@ module cabac_enc_top #(
         .cu_merge      (cu_merge),
         .cu_merge_idx  (cu_merge_idx),
         .cu_pred_intra (cu_pred_intra),
+        .palette_enabled (palette_enabled),
         .cu_part_mode  (cu_part_mode),
         .cu_cbf        (cu_cbf),
         .cu_skip_ctx   (cu_skip_ctx),

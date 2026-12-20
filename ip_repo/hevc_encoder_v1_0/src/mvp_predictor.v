@@ -739,7 +739,9 @@ module mvp_predictor #(
         end else if (l1_c1_found) begin
             amvp_l1_out0_x = l1_c1_x; amvp_l1_out0_y = l1_c1_y;
         end
-        if (t_en || multi) begin
+        // Clause 8.5.3.2.6 also scales an opposite-list spatial MV when
+        // each B list has one reference and temporal MVP is disabled.
+        if (t_en || multi || (eff_slice_b && ref_pocs[15:0] != ref_pocs[47:32])) begin
             amvp_l0_out0_x=p0_pair[31:16]; amvp_l0_out0_y=p0_pair[15:0];
             amvp_l0_out1_x=p0_pair[63:48]; amvp_l0_out1_y=p0_pair[47:32];
             amvp_l1_out0_x=p1_pair[31:16]; amvp_l1_out0_y=p1_pair[15:0];

@@ -1,6 +1,6 @@
 //=============================================================================
 // ctx_model_store.v
-// HEVC CABAC Context Model Store — 186 Main10 or 200 RExt contexts, 7 bits each
+// HEVC CABAC Context Model Store — 186 Main10 or 201 extended contexts, 7 bits each
 //
 // Mapped from HM source:
 //   TLibCommon/ContextModel.h       :: ContextModel class, m_ucState
@@ -188,6 +188,9 @@ module ctx_model_store #(
     // Context model state SRAM — N_CTX × 7-bit
     // (1,302 state bits; small enough to be registers, infers LUTRAM in FPGA targets)
     // =========================================================================
+    // SCM INIT_PALETTE_MODE_FLAG is 154 for I, P and B. Initialize it
+    // alongside slice_init and retain the 200-cycle extended startup.
+    localparam INIT_CYCLES = N_CTX == 201 ? 200 : N_CTX;
     reg [CTX_W-1:0] ctx_mem [0:N_CTX-1];
     // All contexts have retired when the delayed CTU termination is accepted.
     reg [CTX_W-1:0] row_ctx [0:N_CTX-1];
@@ -198,7 +201,7 @@ module ctx_model_store #(
 
     // =========================================================================
     // Init sequencer — writes computed initial state for one context per cycle
-    // Runs for exactly N_CTX cycles after slice_init pulse
+    // Runs for exactly INIT_CYCLES cycles after slice_init pulse
     // init_busy blocks all updates during this window
     // =========================================================================
     reg [CTX_ID_W-1:0] init_cnt;
@@ -226,6 +229,8 @@ module ctx_model_store #(
                 $display("Time=%0t: [CTX_MODEL_STORE] slice_init received, starting init! slice_type=%0d, qp=%0d", $time, slice_type, qp_in);
 `endif
                 // synthesis translate_on
+                for (i=INIT_CYCLES; i<N_CTX; i=i+1)
+                    ctx_mem[i] <= compute_state(8'd154, qp_in);
                 init_stype_r <= slice_type;
                 init_qp_r    <= qp_in;
                 init_cnt     <= {CTX_ID_W{1'b0}};
@@ -239,7 +244,7 @@ module ctx_model_store #(
                 ctx_mem[init_cnt] <= compute_state(
                                          get_init_val(init_stype_r, init_cnt),
                                          init_qp_r);
-                if (init_cnt == (N_CTX - 1)) begin
+                if (init_cnt == (INIT_CYCLES - 1)) begin
                     init_busy <= 1'b0;
                     // synthesis translate_off
 `ifndef QUIET_SIM
@@ -283,7 +288,7 @@ module ctx_model_store #(
     end
     initial begin
         $display("INFO  [ctx_model_store] N_CTX=%0d CTX_W=%0d init_cycles=%0d",
-                 N_CTX, CTX_W, N_CTX);
+                 N_CTX, CTX_W, INIT_CYCLES);
     end
     // synthesis translate_on
 

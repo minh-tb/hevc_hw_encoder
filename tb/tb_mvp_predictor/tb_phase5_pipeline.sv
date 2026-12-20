@@ -43,6 +43,23 @@ module tb_phase5_pipeline;
     initial begin
         repeat(2) @(negedge clk);
         rst_n=1;
+        // 8.5.3.2.6. With temporal MVP disabled the opposite list
+        // still supplies a scaled spatial predictor. POC 1 between 0 and 2.
+        // The A1 source (0,+16) must yield L1 (0,-16) before adding MVD.
+        flags=9'b000000100; poc=1; cpoc=0; refs={16'd0,16'd2,16'd0,16'd0};
+        p0=1; p1=0; x0=0; y0=16; x1=0; y1=0; idx0=0; idx1=0; lt=0;
+        br=0; ctr=0; req=1;
+        @(negedge clk); req=0; cycles=0;
+        while (valid[1]!==1) begin
+            if (cycles>32) $fatal(1,"spatial scaling timeout");
+            @(negedge clk); cycles=cycles+1;
+        end
+        if (dut[0].by[11:0]!==-12'sd16 || dut[1].by[11:0]!==-12'sd16 ||
+            dut[1].by[23:12]!==0 || dut[1].ay[11:0]!==16)
+            $fatal(1,"single-ref spatial L1 scaling without TMVP got %0d",
+                   $signed(dut[1].by[11:0]));
+        $display("PASS single-reference B spatial L1 predictor (0,-16) without TMVP");
+        @(negedge clk);
         for (n=0;n<4096;n=n+1) begin
             flags=$urandom;
             p0=$urandom; p1=$urandom;

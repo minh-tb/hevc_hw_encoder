@@ -22,7 +22,15 @@ module tb_video_format;
     wire [31:0] cb_offset,cr_offset,slot_stride;
     wire [32:0] source_base,segment_base,memory_end;
     picture_memory_layout #(.EXTENDED_PROFILE_EN(1)) u_layout(.*);
-    integer i,f,n,beats;
+    integer i,f,n,beats,accepted=0,scc=0,upgrades=0;
+    reg unsupported;
+    // Independent enumeration of the permitted base-format nibbles.
+    function automatic integer valid_screen(input integer code);
+        case (code & 15)
+            0,1,3,4,5,7: valid_screen=1;
+            default: valid_screen=0;
+        endcase
+    endfunction
     task check_picture(input integer w,h);
         integer pix,ctus,k,c;
         begin
@@ -59,17 +67,26 @@ module tb_video_format;
     initial begin
         repeat(3) @(negedge clk);
         rst_n=1;
-        if (reg_format!==5 || reg_status!==0 || capabilities!=16'h3fff) $fatal(1,"reset");
+        if (reg_format!==5 || reg_status!==0 || capabilities!=16'hffff) $fatal(1,"reset");
         for(i=0;i<256;i=i+1) begin
             write_byte=i; write_format=1;
             @(negedge clk); write_format=0; start_request=1;
             @(negedge clk); start_request=0;
-            if(invalid!==((i&12)==12 || i>=64 || (i>=32 && (i&3)!=3)) ||
-               reg_status[0]!==((i&12)==12) ||
-                reg_status[1]!==(i>=64 || (i>=32 && (i&3)!=3))) $fatal(1,"config %0h",i);
+            unsupported=(i[5] && (i&3)!=3) || (i>=64 && !valid_screen(i));
+            if (invalid!==((i&12)==12 || unsupported) || reg_status[0]!==((i&12)==12) ||
+                reg_status[1]!==unsupported || reg_format!==i[7:0]) $fatal(1,"config %0h",i);
+            if (!invalid) begin
+                accepted=accepted+1;
+                if (i>=64) begin
+                    scc=scc+1;
+                    if (i[4] && !i[1]) upgrades=upgrades+1;
+                end
+            end
             clear_status=1;write_byte=255;
             @(negedge clk);clear_status=0;
         end
+        if (accepted!=78 || scc!=48 || upgrades!=12) $fatal(1,"SCC coverage");
+        $display("PASS 78 accepted (48 SCC), 178 rejected, 12 RDPCM upgrades");
         idle=0; write_format=1;write_byte=5;errors=31;
         @(negedge clk);write_format=0;errors=0;
         if(reg_format!=255 || reg_status!=8'hfc) $fatal(1,"busy/errors");

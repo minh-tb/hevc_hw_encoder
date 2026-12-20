@@ -85,6 +85,7 @@ module syntax_cu #(
     input  wire        cu_skip,        // cu_skip_flag value
     input  wire        cu_merge,       // merge_flag value (valid when !skip)
     input  wire [2:0]  cu_merge_idx,   // merge index 0..4 (if skip or merge)
+    input  wire        palette_enabled,
     input  wire        cu_pred_intra,  // pred_mode_flag (1=intra, 0=inter)
     input  wire [1:0]  cu_part_mode,   // 0=2Nx2N,1=2NxN,2=Nx2N,3=NxN
     input  wire        cu_cbf,         // rqt_root_cbf (1=has residual)
@@ -128,6 +129,12 @@ module syntax_cu #(
         S_BYPASS      = 5'd16,
         S_DONE        = 5'd13;
     wire send_bypass = tq_enabled === 1'b1;
+    localparam [4:0] S_PALETTE = 5'd17;
+    // 7.3.8.5. A 64x64 CU exceeds MaxTbLog2SizeY. Only unsplit
+    // intra leaves reach this decision, after bypass and pred_mode.
+    wire [4:0] intra_tail = cu_depth==3 ? S_PART0 : S_DONE;
+    wire [4:0] intra_header = (palette_enabled === 1'b1 && cu_depth!=0) ?
+                              S_PALETTE : intra_tail;
 
     reg [4:0] state;
 
@@ -235,6 +242,11 @@ module syntax_cu #(
                 bin_value  = (cu_merge_idx > 3'd3);
                 bin_is_ep  = 1'b1;
             end
+            S_PALETTE: begin
+                bin_valid = 1'b1;
+                bin_value = 1'b0; // Ordinary intra CU, including PCM.
+                bin_ctx_id = 8'd200;
+            end
             S_PRED_MODE: begin
                 bin_valid  = 1'b1;
                 bin_value  = cu_pred_intra;
@@ -288,17 +300,18 @@ module syntax_cu #(
 
             S_SPLIT: begin
                 if (cu_depth == 2'd3) begin
-                    state <= send_bypass ? S_BYPASS : slice_is_intra ? S_PART0 : S_SKIP;
+                    state <= send_bypass ? S_BYPASS : slice_is_intra ? intra_header : S_SKIP;
                 end else if (bin_rdy) begin
                     if (cu_is_split) state <= S_DONE;
                     else if (send_bypass) state <= S_BYPASS;
-                    else if (slice_is_intra) state <= S_DONE;
+                    else if (slice_is_intra) state <= intra_header;
                     else state <= S_SKIP;
                 end
             end
 
             S_BYPASS: if (bin_rdy)
-                state <= !slice_is_intra ? S_SKIP : cu_depth==3 ? S_PART0 : S_DONE;
+                state <= !slice_is_intra ? S_SKIP : intra_header;
+            S_PALETTE: if (bin_rdy) state <= intra_tail;
             S_SKIP: begin
                 if (bin_rdy) state <= cu_skip ? S_MERGE_IDX0 : S_PRED_MODE;
             end
@@ -325,7 +338,7 @@ module syntax_cu #(
 
             S_PRED_MODE: begin
                 if (bin_rdy) begin
-                    state <= (cu_pred_intra && cu_depth != 2'd3) ? S_DONE : S_PART0;
+                    state <= cu_pred_intra ? intra_header : S_PART0;
                 end
             end
 
@@ -384,7 +397,7 @@ module syntax_cu #(
                      cu_pred_intra, eff_part_3b, eff_amp_en);
 `endif
         // Verify ctx_id in valid range when emitting regular bins
-        if (bin_valid && !bin_is_ep && bin_ctx_id >= 8'd186)
+        if (bin_valid && !bin_is_ep && bin_ctx_id >= 8'd186 && bin_ctx_id != 8'd200)
             $display("ERROR [syntax_cu] ctx_id=%0d out of range at t=%0t",
                      bin_ctx_id, $time);
     end

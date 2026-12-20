@@ -233,6 +233,8 @@ module hevc_encoder_top #(
     reg [32:0] active_orig_base, active_stage_base;
     reg [7:0] active_format;
     wire rdpcm_enabled = EXTENDED_PROFILE_EN && active_format[4];
+    wire ibc_enabled = EXTENDED_PROFILE_EN && active_format[6];
+    wire palette_enabled = EXTENDED_PROFILE_EN && active_format[7];
     wire monochrome = EXTENDED_PROFILE_EN && (active_format[1:0] == 0);
     wire chroma_422 = EXTENDED_PROFILE_EN && (active_format[1:0] == 2);
     wire chroma_444 = EXTENDED_PROFILE_EN && (active_format[1:0] == 3);
@@ -950,6 +952,8 @@ module hevc_encoder_top #(
         .cfg_ts_en              (eff_ts_en),
         .cfg_rdpcm_en     (rdpcm_enabled),
         .cfg_ccp_en       (ccp_enabled),
+        .cfg_ibc_en       (ibc_enabled),
+        .cfg_palette_en   (palette_enabled),
         .cfg_cu_qp_delta_en     (eff_dqp_en),
         .cfg_slice_chroma_qp_en (eff_slice_cqp_en),
         .cfg_pps_cb_qp_off      (eff_pps_cb_off),
@@ -9321,6 +9325,7 @@ module hevc_encoder_top #(
         .cu_skip_ctx      (cabac_in_cu_skip_ctx),  // Skip context from left/above neighbors
         .cu_split_ctx     (cabac_in_cu_split_ctx),
         .cu_pred_intra    (cabac_in_cu_is_intra),
+        .palette_enabled  (palette_enabled),
         .cu_intra_mode    (cabac_in_cu_intra_m),
         .cu_chroma_pred_mode (cabac_in_cu_chroma_pm),
         .cu_left_intra_mode (cabac_in_cu_left_m),

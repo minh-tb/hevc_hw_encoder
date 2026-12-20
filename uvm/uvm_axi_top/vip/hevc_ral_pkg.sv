@@ -399,7 +399,7 @@ package hevc_ral_pkg;
             EXT_STATUS.configure(this);
             ACTIVE_RES.build(32, "RW", {cfg_frame_width, cfg_frame_height});
             VIDEO_FORMAT.build(8, "RW", 'h05);
-            CAPABILITIES.build(16, "RO", 'h3fff);
+            CAPABILITIES.build(16, "RO", 'hffff);
             EXT_STATUS.build(8, "W1C", 0);
             default_map.add_reg(ACTIVE_RES, 'h4C, "RW");
             default_map.add_reg(VIDEO_FORMAT, 'h50, "RW");

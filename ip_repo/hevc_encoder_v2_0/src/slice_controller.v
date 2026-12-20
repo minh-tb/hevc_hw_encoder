@@ -52,6 +52,7 @@ module slice_controller #(
     input  wire         cfg_tq_bypass_en,
     input  wire         cfg_sdh_en,
     input  wire         cfg_ts_en, cfg_rdpcm_en, cfg_ccp_en,
+    input wire cfg_ibc_en, cfg_palette_en,
     input  wire         cfg_cu_qp_delta_en,
     input  wire         cfg_slice_chroma_qp_en,
     input  wire signed [4:0] cfg_pps_cb_qp_off,
@@ -217,6 +218,7 @@ module slice_controller #(
     reg signed [3:0] latched_db_tc;
     reg         latched_sdh_en;
     reg         latched_ts_en, latched_rdpcm_en, latched_ccp_en;
+    reg latched_ibc_en, latched_palette_en;
     reg         latched_cqd_en;
     reg         latched_slc_cqp_en;
     reg signed [4:0] latched_pps_cb_off;
@@ -297,6 +299,7 @@ module slice_controller #(
         .cfg_ts_en         (latched_ts_en),
         .cfg_rdpcm_en      (latched_rdpcm_en),
         .cfg_ccp_en        (latched_ccp_en),
+        .cfg_ibc_en(latched_ibc_en), .cfg_palette_en(latched_palette_en),
         .cfg_cu_qp_delta_en(latched_cqd_en),
         .cfg_diff_cu_qp_depth(2'd0),
         .cfg_cb_qp_off     (latched_pps_cb_off),
@@ -465,6 +468,26 @@ module slice_controller #(
                                   {7'b1010010,latched_mvd_l1_zero};
                     hdr_next_step=tmvp_en ? 17 : weighted ? 21 : 7;
                 end
+                if (latched_ibc_en) begin
+                    hdr_next_step = 29;
+                    hdr_next_nbits = !two_refs ? 1 : latched_slice_type==SLICE_B ? 7 : 4;
+                    hdr_next_val = !two_refs ? 0 : latched_slice_type==SLICE_B ? 7'b1010010 : 4'b1010;
+                end
+            end
+            5'd29: begin
+                // 8.3.4 (8-9). Select temporal indices explicitly so currPic
+                // cannot replace the last active L0 entry. L1 retains its order.
+                // Hierarchical B has two used temporal pictures even at one active ref.
+                hdr_next_type = CMD_BITS;
+                hdr_next_nbits = two_refs ? 5 : (hierarchy && latched_slice_type==SLICE_B) ? 3 : 2;
+                hdr_next_val = two_refs ? 5'b10001 : (hierarchy && latched_slice_type==SLICE_B) ?
+                    3'b100 : 2'b10;
+                if (latched_slice_type==SLICE_B) begin
+                    hdr_next_nbits = hdr_next_nbits + (tmvp_en ? 3 : 2);
+                    hdr_next_val = tmvp_en ? {hdr_next_val[28:0],1'b0,latched_mvd_l1_zero,col_from_l0} :
+                        {hdr_next_val[29:0],1'b0,latched_mvd_l1_zero};
+                end
+                hdr_next_step = two_refs && tmvp_en ? 17 : weighted ? 21 : 7;
             end
             5'd17: begin // collocated_ref_idx=0
                 hdr_next_type=CMD_UE;
@@ -635,6 +658,8 @@ module slice_controller #(
             latched_ts_en       <= 1'b0;
             latched_rdpcm_en    <= 1'b0;
             latched_ccp_en      <= 1'b0;
+            latched_ibc_en <= 0;
+            latched_palette_en <= 0;
             latched_cqd_en      <= 1'b0;
             latched_slc_cqp_en  <= 1'b0;
             latched_pps_cb_off  <= 5'sd0;
@@ -688,6 +713,8 @@ module slice_controller #(
                         latched_ts_en       <= eff_ts_en;
                         latched_rdpcm_en    <= cfg_rdpcm_en === 1'b1;
                 latched_ccp_en      <= cfg_ccp_en === 1'b1;
+                latched_ibc_en <= cfg_ibc_en === 1'b1;
+                latched_palette_en <= cfg_palette_en === 1'b1;
                         latched_cqd_en      <= eff_cqd_en;
                         latched_slc_cqp_en  <= eff_slc_cqp_en;
                         latched_pps_cb_off  <= eff_pps_cb;

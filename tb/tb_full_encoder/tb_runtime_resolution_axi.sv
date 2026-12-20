@@ -367,10 +367,10 @@ module tb_runtime_resolution_axi;
         begin
             axi_read(12'h010, previous_qp);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
-            expect_csr(12'h054, EXTENDED ? 32'h3fff : 0);
+            expect_csr(12'h054, EXTENDED ? 32'hffff : 0);
             expect_csr(12'h058, 0);
             axi_write(12'h054, 32'hffff_ffff);
-            expect_csr(12'h054, EXTENDED ? 32'h3fff : 0);
+            expect_csr(12'h054, EXTENDED ? 32'hffff : 0);
             axi_write_strobed(12'h050, 32'hffff_ffff, 4'he);
             expect_csr(12'h050, EXTENDED ? 5 : 0);
             axi_write(12'h050, 6);
@@ -575,6 +575,7 @@ module tb_runtime_resolution_axi;
     reg rejecting_format = 0;
     reg matrix_active = 0;
     reg [7:0] format_order [0:163];
+    integer matrix_size;
     integer entry, accepted_samples = 0, frame_starts = 0, ctu_ends = 0;
     always @(posedge clk) begin
         if (rejecting_format && (s_axis_video_tready || m_axis_bitstream_tvalid ||
@@ -602,7 +603,8 @@ module tb_runtime_resolution_axi;
             rejecting_format=1;
             for (code=0;code<256;code=code+1) begin
                 faults[0]=code[3:2]==3;
-                faults[1]=code[7:6]!=0 || (code[5] && code[1:0]!=3);
+                faults[1]=(code[7:6]!=0 && (code[3] || code[1:0]==2)) ||
+                          (code[5] && code[1:0]!=3);
                 axi_write(12'h050,code);
                 expect_csr(12'h050,code);
                 if (|faults) begin
@@ -616,7 +618,7 @@ module tb_runtime_resolution_axi;
                 end
             end
             rejecting_format=0;
-            if (rejected!=226) $fatal(1,"wrong reject count");
+            if (rejected!=178) $fatal(1,"wrong reject count");
             $display("PASS AXI rejected %0d invalid format bytes",rejected);
             axi_write(12'h050,5);
         end
@@ -704,9 +706,10 @@ module tb_runtime_resolution_axi;
         end else if ($test$plusargs("FORMAT_MATRIX")) begin
             if (!EXTENDED) $fatal(1,"Format switching requires v2");
             check_invalid_formats();
-            $readmemh("formats.hex",format_order);
+            matrix_size=$test$plusargs("SCC_MATRIX") ? 78 : 164;
+            $readmemh("formats.hex",format_order,0,matrix_size-1);
             matrix_active=1;
-            for (entry=0;entry<164;entry=entry+1) begin
+            for (entry=0;entry<matrix_size;entry=entry+1) begin
                 run_depth(entry+1,format_order[entry]);
                 if (accepted_samples != (entry+1)*4096 || frame_starts!=entry+1 || ctu_ends!=entry+1)
                     $fatal(1,"Sequence %0d input framing",entry+1);

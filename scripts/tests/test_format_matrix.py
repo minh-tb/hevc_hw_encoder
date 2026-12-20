@@ -33,7 +33,7 @@ class FormatMatrix(unittest.TestCase):
 
     def test_trace(self):
         order = matrix()
-        lines = ["PASS AXI rejected 226 invalid format bytes"]
+        lines = ["PASS AXI rejected 178 invalid format bytes"]
         lines += [f"FORMAT seq={i} code={fmt:02x} samples=4096" for i, (fmt, _) in enumerate(order, 1)]
         lines += ["PASS AXI format matrix without reset"]
         check_trace("\n".join(lines), order)

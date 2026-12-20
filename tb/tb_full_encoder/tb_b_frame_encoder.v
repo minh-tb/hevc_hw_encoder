@@ -543,6 +543,12 @@ module tb_b_frame_encoder;
     integer ccp_cb=0,ccp_cr=0,ccp_zero_cb=0,ccp_zero_cr=0,ccp_off=0;
     integer ccp_intra=0,ccp_inter=0,ccp_negative=0,ccp_positive=0;
     integer ccp_fix_cb=0,ccp_fix_cr=0,ccp_inverse=0,scale_ref,delta_ref;
+    integer palette_flag_count=0;
+    always @(posedge clk) if (rst_n && uut.u_cabac_enc_top.sc_bin_valid &&
+        uut.u_cabac_enc_top.cu_bin_rdy && uut.u_cabac_enc_top.sc_ctx_id==200) begin
+        if (!act_format[7] || uut.u_cabac_enc_top.sc_is_ep) $fatal(1,"Unexpected Palette context");
+        palette_flag_count <= palette_flag_count+1;
+    end
     always @(posedge clk) if (rst_n && act_format[5]) begin
         if (uut.u_cabac_enc_top.u_sc.bin_valid && uut.u_cabac_enc_top.cu_bin_rdy &&
             uut.u_cabac_enc_top.u_sc.state == uut.u_cabac_enc_top.u_sc.S_CCP_ABS &&
@@ -798,7 +804,8 @@ module tb_b_frame_encoder;
     initial begin
         if (!$value$plusargs("FORMAT=%h", act_format)) act_format = 8'h05;
         if ((!EXTENDED && act_format != 5) ||
-            (act_format[7:6] != 0 || act_format[3:2] == 3 || (act_format[5] && act_format[1:0]!=3)))
+            (act_format[7:6] != 0 && (act_format[3] || act_format[1:0]==2)) ||
+            act_format[3:2] == 3 || (act_format[5] && act_format[1:0]!=3))
             $fatal(1, "Unsupported video format %h", act_format);
         sample_depth = 8 + 2 * act_format[3:2];
         if (!$value$plusargs("ACTIVE_W=%d", act_w)) act_w = TB_WIDTH[11:0];
@@ -1183,6 +1190,7 @@ module tb_b_frame_encoder;
     integer fd_hw, h_f, h_i;
     always @(posedge clk) begin
         if (encode_done) begin
+            if (act_format[7:6]!=0) $display("SCC palette_flags=%0d",palette_flag_count);
             if (act_format[5]) begin
                 $display("CCP cb=%0d cr=%0d zero_cb=%0d zero_cr=%0d fix_cb=%0d fix_cr=%0d intra=%0d inter=%0d pos=%0d neg=%0d off=%0d inverse=%0d",
                     ccp_cb,ccp_cr,ccp_zero_cb,ccp_zero_cr,ccp_fix_cb,ccp_fix_cr,ccp_intra,ccp_inter,

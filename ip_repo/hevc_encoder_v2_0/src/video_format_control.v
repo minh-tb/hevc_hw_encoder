@@ -2,7 +2,7 @@
 // Extension registers share the existing AXI-Lite write handshake.
 // A capability bit represents 3 * chroma_format_idc + bit_depth_code.
 module video_format_control #(
-    parameter [15:0] CAPABILITIES = 16'h3fff  // Twelve formats, RDPCM and 4:4:4 CCP
+    parameter [15:0] CAPABILITIES = 16'hffff  // Formats [11:0], RDPCM, CCP, IBC, Palette
 )(
     input wire clk, rst_n, soft_reset, idle,
     input wire write_format, clear_status, start_request,
@@ -17,7 +17,9 @@ module video_format_control #(
     wire [1:0] depth = reg_format[3:2];
     wire [3:0] mode_index = {chroma, 1'b0} + chroma + depth;
     wire bad_format = depth == 3 || !CAPABILITIES[mode_index];
-    wire bad_tools = |(reg_format[7:4] & ~CAPABILITIES[15:12]) ||
+    // Annex A.3.7 permits SCC at 8/10 bits on monochrome, 4:2:0 and 4:4:4.
+     wire bad_screen = |reg_format[7:6] && (chroma == 2 || depth[1]);
+     wire bad_tools = bad_screen || |(reg_format[7:4] & ~CAPABILITIES[15:12]) ||
                      (reg_format[5] && chroma != 3);
     assign invalid = bad_format || bad_tools;
     assign capabilities = CAPABILITIES;
