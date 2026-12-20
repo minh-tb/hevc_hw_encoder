@@ -122,14 +122,14 @@ def check_lists(log, expected):
     require(lists == expected, f"B list mismatch {lists} != {expected}")
 
 
-def encode(sim, decoder, folder, code, case):
+def encode(sim, decoder, folder, code, case, *, source=fixture):
     exe, env = sim
     chroma = code & 3
     depth = 8 + 2*((code >> 2) & 3)
     folder.mkdir(parents=True, exist_ok=True)
     for f in ("in_y.hex", "in_u.hex", "in_v.hex", "str_b_frame.bin", "hw_recon.yuv", "decoded.yuv"):
         (folder / f).unlink(missing_ok=True)
-    raw = fixture(case, depth, folder, not chroma, chroma)
+    raw = source(case, depth, folder, not chroma, chroma)
     args = [exe, f"+FORMAT={code:x}", f"+ACTIVE_W={case.width}", f"+ACTIVE_H={case.height}",
             f"+FRAMES={case.frames}", f"+QP={case.qp}", "+RT_FAST=0", *case.plusargs(),
             *(f"+HEX_{p.upper()}=in_{p}.hex" for p in ("yuv" if chroma else "y")),
@@ -144,6 +144,8 @@ def encode(sim, decoder, folder, code, case):
     expected = case.frames * case.height * case.width * (2, 3, 4, 6)[chroma] // 2 * raw.itemsize
     require(len(recon) == expected and recon == (folder / "decoded.yuv").read_bytes(),
             f"{folder} SCM plane size or sample mismatch")
+    if case.exact:
+        require(raw.tobytes() == recon, f"{folder} original lossless sample mismatch")
     count, rdpcm, ccp = check_tools(log, code)
     return dict(code=f"0x{code:02x}", frames=case.frames, palette_flags=count, planar_bytes=expected,
                 intra_rdpcm=rdpcm, inverse_ccp=ccp,
@@ -158,7 +160,10 @@ def temporal(sim, decoder, folder, code):
         extra += ("+P5=5f", "+ZERO_L1")
     case = Stream("stripe", 64, 64, 3, 22, pattern="stripe", extra=extra)
     row = encode(sim, decoder, folder, code, case)
-    expected = {0xc5: ([1], [1]), 0x45: ([0, 2], [2, 0])}.get(code, ([0], [2]))
+    # currPic is the last L0 reference. B is POC 2 for low delay,
+    # POC 1 for the hierarchical GOP. L1 remains exclusively temporal.
+    expected = {0xc5: ([1, 2], [1]), 0x45: ([0, 2, 1], [2, 0]),
+                0x41: ([0, 1], [2])}.get(code, ([0], [2]))
     check_lists((folder / "decoder.log").read_text(errors="replace"), expected)
     if code == 7:
         target = folder / "hm"

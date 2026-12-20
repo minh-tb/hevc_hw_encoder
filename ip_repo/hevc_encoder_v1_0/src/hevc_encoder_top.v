@@ -235,6 +235,16 @@ module hevc_encoder_top #(
     reg [7:0] active_format;
     wire rdpcm_enabled = EXTENDED_PROFILE_EN && active_format[4];
     wire ibc_enabled = EXTENDED_PROFILE_EN && active_format[6];
+    wire ibc_win,ibc_exact,ibc_mv_request,ibc_orig_read,ibc_out_valid,ibc_out_last;
+    wire signed [11:0] ibc_dx,ibc_dy,ibc_mvd_x,ibc_mvd_y;
+    wire [5:0] ibc_orig_x,ibc_orig_y;
+    wire [4:0] ibc_out_x,ibc_out_y;
+    wire [9:0] ibc_out_pixel;
+    reg latched_ibc;
+    // Keep IDR scheduling intra-only for temporal ME and the DPB. Its
+    // signalled slice can still use explicit current-picture prediction.
+    wire ibc_idr=ibc_enabled && gop_frame_slice_type==SLICE_I;
+    wire [1:0] syntax_slice_type=ibc_idr ? SLICE_P : gop_frame_slice_type;
     wire palette_enabled = EXTENDED_PROFILE_EN && active_format[7];
     wire monochrome = EXTENDED_PROFILE_EN && (active_format[1:0] == 0);
     wire chroma_422 = EXTENDED_PROFILE_EN && (active_format[1:0] == 2);
@@ -1135,6 +1145,8 @@ module hevc_encoder_top #(
     wire [5:0] pcm_x,pcm_y;
     wire [1:0] pcm_comp;
     wire leaf_pcm=policy_enable && policy_decided && policy_pcm;
+    // A policy-selected PCM CU already owns the raw replay engine.
+    wire leaf_ibc=ibc_enabled && ibc_win && !leaf_pcm;
     assign master_cu_ready = leaf_cu_start
                            ? (ibc_decided && (!policy_enable || policy_decided) && rqt_cu_ready && cabac_cu_ready && tq_cu_idle && (md_mode_valid || md_result_latched))
                            : node_split_start
@@ -1142,6 +1154,10 @@ module hevc_encoder_top #(
                            : 1'b0;
     wire trigger_cu = (leaf_cu_start || node_split_start) && master_cu_ready;
     wire trigger_leaf_cu = leaf_cu_start && master_cu_ready;
+    always @(posedge clk) begin
+        if (!rst_n || ctu_frame_start) latched_ibc<=0;
+        else if(trigger_leaf_cu) latched_ibc<=leaf_ibc;
+    end
 
     // synthesis translate_off
 `ifndef QUIET_SIM
@@ -1304,35 +1320,41 @@ module hevc_encoder_top #(
         end
     end
 
-    wire        md_eff_is_intra          = leaf_pcm ? 1 : md_mode_valid ? md_best_is_intra          : md_latched_is_intra;
+    wire        md_eff_is_intra          = leaf_ibc ? 0 : leaf_pcm ? 1 : md_mode_valid ? md_best_is_intra          : md_latched_is_intra;
     wire [5:0]  md_eff_intra_mode        = leaf_pcm ? 1 : md_mode_valid ? md_best_intra_mode        : md_latched_intra_mode;
-    wire        md_eff_is_nxn            = leaf_pcm ? 0 : md_mode_valid ? rmd_eff_is_nxn            : md_latched_is_nxn;
+    wire        md_eff_is_nxn            = leaf_ibc ? 0 : leaf_pcm ? 0 : md_mode_valid ? rmd_eff_is_nxn            : md_latched_is_nxn;
     wire [23:0] md_eff_intra_modes_nxn   = md_mode_valid ? rmd_eff_intra_modes_nxn   : md_latched_intra_modes_nxn;
     wire [2:0]  md_eff_chroma_pred_mode  = md_mode_valid ? rmd_eff_chroma_pred_mode  : md_latched_chroma_pred_mode;
     wire [5:0]  md_eff_chroma_dir        = leaf_pcm ? 1 : md_mode_valid ? rmd_eff_chroma_dir        : md_latched_chroma_dir;
     // Only promote a protected merge to skip after all three planes prove zero.
     wire leaf_bypass = !leaf_pcm && (exact_picture || (policy_enable && policy_decided && policy_bypass));
-    wire md_eff_skip_flag = !leaf_pcm && !leaf_bypass && (md_mode_valid ? md_best_skip_flag : md_latched_skip_flag);
-    wire        md_eff_merge_flag        = leaf_pcm ? 0 : md_mode_valid ? md_best_merge_flag        : md_latched_merge_flag;
+    wire md_eff_skip_flag = !leaf_ibc && !leaf_pcm && !leaf_bypass && (md_mode_valid ? md_best_skip_flag : md_latched_skip_flag);
+    wire        md_eff_merge_flag        = leaf_ibc ? 0 : leaf_pcm ? 0 : md_mode_valid ? md_best_merge_flag        : md_latched_merge_flag;
     wire [2:0]  md_eff_merge_idx         = md_mode_valid ? md_best_merge_idx         : md_latched_merge_idx;
     wire [11:0] md_eff_inter_mv_x        = md_mode_valid ? md_best_inter_mv_x        : md_latched_inter_mv_x;
     wire [11:0] md_eff_inter_mv_y        = md_mode_valid ? md_best_inter_mv_y        : md_latched_inter_mv_y;
     wire        md_is_cu64_skip          = (cu_depth[1:0] == 2'd0) && bup_cu64_skip_win;
-    wire [2:0]  md_eff_part_mode         = (md_eff_is_intra || md_is_cu64_skip || md_eff_skip_flag) ? 3'd0 :
+    wire [2:0]  md_eff_part_mode         = (leaf_ibc || md_eff_is_intra || md_is_cu64_skip || md_eff_skip_flag) ? 3'd0 :
                                            (md_mode_valid ? ((!md_best_skip_flag && !md_best_merge_flag) ? spu_best_part : 3'd0) : md_latched_part_mode);
     wire        md_is_subpu              = !md_eff_is_intra && (md_eff_part_mode != 3'd0);
 
-    wire [1:0] md_cu_eff_refs=md_eff_is_intra ? 0 : md_is_cu64_skip ? bup_cu64_refs :
+    wire [1:0] temporal_refs=md_eff_is_intra ? 0 : md_is_cu64_skip ? bup_cu64_refs :
         md_is_subpu ? spu_best_pu0_refs : md_eff_merge_flag ? p2n_mrg_refs : p2n_amvp_refs;
-    wire [1:0]  md_cu_eff_inter_dir = md_eff_is_intra   ? 2'd0 :
+    wire [1:0]  md_cu_eff_inter_dir = (leaf_ibc || md_eff_is_intra)   ? 2'd0 :
                                       md_is_cu64_skip   ? bup_cu64_dir :
                                       md_is_subpu       ? spu_best_pu0_dir :
                                       md_eff_merge_flag ? p2n_mrg_dir : p2n_amvp_dir;
-    wire signed [11:0] md_cu_eff_mv_l0_x = md_eff_is_intra   ? 12'sd0 :
+    // Uni-L0 never consumes an L1 index. Reserve it as the currPic
+    // tag through the CU FIFO, neighbour maps and the border stores.
+    wire [1:0] md_cu_eff_refs=leaf_ibc ? 2'b10 :
+        (ibc_enabled && md_cu_eff_inter_dir==0) ? {1'b0,temporal_refs[0]} : temporal_refs;
+    wire [1:0] pu1_refs=(ibc_enabled && spu_best_pu1_dir==0) ?
+                        {1'b0,spu_best_pu1_refs[0]} : spu_best_pu1_refs;
+    wire signed [11:0] md_cu_eff_mv_l0_x = leaf_ibc ? ibc_dx : md_eff_is_intra   ? 12'sd0 :
                                            md_is_cu64_skip   ? bup_cu64_mv0_x :
                                            md_is_subpu       ? spu_best_pu0_mv0_x :
                                            md_eff_merge_flag ? p2n_mrg_mv0_x : p2n_amvp_mv0_x;
-    wire signed [11:0] md_cu_eff_mv_l0_y = md_eff_is_intra   ? 12'sd0 :
+    wire signed [11:0] md_cu_eff_mv_l0_y = leaf_ibc ? ibc_dy : md_eff_is_intra   ? 12'sd0 :
                                            md_is_cu64_skip   ? bup_cu64_mv0_y :
                                            md_is_subpu       ? spu_best_pu0_mv0_y :
                                            md_eff_merge_flag ? p2n_mrg_mv0_y : p2n_amvp_mv0_y;
@@ -1344,10 +1366,10 @@ module hevc_encoder_top #(
                                            md_is_cu64_skip   ? bup_cu64_mv1_y :
                                            md_is_subpu       ? spu_best_pu0_mv1_y :
                                            md_eff_merge_flag ? p2n_mrg_mv1_y : p2n_amvp_mv1_y;
-    wire        md_cu_eff_mvp_l0     = md_is_subpu ? spu_best_pu0_mvp0 : ((!md_eff_is_intra && !md_eff_merge_flag && (p2n_amvp_dir != 2'd1)) ? p2n_amvp_mvp0 : 1'b0);
-    wire        md_cu_eff_mvp_l1     = md_is_subpu ? spu_best_pu0_mvp1 : ((!md_eff_is_intra && !md_eff_merge_flag && (p2n_amvp_dir != 2'd0)) ? p2n_amvp_mvp1 : 1'b0);
-    wire signed [11:0] md_cu_eff_mvd_l0_x = md_is_subpu ? spu_best_pu0_mvd0_x : p2n_amvp_mvd0_x;
-    wire signed [11:0] md_cu_eff_mvd_l0_y = md_is_subpu ? spu_best_pu0_mvd0_y : p2n_amvp_mvd0_y;
+    wire        md_cu_eff_mvp_l0     = leaf_ibc ? 1'b0 : md_is_subpu ? spu_best_pu0_mvp0 : ((!md_eff_is_intra && !md_eff_merge_flag && (p2n_amvp_dir != 2'd1)) ? p2n_amvp_mvp0 : 1'b0);
+    wire        md_cu_eff_mvp_l1     = leaf_ibc ? 1'b0 : md_is_subpu ? spu_best_pu0_mvp1 : ((!md_eff_is_intra && !md_eff_merge_flag && (p2n_amvp_dir != 2'd0)) ? p2n_amvp_mvp1 : 1'b0);
+    wire signed [11:0] md_cu_eff_mvd_l0_x = leaf_ibc ? ibc_mvd_x : md_is_subpu ? spu_best_pu0_mvd0_x : p2n_amvp_mvd0_x;
+    wire signed [11:0] md_cu_eff_mvd_l0_y = leaf_ibc ? ibc_mvd_y : md_is_subpu ? spu_best_pu0_mvd0_y : p2n_amvp_mvd0_y;
     wire signed [11:0] md_cu_eff_mvd_l1_x = md_is_subpu ? spu_best_pu0_mvd1_x : p2n_amvp_mvd1_x;
     wire signed [11:0] md_cu_eff_mvd_l1_y = md_is_subpu ? spu_best_pu0_mvd1_y : p2n_amvp_mvd1_y;
 
@@ -1695,17 +1717,27 @@ module hevc_encoder_top #(
     reg [3:0] eff_pu_bx, eff_pu_by;
     reg [4:0] eff_pu_bw, eff_pu_bh;
     reg query_valid, address_valid, predictor_valid;
+    // Reuse the neighbour and collocated RAM ports after normal ME.
+    // An IBC-only request must not launch another temporal search.
+    reg [2:0] ibc_query_pipe;
+    always @(posedge clk)
+        ibc_query_pipe<=rst_n ? {ibc_query_pipe[1:0],ibc_mv_request} : 3'b000;
     always @(posedge clk) begin
         if (!rst_n) begin
             query_valid <= 0;
             address_valid <= 0;
             predictor_valid <= 0;
         end else begin
-            query_valid <= mvp_request;
+            query_valid <= mvp_request || ibc_mv_request;
             address_valid <= query_valid;
-            predictor_valid <= address_valid;
+            predictor_valid <= address_valid && !ibc_query_pipe[1];
         end
-        if (mvp_request) begin
+        if (ibc_mv_request) begin
+            eff_pu_bx<=cur_bx;
+            eff_pu_by<=cur_by;
+            eff_pu_bw<=cur_bs;
+            eff_pu_bh<=cur_bs;
+        end else if (mvp_request) begin
             eff_pu_bx <= req_pu_bx;
             eff_pu_by <= req_pu_by;
             eff_pu_bw <= req_pu_bw;
@@ -1796,7 +1828,9 @@ module hevc_encoder_top #(
                                   q_hit_left ? left_col_refs[q_qy4] :
                                   q_hit_pu0 ? spu_cand_pu0_refs :
                                   q_hit_cur ? ctu_nbr_refs[q_qy4][q_qx4] : 2'd0;
-            assign nbr_idx0[gn_q*4 +: 4] = {3'b000,idx_pair[0]};
+            wire is_current=ibc_enabled && !q_hit_pu0 && idx_pair[1] &&
+                            info_nbr[gn_q][49:48]==2'b10;
+            assign nbr_idx0[gn_q*4 +: 4] = {is_current,2'b00,idx_pair[0]};
             assign nbr_idx1[gn_q*4 +: 4] = {3'b000,idx_pair[1]};
             assign info_nbr[gn_q] = (q_hit_above_cur || q_hit_above_nxt) ? q_rec_above :
                                     q_hit_tl   ? q_rec_tl   :
@@ -1850,10 +1884,13 @@ module hevc_encoder_top #(
     wire [7:0] mf_abs_x={mf_cx,mf_origin[1:0]};
     wire [7:0] mf_abs_y={mf_cy,mf_origin[3:2]};
     wire [MF_ADDR_W-1:0] mf_wr_addr = latched_wr_slot*MF_SIZE + mf_abs_y*MF_COLS + mf_abs_x;
+    wire mf_current=ibc_enabled && mf_refs[1] &&
+                    ctu_nbr_pred_l0[mf_y][mf_x] && !ctu_nbr_pred_l1[mf_y][mf_x];
     wire [83:0] mf_wr_data = {
         ctu_nbr_pred_l1[mf_y][mf_x], ref_long[2+mf_refs[1]], ref_pocs[32+mf_refs[1]*16 +: 16],
         ctu_nbr_mv_l1_x[mf_y][mf_x], ctu_nbr_mv_l1_y[mf_y][mf_x],
-        ctu_nbr_pred_l0[mf_y][mf_x], ref_long[mf_refs[0]],   ref_pocs[mf_refs[0]*16 +: 16],
+        ctu_nbr_pred_l0[mf_y][mf_x], mf_current || ref_long[mf_refs[0]],
+        mf_current ? gop_frame_poc : ref_pocs[mf_refs[0]*16 +: 16],
         ctu_nbr_mv_x[mf_y][mf_x],    ctu_nbr_mv_y[mf_y][mf_x]
     };
     wire mf_wr_en = (mf_remaining != 0) && !address_valid;
@@ -1936,7 +1973,7 @@ module hevc_encoder_top #(
         .clk                   (clk),
         .rst_n                 (rst_n),
         .valid_in              (predictor_valid),
-        .two_refs(two_refs),.alt0(alt0),.alt1(alt1),
+        .two_refs(two_refs),.append_current(ibc_enabled),.alt0(alt0),.alt1(alt1),
         .temporal_enable(use_tmvp && ctu_slice_type!=SLICE_I),
         .cur_poc(gop_frame_poc),.col_poc(pic_order[col_slot]),
         .ref_pocs(ref_pocs),.ref_long(ref_long),
@@ -2500,7 +2537,7 @@ module hevc_encoder_top #(
                             cell_mv1_y = cell_pu1 ? spu_best_pu1_mv1_y : md_cu_eff_mv_l1_y;
 
                             ctu_nbr_coded[ui][uj]   <= 1'b1;
-                            ctu_nbr_refs[ui][uj]    <= cell_pu1 ? spu_best_pu1_refs : md_cu_eff_refs;
+                            ctu_nbr_refs[ui][uj]    <= cell_pu1 ? pu1_refs : md_cu_eff_refs;
                             ctu_nbr_pred_l0[ui][uj] <= !md_eff_is_intra && (cell_dir != 2'd1);
                             ctu_nbr_pred_l1[ui][uj] <= !md_eff_is_intra && (cell_dir != 2'd0);
                             ctu_nbr_mv_x[ui][uj]    <= cell_mv0_x;
@@ -2510,7 +2547,7 @@ module hevc_encoder_top #(
 
                             if (uj[3:0] == 4'd15) begin
                                 cur_right_col_valid[ui]   <= 1'b1;
-                                cur_right_col_refs[ui]    <= cell_pu1 ? spu_best_pu1_refs : md_cu_eff_refs;
+                                cur_right_col_refs[ui]    <= cell_pu1 ? pu1_refs : md_cu_eff_refs;
                                 cur_right_col_pred_l0[ui] <= !md_eff_is_intra && (cell_dir != 2'd1);
                                 cur_right_col_pred_l1[ui] <= !md_eff_is_intra && (cell_dir != 2'd0);
                                 cur_right_col_mv_x[ui]    <= cell_mv0_x;
@@ -2661,11 +2698,11 @@ module hevc_encoder_top #(
                 map_update_comp_r      <= 2'd0;
                 map_update_pred_mode_r <= md_eff_is_intra;
                 map_update_qp_r        <= trig_deblock_qp;
-                map_update_mvx_r       <= {{4{md_cu_eff_mv_l0_x[11]}}, md_cu_eff_mv_l0_x};
-                map_update_mvy_r       <= {{4{md_cu_eff_mv_l0_y[11]}}, md_cu_eff_mv_l0_y};
+                map_update_mvx_r       <= leaf_ibc ? {{2{ibc_dx[11]}},ibc_dx,2'b00} : {{4{md_cu_eff_mv_l0_x[11]}}, md_cu_eff_mv_l0_x};
+                map_update_mvy_r       <= leaf_ibc ? {{2{ibc_dy[11]}},ibc_dy,2'b00} : {{4{md_cu_eff_mv_l0_y[11]}}, md_cu_eff_mv_l0_y};
                 map_update_mvx_l1_r    <= {{4{md_cu_eff_mv_l1_x[11]}}, md_cu_eff_mv_l1_x};
                 map_update_mvy_l1_r    <= {{4{md_cu_eff_mv_l1_y[11]}}, md_cu_eff_mv_l1_y};
-                map_update_ref_l0_r    <= (md_eff_is_intra || (md_cu_eff_inter_dir != 2'd1)) ? {1'b0,ref_l0[md_cu_eff_refs[0]*3 +: 3]} : 4'b1000;
+                map_update_ref_l0_r    <= leaf_ibc ? 4'd9 : (md_eff_is_intra || (md_cu_eff_inter_dir != 2'd1)) ? {1'b0,ref_l0[md_cu_eff_refs[0]*3 +: 3]} : 4'b1000;
                 map_update_ref_l1_r    <= (!md_eff_is_intra && (md_cu_eff_inter_dir != 2'd0)) ? {1'b0,ref_l1[md_cu_eff_refs[1]*3 +: 3]} : 4'b1000;
                 map_update_bi_pred_r   <= !md_eff_is_intra && (md_cu_eff_inter_dir == 2'd2);
                 map_update_cbf_r       <= 1'b0;
@@ -2788,7 +2825,10 @@ module hevc_encoder_top #(
         .inter_best_mv_x  (spu_wins_md ? spu_best_pu0_mv0_x : p2n_amvp_mv0_x),
         .inter_best_mv_y  (spu_wins_md ? spu_best_pu0_mv0_y : p2n_amvp_mv0_y),
         
-        .merge_cand_valid     (merge_valid_bus),
+        // With currPic, temporal MC can legitimately return no candidates.
+        // Do not let the legacy SAD fallback resurrect a rejected 2Nx2N
+        // merge using the last sub-PU's neighbour query.
+        .merge_cand_valid    (ibc_enabled ? 5'b0 : merge_valid_bus),
         .merge_cand_mv_x_flat (merge_mv_x_flat),
         .merge_cand_mv_y_flat (merge_mv_y_flat),
         .mc_merge_valid       (!spu_wins_md && p2n_mrg_valid),
@@ -3334,8 +3374,10 @@ module hevc_encoder_top #(
         .clk(clk),.rst_n(rst_n),.load(core_in_valid && core_in_ready && (tq_enabled || pcm_enabled)),
         .wr_bank(orig_wr_bank),.rd_bank(orig_rd_bank),.wr_addr(orig_write_ptr),
         .y_in(core_in_pixel_y),.u_in(core_in_pixel_u),.v_in(core_in_pixel_v),
-        .request(policy_enable && leaf_cu_start && tq_cu_idle && (md_mode_valid || md_result_latched)),
-        .accept(trigger_leaf_cu),.exact(exact_picture),.allow_bypass(tq_enabled),.allow_pcm(pcm_enabled),
+        // A winning zero-residual copy already preserves every sample.
+        // Resolve it before committing to a raw PCM replay.
+        .request(policy_enable && ibc_decided && leaf_cu_start && tq_cu_idle && (md_mode_valid || md_result_latched)),
+        .accept(trigger_leaf_cu),.exact(exact_picture),.allow_bypass(tq_enabled),.allow_pcm(pcm_enabled && !(ibc_win && ibc_exact)),
         .x0(cu_x),.y0(cu_y),.size(cu_size),.qp(ctu_eff_qp),.lambda(md_lambda_mode_q8),
         .decided(policy_decided),.use_pcm(policy_pcm),.use_bypass(policy_bypass),
         .valid(pcm_recon),.last(pcm_last),.pel(pcm_pixel),.x(pcm_x),.y(pcm_y),.comp(pcm_comp)
@@ -3576,14 +3618,14 @@ module hevc_encoder_top #(
     wire       recon_rd_y = (recon_out_valid && (recon_out_comp == 2'd0)) || rqt_flush_out_valid;
     wire       recon_rd_u = recon_out_valid && (recon_out_comp == 2'd1);
     wire       recon_rd_v = recon_out_valid && (recon_out_comp == 2'd2);
-    wire [5:0] orig_y_rd_x = pcm_recon ? pcm_x : rqt_flush_out_valid ? rqt_flush_out_x :
+    wire [5:0] orig_y_rd_x = ibc_orig_read ? ibc_orig_x : pcm_recon ? pcm_x : rqt_flush_out_valid ? rqt_flush_out_x :
                              (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_x[5:0] : orig_res_rd_x;
-    wire [5:0] orig_y_rd_y = pcm_recon ? pcm_y : rqt_flush_out_valid ? rqt_flush_out_y :
+    wire [5:0] orig_y_rd_y = ibc_orig_read ? ibc_orig_y : pcm_recon ? pcm_y : rqt_flush_out_valid ? rqt_flush_out_y :
                              (recon_out_valid && (recon_out_comp == 2'd0)) ? recon_out_y[5:0] : orig_res_rd_y;
-    wire [5:0] orig_u_rd_x = pcm_recon ? pcm_x[5:0] : recon_rd_u ? recon_out_x[5:0] : orig_res_rd_x[5:0];
-    wire [5:0] orig_u_rd_y = pcm_recon ? pcm_y[5:0] : recon_rd_u ? recon_out_y[5:0] : orig_res_rd_y[5:0];
-    wire [5:0] orig_v_rd_x = pcm_recon ? pcm_x[5:0] : recon_rd_v ? recon_out_x[5:0] : orig_res_rd_x[5:0];
-    wire [5:0] orig_v_rd_y = pcm_recon ? pcm_y[5:0] : recon_rd_v ? recon_out_y[5:0] : orig_res_rd_y[5:0];
+    wire [5:0] orig_u_rd_x = ibc_orig_read ? ibc_orig_x : pcm_recon ? pcm_x[5:0] : recon_rd_u ? recon_out_x[5:0] : orig_res_rd_x[5:0];
+    wire [5:0] orig_u_rd_y = ibc_orig_read ? ibc_orig_y : pcm_recon ? pcm_y[5:0] : recon_rd_u ? recon_out_y[5:0] : orig_res_rd_y[5:0];
+    wire [5:0] orig_v_rd_x = ibc_orig_read ? ibc_orig_x : pcm_recon ? pcm_x[5:0] : recon_rd_v ? recon_out_x[5:0] : orig_res_rd_x[5:0];
+    wire [5:0] orig_v_rd_y = ibc_orig_read ? ibc_orig_y : pcm_recon ? pcm_y[5:0] : recon_rd_v ? recon_out_y[5:0] : orig_res_rd_y[5:0];
 
     reg [PIXEL_WIDTH-1:0] orig_y_data_q, orig_u_data_q, orig_v_data_q;
     reg [PIXEL_WIDTH-1:0] rmd_orig_u_data_q, rmd_orig_v_data_q;
@@ -5354,11 +5396,11 @@ module hevc_encoder_top #(
         ? clip_sample(($signed({{9{mc_bi_l0_q[15]}}, mc_bi_l0_q}) + $signed({{9{interm_val_l0[15]}}, interm_val_l0}) + (mc_round <<< 1)) >>> (headroom + 1))
         : clip_sample(($signed({{9{interm_val_l0[15]}}, interm_val_l0}) + mc_round) >>> headroom);
 
-    assign inter_pred_valid = subpel_valid_l0 && !(mc_needs_two_pass && !mc_pass);
-    assign inter_pred_pixel = pred_inter_val;
-    assign inter_out_x      = {4'd0, win_x_s2 + mc_sub_off_x};
-    assign inter_out_y      = {4'd0, win_y_s2 + mc_sub_off_y};
-    assign inter_out_last   = win_last_s2 && !mc_has_sub1_pending;
+    assign inter_pred_valid = latched_ibc ? ibc_out_valid : subpel_valid_l0 && !(mc_needs_two_pass && !mc_pass);
+    assign inter_pred_pixel = latched_ibc ? {{(PIXEL_WIDTH-10){1'b0}},ibc_out_pixel} : pred_inter_val;
+    assign inter_out_x      = latched_ibc ? {5'd0,ibc_out_x} : {4'd0, win_x_s2 + mc_sub_off_x};
+    assign inter_out_y      = latched_ibc ? {5'd0,ibc_out_y} : {4'd0, win_y_s2 + mc_sub_off_y};
+    assign inter_out_last   = latched_ibc ? ibc_out_last : win_last_s2 && !mc_has_sub1_pending;
 
     // Combinatorial sub-PU partition split check on incoming tu_x/tu_y/tu_comp/tu_size_log2
     wire [6:0] mc_tu_n_w     = (7'd1 << tu_size_log2);
@@ -5406,7 +5448,10 @@ module hevc_encoder_top #(
                 mc_frac_x_r <= mc_frac_x;
                 mc_frac_y_r <= mc_frac_y;
             end
-            if (tu_valid && tu_ready_signal && !latched_cu_is_intra) begin
+            if (latched_ibc) begin
+                if (tu_valid && tu_ready_signal) inter_p2s_active<=1'b1;
+                else if (ibc_out_valid && ibc_out_last) inter_p2s_active<=1'b0;
+            end else if (tu_valid && tu_ready_signal && !latched_cu_is_intra) begin
                 mc_pass          <= 1'b0;
                 mc_fetch_prep    <= 1'b1;
                 inter_p2s_active <= 1'b1;
@@ -6229,7 +6274,8 @@ module hevc_encoder_top #(
         end
     end
 
-    recon_unit #(.PIXEL_WIDTH(PIXEL_WIDTH)) u_recon_unit (
+    recon_unit #(.PIXEL_WIDTH(PIXEL_WIDTH),
+                 .REGISTER_PRED_WR(EXTENDED_PROFILE_EN)) u_recon_unit (
         .depth_code(depth_code),
         .clk              (clk),
         .rst_n            (rst_n),
@@ -6657,16 +6703,65 @@ module hevc_encoder_top #(
             .ready(ready),.query(query),.query_samples(original),.result_valid(result_valid),
             .hit(hit),.ref_x(ref_x),.ref_y(ref_y)
         );
+
+        // The probe hands the surface port to the PU trial only after
+        // its response is consumed. Ownership holds through CU acceptance.
+        wire probe_done,probe_req,probe_ready,trial_req,trial_ready;
+        wire [11:0] probe_ctu,trial_ctu;
+        wire [3:0] probe_x,probe_y,trial_x,trial_y;
+        wire [1:0] trial_comp;
+        assign ibc_req_valid=probe_done ? trial_req : probe_req;
+        assign ibc_rsp_ready=probe_done ? trial_ready : probe_ready;
+        assign req_ctu=probe_done ? trial_ctu : probe_ctu;
+        assign req_x=probe_done ? trial_x : probe_x;
+        assign req_y=probe_done ? trial_y : probe_y;
+
+        wire predictor_ready;
+        wire signed [15:0] pred_x,pred_y;
+        ibc_amvp u_ibc_amvp (
+            .clk(clk),.rst_n(rst_n),.start(ibc_query_pipe[2]),
+            .l0(query_l0),.l1(query_l1),.idx0(query_idx0),.idx1(query_idx1),
+            .x0(query_x0),.y0(query_y0),.x1(query_x1),.y1(query_y1),
+            .ref_long(ref_long),.temporal_enable(use_tmvp && ctu_slice_type!=SLICE_I),
+            .no_backward(no_backward),.col_from_l0(col_from_l0),
+            .col_br(mf_br),.col_ctr(mf_ctr),.col_poc(pic_order[col_slot]),
+            .valid(predictor_ready),.pred_x(pred_x),.pred_y(pred_y)
+        );
+        reg [31:0] normal_cost;
+        always @(posedge clk) if(md_mode_valid) normal_cost<=md_best_rd_cost;
+
+        ibc_trial u_trial (
+            .clk(clk),.rst_n(rst_n),.enable(ibc_enabled),
+            .request(probe_done),.accept(trigger_leaf_cu),
+            .x({ctu_x,cu_x[5:0]}),.y({ctu_y,cu_y[5:0]}),
+            .width(active_w),.height(active_h),.cols(active_ctu_cols),.size(cu_size),
+            .xheads(xheads),.yheads(top_blocked),.chroma(active_format[1:0]),.ten_bit(depth_code==1),
+            .match(ibc_match),.candidate_x(ibc_candidate_x),.candidate_y(ibc_candidate_y),
+            .query(ibc_mv_request),.pred_valid(predictor_ready),.pred_x(pred_x),.pred_y(pred_y),
+            .lambda_q8(md_lambda_mode_q8),.normal_cost(normal_cost),
+            .decided(ibc_decided),.win(ibc_win),.exact_copy(ibc_exact),.dx(ibc_dx),.dy(ibc_dy),
+            .mvd_x(ibc_mvd_x),.mvd_y(ibc_mvd_y),
+            .req_valid(trial_req),.req_ready(req_ready && probe_done),.req_ctu(trial_ctu),
+            .req_comp(trial_comp),.req_x(trial_x),.req_y(trial_y),
+            .rsp_valid(ibc_rsp_valid && probe_done),.rsp_ready(trial_ready),.rsp_data(rsp_data),
+            .orig_read(ibc_orig_read),.orig_x(ibc_orig_x),.orig_y(ibc_orig_y),
+            .orig_y_q(orig_y_data_q[9:0]),.orig_u_q(orig_u_data_q[9:0]),.orig_v_q(orig_v_data_q[9:0]),
+            .tu_start(tu_valid && tu_ready_signal && latched_ibc),.tu_comp(tu_comp),
+            .tu_x(mc_tu_rel_x_w[4:0]),.tu_y(mc_tu_rel_y_w[4:0]),.tu_log2(tu_size_log2),
+            .out_valid(ibc_out_valid),.out_x(ibc_out_x),.out_y(ibc_out_y),
+            .out_last(ibc_out_last),.out_pixel(ibc_out_pixel)
+        );
+
         ibc_probe u_probe (
             .clk(clk),.rst_n(rst_n),.enable(ibc_enabled),.frame_start(ctu_frame_start),
             .start(leaf_cu_start && rqt_cu_ready && (md_mode_valid || md_result_latched)),
             .accept(trigger_leaf_cu),.x({ctu_x,cu_x[5:3]}),.y({ctu_y,cu_y[5:3]}),
-            .cols(active_ctu_cols),.samples(original),.done(ibc_decided),.match(ibc_match),
+            .cols(active_ctu_cols),.samples(original),.done(probe_done),.match(ibc_match),
             .candidate_x(ibc_candidate_x),.candidate_y(ibc_candidate_y),
             .query(query),.ready(ready),.result_valid(result_valid),.hit(hit),
             .ref_x(ref_x),.ref_y(ref_y),
-            .req_valid(ibc_req_valid),.req_ready(req_ready),.req_ctu(req_ctu),
-            .req_x(req_x),.req_y(req_y),.rsp_valid(ibc_rsp_valid),.rsp_ready(ibc_rsp_ready),
+            .req_valid(probe_req),.req_ready(req_ready && !probe_done),.req_ctu(probe_ctu),
+            .req_x(probe_x),.req_y(probe_y),.rsp_valid(ibc_rsp_valid && !probe_done),.rsp_ready(probe_ready),
             .rsp_data(rsp_data)
         );
         ibc_surface u_surface (
@@ -6677,7 +6772,7 @@ module hevc_encoder_top #(
             .pixel_valid(inloop_in_valid),.pixel_comp(inloop_in_comp),
             .pixel_x(inloop_in_x[5:0]),.pixel_y(inloop_in_y[5:0]),.pixel(inloop_in_pixel[9:0]),
             .req_valid(ibc_req_valid),.req_ready(req_ready),.req_ctu(req_ctu),
-            .req_comp(2'd0),.req_x(req_x),.req_y(req_y),.rsp_valid(ibc_rsp_valid),
+            .req_comp(probe_done ? trial_comp : 2'd0),.req_x(req_x),.req_y(req_y),.rsp_valid(ibc_rsp_valid),
             .rsp_ready(ibc_rsp_ready),.rsp_local(ibc_rsp_local),.rsp_data(rsp_data),
             .awvalid(ibc_awvalid),.awready(ibc_awready),.awaddr(ibc_awaddr),
             .wvalid(ibc_wvalid),.wready(ibc_wready),.wdata(ibc_wdata),
@@ -6689,6 +6784,21 @@ module hevc_encoder_top #(
         assign ibc_ctu_ready = 1;
         assign ibc_idle = 1;
         assign ibc_decided = 1;
+        assign ibc_win=0;
+        assign ibc_exact=0;
+        assign ibc_mv_request=0;
+        assign ibc_orig_read=0;
+        assign ibc_orig_x=0;
+        assign ibc_orig_y=0;
+        assign ibc_dx=0;
+        assign ibc_dy=0;
+        assign ibc_mvd_x=0;
+        assign ibc_mvd_y=0;
+        assign ibc_out_valid=0;
+        assign ibc_out_x=0;
+        assign ibc_out_y=0;
+        assign ibc_out_pixel=0;
+        assign ibc_out_last=0;
         assign ibc_match = 0;
         assign ibc_candidate_x = 0;
         assign ibc_candidate_y = 0;
@@ -8538,7 +8648,7 @@ module hevc_encoder_top #(
                 pend_cu_pu0_merge_idx  <= md_is_subpu ? spu_best_pu0_merge_idx : md_eff_merge_idx;
                 pend_cu_pu1_merge      <= spu_best_pu1_merge;
                 pend_cu_pu1_merge_idx  <= spu_best_pu1_merge_idx;
-                pend_cu_pu1_refs  <= spu_best_pu1_refs;
+                pend_cu_pu1_refs  <= pu1_refs;
                 pend_cu_pu1_inter_dir  <= spu_best_pu1_dir;
                 pend_cu_pu1_mvp_flag_l0<= spu_best_pu1_mvp0;
                 pend_cu_pu1_mvp_flag_l1<= spu_best_pu1_mvp1;
@@ -8549,7 +8659,7 @@ module hevc_encoder_top #(
                 pend_cu_is_last_in_ctu <= cu_is_last_in_ctu;
                 pend_cu_ctu_x          <= ctu_x;
                 pend_cu_ctu_y          <= ctu_y;
-                pend_cu_slice_type     <= ctu_slice_type;
+                pend_cu_slice_type     <= ibc_idr ? SLICE_P : ctu_slice_type;
                 pend_cu_bx             <= curr_cu_bx;
                 pend_cu_by             <= curr_cu_by;
                 pend_cu_bsize          <= curr_cu_bsize;
@@ -8584,7 +8694,7 @@ module hevc_encoder_top #(
                 cu_fifo_pu0_merge_idx[cu_fifo_wr_ptr]  <= md_is_subpu ? spu_best_pu0_merge_idx : md_eff_merge_idx;
                 cu_fifo_pu1_merge[cu_fifo_wr_ptr]      <= spu_best_pu1_merge;
                 cu_fifo_pu1_merge_idx[cu_fifo_wr_ptr]  <= spu_best_pu1_merge_idx;
-                cu_fifo_pu1_refs[cu_fifo_wr_ptr]  <= spu_best_pu1_refs;
+                cu_fifo_pu1_refs[cu_fifo_wr_ptr]  <= pu1_refs;
                 cu_fifo_pu1_inter_dir[cu_fifo_wr_ptr]  <= spu_best_pu1_dir;
                 cu_fifo_pu1_mvp_flag_l0[cu_fifo_wr_ptr]<= spu_best_pu1_mvp0;
                 cu_fifo_pu1_mvp_flag_l1[cu_fifo_wr_ptr]<= spu_best_pu1_mvp1;
@@ -8597,7 +8707,7 @@ module hevc_encoder_top #(
                 cu_fifo_dqp_val[cu_fifo_wr_ptr]        <= 7'sd0;
                 cu_fifo_ctu_x[cu_fifo_wr_ptr]          <= ctu_x;
                 cu_fifo_ctu_y[cu_fifo_wr_ptr]          <= ctu_y;
-                cu_fifo_slice_type[cu_fifo_wr_ptr]     <= ctu_slice_type;
+                cu_fifo_slice_type[cu_fifo_wr_ptr]     <= ibc_idr ? SLICE_P : ctu_slice_type;
                 cu_fifo_coeff_bank[cu_fifo_wr_ptr]     <= 1'b0;
                 cu_fifo_uses_bank[cu_fifo_wr_ptr]      <= 1'b0;
                 cu_fifo_cu_l2[cu_fifo_wr_ptr]          <= next_trigger_cu_l2;
@@ -9399,6 +9509,8 @@ module hevc_encoder_top #(
     wire signed [11:0] cabac_in_cu_mvd_l1_y  = cabac_pu_idx ? cabac_cu_pu1_mvd_l1_y  : ((cabac_state == CABAC_IDLE) ? cu_fifo_mvd_l1_y[cu_fifo_rd_ptr]      : cabac_cu_mvd_l1_y);
     wire               cabac_in_cu_any_cbf   = (cabac_state == CABAC_IDLE) ? cu_fifo_any_cbf[cu_fifo_rd_ptr]     : cabac_cu_any_cbf;
     wire [1:0] cabac_in_slice_type   = (cabac_state == CABAC_IDLE) ? cu_fifo_slice_type[cu_fifo_rd_ptr]  : cabac_cu_slice_type;
+    wire cabac_curr_pic=ibc_enabled && cabac_in_inter_dir==0 && cabac_in_refs[1];
+    wire [2:0] curr_pic_idx=ibc_idr ? 0 : two_refs ? 2 : 1;
 
     cabac_enc_top #(
         .PIXEL_WIDTH(PIXEL_WIDTH),
@@ -9418,7 +9530,7 @@ module hevc_encoder_top #(
         .cabac_record_overflow(cabac_record_overflow),
         .ctu_read_limit_error(ctu_read_limit_error),
         .slice_init       (gop_frame_start),
-        .slice_type       (gop_frame_slice_type),
+        .slice_type       (syntax_slice_type),
         
         .cu_req           (wire_cu_req),
         .cu_done          (cabac_cu_done),
@@ -9459,7 +9571,8 @@ module hevc_encoder_top #(
         .mvd_l1_zero_flag (eff_mvd_l1_zero),
         .inter_dir        (cabac_in_inter_dir),
         .two_refs(two_refs),
-        .ref_idx_l0       ({2'b00,cabac_in_refs[0]}),
+        .append_current(ibc_enabled && !ibc_idr),
+        .ref_idx_l0       (cabac_curr_pic ? curr_pic_idx : {2'b00,cabac_in_refs[0]}),
         .mvp_flag_l0      (cabac_in_mvp_flag_l0),
         .mvd_l0_x         (cabac_in_cu_mvd_x),
         .mvd_l0_y         (cabac_in_cu_mvd_y),

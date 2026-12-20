@@ -950,9 +950,22 @@ module tb_b_frame_encoder;
         end
     end
 
+    // Optional backend trace, in decoder order (after delayed SAO).
+    always @(posedge clk) if (rst_n && $test$plusargs("TRACE_BINS")) begin
+        if (uut.u_cabac_enc_top.be_skid_pop)
+            $display("BIN %0d %s %0d %0d",uut.gop_frame_poc,
+                uut.u_cabac_enc_top.be_is_ep ? "E" : "C",
+                uut.u_cabac_enc_top.be_bin_value,uut.u_cabac_enc_top.be_ctx_id);
+        if (uut.u_cabac_enc_top.eff_trm_valid)
+            $display("BIN %0d T %0d 0",uut.gop_frame_poc,uut.u_cabac_enc_top.eff_trm_val);
+    end
+
     // Reconstruct address and component indices independently of the DUT.
     // The reference planes above sample the committed, pre-filter stream.
     integer copy_writes, copy_reads, copy_local, copy_matches, copy_frames;
+    integer copy_i,copy_p,copy_b,copy_odd,copy_far,copy_weighted;
+    reg copy_map;
+    reg signed [15:0] copy_mvx,copy_mvy;
     integer copy_word, copy_ctu, copy_plane, copy_lane, copy_x, copy_y;
     integer copy_offset, copy_pitch, copy_expected, copy_limit;
     reg [15:0] copy_sample;
@@ -962,6 +975,8 @@ module tb_b_frame_encoder;
             copy_reads <= 0;
             copy_local <= 0;
             copy_matches <= 0;
+            copy_i<=0;copy_p<=0;copy_b<=0;copy_odd<=0;copy_far<=0;copy_weighted<=0;
+            copy_map<=0;
             copy_frames <= 0;
         end else begin
             copy_limit = 16*(act_pixels_y + 2*act_pixels_c) + act_total_ctus*(EXTENDED ? 589824 : 294912);
@@ -981,6 +996,50 @@ module tb_b_frame_encoder;
             if (uut.ibc_rsp_valid && uut.ibc_rsp_ready && uut.ibc_rsp_local)
                 copy_local <= copy_local+1;
             if (uut.trigger_leaf_cu && uut.ibc_match) copy_matches <= copy_matches+1;
+            if (copy_map && (!uut.map_update_valid_r || uut.map_update_ref_l0_r!==4'd9 ||
+                uut.map_update_ref_l1_r!==4'd8 || uut.map_update_mvx_r!==copy_mvx ||
+                uut.map_update_mvy_r!==copy_mvy)) $fatal(1,"IBC motion identity or precision");
+            copy_map<=uut.trigger_leaf_cu && uut.leaf_ibc;
+            if (act_format[6] && uut.trigger_leaf_cu && uut.md_eff_merge_flag &&
+                !uut.md_is_cu64_skip && !uut.md_is_subpu && !uut.p2n_mrg_valid)
+                $fatal(1,"rejected 2Nx2N temporal merge selected");
+            if ($test$plusargs("TRACE_IBC") && uut.trigger_leaf_cu && !uut.md_eff_is_intra)
+                $display("PU poc=%0d x=%0d y=%0d n=%0d part=%0d dir=%0d refs=%0d merge=%0d mi=%0d mv=%0d,%0d mvd=%0d,%0d mvp=%b",
+                    uut.gop_frame_poc,{uut.ctu_x,uut.cu_x[5:0]},{uut.ctu_y,uut.cu_y[5:0]},uut.cu_size,
+                    uut.md_eff_part_mode,uut.md_cu_eff_inter_dir,uut.md_cu_eff_refs,uut.md_eff_merge_flag,
+                    uut.md_eff_merge_idx,$signed(uut.md_cu_eff_mv_l0_x),$signed(uut.md_cu_eff_mv_l0_y),
+                    $signed(uut.md_cu_eff_mvd_l0_x),$signed(uut.md_cu_eff_mvd_l0_y),uut.md_cu_eff_mvp_l0);
+`ifdef EXTENDED_PROFILE
+            if (uut.trigger_leaf_cu && act_format[6] && $test$plusargs("TRACE_IBC_COST"))
+                $display("TRIAL pos=%0d,%0d n=%0d hit=%b legal=%b d=%0d,%0d sad=%0d price=%0d normal=%0d win=%b pcm=%b",
+                    {uut.ctu_x,uut.cu_x[5:0]},{uut.ctu_y,uut.cu_y[5:0]},uut.cu_size,uut.ibc_match,
+                    uut.current_picture.u_trial.legal,$signed(uut.ibc_dx),$signed(uut.ibc_dy),
+                    uut.current_picture.u_trial.sad,uut.current_picture.u_trial.total,
+                    uut.current_picture.u_trial.normal,uut.ibc_win,uut.leaf_pcm);
+`endif
+            if (uut.trigger_leaf_cu && uut.leaf_ibc) begin
+                if (!act_format[6] || uut.md_eff_is_intra || uut.md_eff_skip_flag ||
+                    uut.md_eff_merge_flag || uut.md_eff_part_mode!=0 || uut.md_cu_eff_inter_dir!=0)
+                    $fatal(1,"invalid IBC selection");
+                case (uut.gop_frame_slice_type)
+                    2: copy_i<=copy_i+1;
+                    1: copy_p<=copy_p+1;
+                    0: copy_b<=copy_b+1;
+                endcase
+                copy_mvx<=$signed(uut.ibc_dx)*4;
+                copy_mvy<=$signed(uut.ibc_dy)*4;
+                if (uut.wp_active) copy_weighted<=copy_weighted+1;
+                if (act_format[1:0]==1 && (uut.ibc_dx[0] || uut.ibc_dy[0])) copy_odd<=copy_odd+1;
+                if ($signed(uut.ibc_dx)<-512 || $signed(uut.ibc_dx)>511 ||
+                    $signed(uut.ibc_dy)<-512 || $signed(uut.ibc_dy)>511) copy_far<=copy_far+1;
+                if ($test$plusargs("TRACE_IBC"))
+                    $display("COPY poc=%0d x=%0d y=%0d n=%0d dx=%0d dy=%0d ex=%0d ey=%0d",
+                        uut.gop_frame_poc,{uut.ctu_x,uut.cu_x[5:0]},{uut.ctu_y,uut.cu_y[5:0]},
+                        uut.cu_size,$signed(uut.ibc_dx),$signed(uut.ibc_dy),
+                        $signed(uut.ibc_mvd_x),$signed(uut.ibc_mvd_y));
+            end
+            if (uut.latched_ibc && (uut.mc_fetch_start || uut.mc_fetch_prep))
+                $fatal(1,"temporal MC request on currPic");
             if (w_active && axi_wvalid && axi_wready && waddr_reg>=copy_limit) begin
                 if (!act_format[6] || axi_wstrb!==32'hffffffff || !axi_wlast || !uut.ibc_wvalid)
                     $fatal(1,"unexpected IBC W");
@@ -1257,6 +1316,8 @@ module tb_b_frame_encoder;
             if (act_format[7:6]!=0) $display("SCC palette_flags=%0d",palette_flag_count);
             if (act_format[6]) $display("IBC surface writes=%0d reads=%0d local=%0d matches=%0d",
                                         copy_writes,copy_reads,copy_local,copy_matches);
+            if (act_format[6]) $display("IBC selected idr=%0d p=%0d b=%0d odd420=%0d far=%0d weighted=%0d",
+                copy_i,copy_p,copy_b,copy_odd,copy_far,copy_weighted);
             if (act_format[5]) begin
                 $display("CCP cb=%0d cr=%0d zero_cb=%0d zero_cr=%0d fix_cb=%0d fix_cr=%0d intra=%0d inter=%0d pos=%0d neg=%0d off=%0d inverse=%0d",
                     ccp_cb,ccp_cr,ccp_zero_cb,ccp_zero_cr,ccp_fix_cb,ccp_fix_cr,ccp_intra,ccp_inter,

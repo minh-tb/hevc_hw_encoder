@@ -469,33 +469,55 @@ module slice_controller #(
                     hdr_next_step=tmvp_en ? 17 : weighted ? 21 : 7;
                 end
                 if (latched_ibc_en) begin
-                    hdr_next_step = 29;
-                    hdr_next_nbits = !two_refs ? 1 : latched_slice_type==SLICE_B ? 7 : 4;
-                    hdr_next_val = !two_refs ? 0 : latched_slice_type==SLICE_B ? 7'b1010010 : 4'b1010;
+                    // 8-8 and 8-9. L0 ends in currPic. L1 remains entirely
+                    // temporal, including B pictures with two references.
+                    if (is_idr) begin
+                        hdr_next_nbits = 1;
+                        hdr_next_val = 0;
+                    end else begin
+                        hdr_next_step = 29;
+                        if (latched_slice_type==SLICE_B) begin
+                            hdr_next_nbits = two_refs ? 7 : 5;
+                            hdr_next_val = two_refs ? 7'b1011010 : 5'b10101;
+                        end else begin
+                            hdr_next_nbits = 4;
+                            hdr_next_val = two_refs ? 4'b1011 : 4'b1010;
+                        end
+                    end
                 end
             end
             5'd29: begin
-                // 8.3.4 (8-9). Select temporal indices explicitly so currPic
-                // cannot replace the last active L0 entry. L1 retains its order.
-                // Hierarchical B has two used temporal pictures even at one active ref.
+                // Both list modification flags are zero. With more RPS
+                // candidates than active L0 slots, 8-9 substitutes currPic.
                 hdr_next_type = CMD_BITS;
-                hdr_next_nbits = two_refs ? 5 : (hierarchy && latched_slice_type==SLICE_B) ? 3 : 2;
-                hdr_next_val = two_refs ? 5'b10001 : (hierarchy && latched_slice_type==SLICE_B) ?
-                    3'b100 : 2'b10;
+                hdr_next_nbits = 1;
+                hdr_next_val = 0;
                 if (latched_slice_type==SLICE_B) begin
-                    hdr_next_nbits = hdr_next_nbits + (tmvp_en ? 3 : 2);
-                    hdr_next_val = tmvp_en ? {hdr_next_val[28:0],1'b0,latched_mvd_l1_zero,col_from_l0} :
-                        {hdr_next_val[29:0],1'b0,latched_mvd_l1_zero};
+                    hdr_next_nbits = tmvp_en ? 4 : 3;
+                    hdr_next_val = tmvp_en ? {30'b0,latched_mvd_l1_zero,col_from_l0} :
+                                              {31'b0,latched_mvd_l1_zero};
                 end
-                hdr_next_step = two_refs && tmvp_en ? 17 : weighted ? 21 : 7;
+                hdr_next_step = tmvp_en && (latched_slice_type!=SLICE_B || col_from_l0 || two_refs) ?
+                                17 : weighted ? 21 : 7;
             end
             5'd17: begin // collocated_ref_idx=0
                 hdr_next_type=CMD_UE;
                 hdr_next_val=0;
                 hdr_next_step=weighted ? 21 : 7;
             end
-            5'd21: begin hdr_next_type=CMD_UE; hdr_next_val=6; hdr_next_step=mono ? 23 : 22; end
-            5'd22: begin hdr_next_type=CMD_SE; hdr_next_val=0; end
+            // 7.3.6.3. A currPic-only weighted P slice carries the denominators
+            // but no luma/chroma flags or values. Otherwise two_refs counts
+            // only the temporal entries in each list.
+            5'd21: begin
+                hdr_next_type=CMD_UE;
+                hdr_next_val=6;
+                hdr_next_step=!mono ? 22 : (latched_ibc_en && is_idr) ? 7 : 23;
+            end
+            5'd22: begin
+                hdr_next_type=CMD_SE;
+                hdr_next_val=0;
+                hdr_next_step=(latched_ibc_en && is_idr) ? 7 : 23;
+            end
             5'd23: begin // luma flags followed by chroma flags for this list
                 hdr_next_type=CMD_BITS;
                 hdr_next_nbits=mono ? (two_refs ? 2 : 1) : (two_refs ? 4 : 2);
@@ -587,7 +609,7 @@ module slice_controller #(
             S_AUD_SEND:  if (psw_aud_done) next_state = S_AUD_WAIT;
             S_AUD_WAIT: begin
                 if (wait_cnt == 3'd3 && nal_ready)
-                    next_state = (latched_slice_type == SLICE_I) ? S_VPS_START : S_NAL_START;
+                    next_state = (latched_slice_type == SLICE_I || (latched_ibc_en && is_idr)) ? S_VPS_START : S_NAL_START;
             end
             S_VPS_START: next_state = S_VPS_SEND;
             S_VPS_SEND:  if (psw_vps_done) next_state = S_VPS_WAIT;
@@ -697,7 +719,9 @@ module slice_controller #(
                     hdr_pack_done    <= 1'b0;
                     hdr_step         <= 5'd0;
                     if (frame_start) begin
-                        latched_slice_type  <= frame_slice_type;
+                        // 7.4.7.1 permits an IRAP P slice with currPic as its only reference.
+                        latched_slice_type <= (cfg_ibc_en === 1'b1 && frame_slice_type == SLICE_I &&
+                                               (nal_type==19 || nal_type==20)) ? SLICE_P : frame_slice_type;
                         latched_nal_type    <= nal_type;
                         latched_temporal_id <= temporal_id;
                         latched_poc         <= frame_poc;

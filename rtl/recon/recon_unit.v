@@ -39,7 +39,8 @@
 `include "parameter_pkg.vh"
 
 module recon_unit #(
-    parameter PIXEL_WIDTH = `PIXEL_WIDTH
+    parameter PIXEL_WIDTH = `PIXEL_WIDTH,
+    parameter REGISTER_PRED_WR = 0
 ) (
     input  wire [1:0]   depth_code,
     input  wire         clk,
@@ -103,11 +104,26 @@ module recon_unit #(
 `endif
 
     // Write Port (Prediction)
-    always @(posedge clk) begin
-        if (pred_valid) begin
-            pred_sram[{pred_y, pred_x}] <= pred_pixel;
+    // The v2 weighted blend and currPic select must not drive a RAM
+    // data pin in the same cycle. Capture the bank, position and strobe
+    // with the sample. The residual pipeline finishes after this write.
+    generate if (REGISTER_PRED_WR) begin : staged_prediction
+        reg valid_q;
+        reg [11:0] addr_q;
+        reg [PIXEL_WIDTH-1:0] data_q;
+        always @(posedge clk) begin
+            valid_q <= rst_n && pred_valid;
+            addr_q <= {pred_y, pred_x};
+            data_q <= pred_pixel;
+            if (valid_q)
+                pred_sram[addr_q] <= data_q;
         end
-    end
+    end else begin : direct_prediction
+        always @(posedge clk) begin
+            if (pred_valid)
+                pred_sram[{pred_y, pred_x}] <= pred_pixel;
+        end
+    end endgenerate
 
     // Always ready for prediction pixels
     assign pred_ready = 1'b1;

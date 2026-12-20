@@ -105,7 +105,7 @@ module cabac_enc_top #(
     input  wire        slice_is_b,
     input  wire        mvd_l1_zero_flag,
     input  wire [1:0]  inter_dir,
-    input wire two_refs,
+    input wire two_refs, append_current,
     input  wire [2:0]  ref_idx_l0,
     input  wire        mvp_flag_l0,
     input  wire signed [MVD_W-1:0] mvd_l0_x,
@@ -479,7 +479,7 @@ module cabac_enc_top #(
         .nxn_rem_mode              (nxn_rem_mode_w),
         
         // L0 prediction
-        .two_refs(two_refs),
+        .two_refs(two_refs),.append_current(append_current),
         .ref_idx_l0  (ref_idx_l0),
         .mvp_flag_l0 (mvp_flag_l0),
         .mvd_l0_x    (mvd_l0_x),

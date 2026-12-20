@@ -72,7 +72,7 @@ module boundary_strength (
     input  wire [5:0]   p_qp,
     input  wire         p_cbf_luma,      // coded block flag (luma)
     input  wire         p_cbf_chroma,
-    // Each reference is {inactive, physical_slot}. Slot 7 is legal.
+    // IDs 0..7 are temporal slots, 8 is unused, 9 is currPic (uni-L0).
     input  wire [3:0]   p_ref_idx_l0,   // reference index list 0
     input  wire [3:0]   p_ref_idx_l1,
     input  wire         p_bi_pred,       // 1=bi-prediction (both L0+L1 active)
@@ -151,7 +151,7 @@ module boundary_strength (
 
     // -----------------------------------------------------------------------
     // Step 3: Reference picture difference → BS=1
-    // Supports sentinel 3'd7 on unused list for uni-L0 vs uni-L1 edges
+    // Uni-L1 has an inactive L0 and an active temporal L1.
     // -----------------------------------------------------------------------
     wire p_has_l1 = p_bi_pred || ((p_ref_idx_l0[3]) && (!p_ref_idx_l1[3]));
     wire q_has_l1 = q_bi_pred || ((q_ref_idx_l0[3]) && (!q_ref_idx_l1[3]));

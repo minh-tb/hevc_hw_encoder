@@ -25,9 +25,9 @@ module tb_mono_slice #(parameter IBC=0);
                     sao=sao+1;
                 end
                 29: begin
-                    // Both temporal refs must remain selected. L1 is unmodified.
-                    if (!IBC || kind==2 || dut.hdr_bp_cmd_nbits!==(kind==0 ? 7 : 5) ||
-                        dut.hdr_bp_cmd_val!==(kind==0 ? 7'b1000101 : 5'b10001))
+                    // Append currPic only in L0. Preserve both L1 references.
+                    if (!IBC || kind==2 || dut.hdr_bp_cmd_nbits!==(kind==0 ? 3 : 1) ||
+                        dut.hdr_bp_cmd_val!==(kind==0 ? 3'b001 : 1'b0))
                         $fatal(1,"unexpected temporary list selection");
                     maps=maps+1;
                 end

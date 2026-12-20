@@ -80,7 +80,7 @@ module syntax_pred #(
     input  wire [19:0]           nxn_rem_mode,
 
     // L0 prediction
-    input wire two_refs,
+    input wire two_refs, append_current,
     input  wire [2:0]            ref_idx_l0,   // reference frame index (0..MAX_REF-1)
     input  wire                  mvp_flag_l0,  // AMVP candidate index (0 or 1)
     input  wire signed [MVD_W-1:0] mvd_l0_x,  // motion vector difference X
@@ -110,6 +110,11 @@ module syntax_pred #(
     // =========================================================================
     // Context constants (matching HM 18.0 TDecSbac / ContextModel3DBuffer mapping)
     // =========================================================================
+    // IDR P has one active slot. Other SCC P/B slices can have one
+    // or two temporal entries followed by the current picture in L0.
+    wire has_current = append_current === 1'b1;
+    wire multi_l0 = has_current || two_refs===1'b1 || MAX_REF>1;
+    wire pair_l0 = has_current ? !(two_refs===1'b1) : (two_refs===1'b1 || MAX_REF==2);
     localparam CTX_MERGE_FLAG     = 8'd6;   // merge_flag (6)
     localparam CTX_MERGE_IDX      = 8'd7;   // merge_idx bin 0 (7)
     localparam CTX_INTER_DIR_BASE = 8'd19;  // inter_dir (19..23)
@@ -576,7 +581,7 @@ module syntax_pred #(
                         if (in_emit_merge) begin
                             state <= S_MERGE_FLAG;
                         end else begin
-                            state <= slice_is_b ? (in_bipred_res ? S_INTER_DIR_B1 : S_INTER_DIR) : ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                            state <= slice_is_b ? (in_bipred_res ? S_INTER_DIR_B1 : S_INTER_DIR) : (multi_l0 ? S_REF0_BIN0 : S_MVD0_X_GT0);
                         end
                     end
                 end
@@ -585,7 +590,7 @@ module syntax_pred #(
             S_MERGE_FLAG: begin
                 if (bin_rdy) begin
                     if (is_merge_r) state <= S_MERGE_IDX0;
-                    else state <= is_b_r ? (bipred_res_r ? S_INTER_DIR_B1 : S_INTER_DIR) : ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                    else state <= is_b_r ? (bipred_res_r ? S_INTER_DIR_B1 : S_INTER_DIR) : (multi_l0 ? S_REF0_BIN0 : S_MVD0_X_GT0);
                 end
             end
 
@@ -606,19 +611,19 @@ module syntax_pred #(
             end
 
             S_INTER_DIR: begin
-                if (bin_rdy) state <= (inter_dir_r == 2'd2) ? ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0) : S_INTER_DIR_B1;
+                if (bin_rdy) state <= (inter_dir_r == 2'd2) ? (multi_l0 ? S_REF0_BIN0 : S_MVD0_X_GT0) : S_INTER_DIR_B1;
             end
 
             S_INTER_DIR_B1: begin
-                if (bin_rdy) state <= (inter_dir_r == 2'd1) ? ((two_refs===1'b1 || MAX_REF > 1) ? S_REF1_BIN0 : S_MVD1_X_GT0) : ((two_refs===1'b1 || MAX_REF > 1) ? S_REF0_BIN0 : S_MVD0_X_GT0);
+                if (bin_rdy) state <= (inter_dir_r == 2'd1) ? ((two_refs===1'b1 || MAX_REF > 1) ? S_REF1_BIN0 : S_MVD1_X_GT0) : (multi_l0 ? S_REF0_BIN0 : S_MVD0_X_GT0);
             end
             S_REF0_BIN0: begin
-                if (bin_rdy) state <= (ref_l0_r == 3'd0 || two_refs===1'b1 || MAX_REF==2) ? S_MVD0_X_GT0 : S_REF0_BIN1;
+                if (bin_rdy) state <= (ref_l0_r == 3'd0 || pair_l0) ? S_MVD0_X_GT0 : S_REF0_BIN1;
             end
 
             S_REF0_BIN1: begin
                 if (bin_rdy) begin
-                    if (ref_l0_r <= 3'd1) state <= S_MVD0_X_GT0;
+                    if (has_current || ref_l0_r <= 3'd1) state <= S_MVD0_X_GT0;
                     else begin
                         ref_ep_cnt    <= 3'd2;
                         ref_ep_refidx <= ref_l0_r;

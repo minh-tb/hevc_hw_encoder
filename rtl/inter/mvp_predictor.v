@@ -37,7 +37,7 @@ module mvp_predictor #(
     input  wire clk,
     input  wire rst_n,
     input  wire valid_in,
-    input wire two_refs,
+    input wire two_refs, append_current,
     output reg [63:0] alt0,alt1,
     input  wire temporal_enable, no_backward, col_from_l0,
     input  wire [15:0] cur_poc, col_poc,
@@ -97,6 +97,9 @@ module mvp_predictor #(
     // =========================================================================
     // X/Z-Safe Input Conditioning & Unpacking
     // =========================================================================
+    // The unused L1 index bit tags uni-L0 current-picture neighbours.
+    // The query expands this tag to bit 3 of the internal reference ID.
+    wire scc = append_current === 1'b1;
     wire               eff_slice_b    = (slice_is_b === 1'b1);
     wire               eff_same_poc   = (same_ref_poc_l0_l1 === 1'b1);
     wire [RIF_W-1:0]   eff_tgt_ref1   = (^target_ref_idx_l1 === 1'bx) ? {RIF_W{1'b0}} : target_ref_idx_l1;
@@ -344,6 +347,9 @@ module mvp_predictor #(
             td=$signed({1'b0,colpoc})-$signed({1'b0,entry[39:24]});
             tb=$signed({1'b0,poc})-$signed({1'b0,targetpoc});
             x=$signed(entry[23:12]); y=$signed(entry[11:0]);
+            if (scc && lt && entry[39:24]==colpoc) begin
+                x=x<<<2; y=y<<<2;
+            end
             if (!lt) begin x=scale_mv(x,td,tb); y=scale_mv(y,td,tb); end
             temporal_candidate=enable && entry[41] && entry[40]==lt ? {1'b1,x,y} : 33'd0;
         end
@@ -365,7 +371,7 @@ module mvp_predictor #(
         reg [1:0] source,sa,sb;
         reg [15:0] goal;
         reg [31:0] a,b;
-        reg va,vb,scaled_a,valid;
+        reg va,vb,scaled_a,valid,is_current;
         reg signed [15:0] vx,vy;
         reg signed [16:0] td,tb;
         begin
@@ -383,10 +389,13 @@ module mvp_predictor #(
                 endcase
                 list=target[1] ^ k[0];
                 source={list[0],(list ? idx1[i*RIF_W] : idx0[i*RIF_W])};
+                is_current=scc && !list && idx0[i*RIF_W+3];
                 valid=(list ? pred1[i] : pred0[i]) &&
-                    ((k<4 || (k>=8 && k<14)) ? pocs[16*source +: 16]==goal : lt[source]==lt[target]);
+                    ((k<4 || (k>=8 && k<14)) ? (!is_current && pocs[16*source +: 16]==goal) :
+                                               (is_current || lt[source])==lt[target]);
                 vx=list ? $signed(x1[i*MV_W +: MV_W]) : $signed(x0[i*MV_W +: MV_W]);
                 vy=list ? $signed(y1[i*MV_W +: MV_W]) : $signed(y0[i*MV_W +: MV_W]);
+                if (is_current) begin vx=vx<<<2; vy=vy<<<2; end
                 if (k==14 && !scaled_a && vb) begin a=b; sa=sb; va=1; vb=0; end
                 if (valid && k<8 && !va) begin a={vx,vy}; va=1; sa=source; end
                 if (valid && k>=8 && !vb && (k<14 || !scaled_a)) begin b={vx,vy}; vb=1; sb=source; end
@@ -473,11 +482,13 @@ module mvp_predictor #(
             wire list = issue[1] ^ (m%2 != 0);
             wire [1:0] source = {list,list ? ref1[POS][0] : ref0[POS][0]};
             wire usable = list ? has_l1[POS] : has_l0[POS];
-            assign exact_hit[m] = usable && ref_pocs[16*source +: 16]==goal;
-            assign compatible_hit[m] = usable && ref_long[source]==ref_long[target];
+            wire current = scc && ref0[POS][3];
+            assign exact_hit[m] = usable && (list || !current) && ref_pocs[16*source +: 16]==goal;
+            assign compatible_hit[m] = usable && (ref_long[source] || (!list && current))==ref_long[target];
             wire signed [15:0] x0=mvx0[POS], y0=mvy0[POS], x1=mvx1[POS], y1=mvy1[POS];
+            wire [31:0] mv0=current ? {x0[13:0],2'b00,y0[13:0],2'b00} : {x0,y0};
             assign motion[m] = (tag[0][1] ^ (m%2 != 0)) ?
-                {1'b1,ref1[POS][0],x1,y1} : {1'b0,ref0[POS][0],x0,y0};
+                {1'b1,ref1[POS][0],x1,y1} : {1'b0,ref0[POS][0],mv0};
         end
         wire [41:0] br = col_entry(col_br,issue[1],no_backward,col_from_l0);
         wire [41:0] ctr = col_entry(col_ctr,issue[1],no_backward,col_from_l0);
@@ -532,6 +543,7 @@ module mvp_predictor #(
                 (t_en && (!tag[0][1] || eff_slice_b) && col_r[41] && col_r[40]==lt_r);
         end
 
+        wire col_current=scc && col_sel[40] && col_sel[39:24]==col_poc;
         reg [15:0] src_poc, base_poc, dst_poc;
         reg signed [15:0] x2,y2;
         reg bypass2;
@@ -542,8 +554,10 @@ module mvp_predictor #(
                 base_poc <= tag[1][2] ? cur_poc : col_poc;
                 src_poc <= tag[1][2] ? ref_pocs[16*scaled_sel[33:32] +: 16] : col_sel[39:24];
                 dst_poc <= goal_sel;
-                x2 <= tag[1][2] ? scaled_sel[31:16] : {{4{col_sel[23]}},col_sel[23:12]};
-                y2 <= tag[1][2] ? scaled_sel[15:0] : {{4{col_sel[11]}},col_sel[11:0]};
+                x2 <= tag[1][2] ? scaled_sel[31:16] : col_current ?
+                      {{2{col_sel[23]}},col_sel[23:12],2'b00} : {{4{col_sel[23]}},col_sel[23:12]};
+                y2 <= tag[1][2] ? scaled_sel[15:0] : col_current ?
+                      {{2{col_sel[11]}},col_sel[11:0],2'b00} : {{4{col_sel[11]}},col_sel[11:0]};
                 bypass2 <= lt_sel;
             end
         end
@@ -877,7 +891,18 @@ module mvp_predictor #(
     reg signed [MV_W-1:0]  s1_mv1_y [0:N_MERGE-1];
     reg [RIF_W-1:0]        s1_ref1  [0:N_MERGE-1];
     reg [N_MERGE-1:0]      s1_v, s1_hl0, s1_hl1;
-    reg [2:0]              s1_cnt;
+    reg [2:0] s1_cnt;
+    // The temporal MC engine evaluates a contiguous prefix. Keep all
+    // original merge indices and stop at the first currPic entry. IBC
+    // itself is evaluated independently as an explicit uni-L0 candidate.
+    wire [N_MERGE-1:0] temporal_prefix;
+    reg [N_MERGE-1:0] s1_prefix;
+    genvar t;
+    generate for (t=0;t<N_MERGE;t=t+1) begin : merge_prefix
+        wire eligible=!(scc && mc_v[t] && mc_hl0[t] && mc0_r[t][3]);
+        if (t==0) assign temporal_prefix[t]=eligible;
+        else assign temporal_prefix[t]=temporal_prefix[t-1] && eligible;
+    end endgenerate
     reg                    s1_slice_b, s1_same_poc, s1_bipred_res;
 
     always @(posedge clk or negedge rst_n) begin : stage1_reg
@@ -916,7 +941,8 @@ module mvp_predictor #(
                 amvp_mv_l1_y_flat[MV_W*0 +: MV_W] <= amvp_l1_out0_y;
                 amvp_mv_l1_y_flat[MV_W*1 +: MV_W] <= amvp_l1_out1_y;
 
-                merge_valid <= mc_v;
+                merge_valid <= mc_v & temporal_prefix;
+                s1_prefix <= temporal_prefix;
                 for (i = 0; i < N_MERGE; i = i + 1) begin
                     // Legacy Stage-1 bus carries L0 MV (or L1 MV when candidate is L1-only)
                     merge_mv_x_flat[MV_W*i +: MV_W]  <= mc_lx[i];
@@ -1068,7 +1094,9 @@ module mvp_predictor #(
                     s2_ref0[i]=1;
                     s2_ref1[i]=s1_slice_b ? 1 : 0;
                 end
-                s2_v[i]=(i==final_cnt) || multi;
+                // In P slices the next zeroIdx would be currPic.
+                    s2_v[i]=((i==final_cnt) || multi) &&
+                            !(scc && !s1_slice_b && i>=final_cnt+2);
             end
             // Clause 8.5.3.2 isBipredRestriction: demote bi-pred candidates on 8x4/4x8 to Pred_L0
             if (s1_bipred_res && (s2_dir[i] == 2'd2)) begin
@@ -1095,7 +1123,7 @@ module mvp_predictor #(
         end else begin
             merge_valid_out <= valid_out;
             if (valid_out) begin
-                merge_valid_s2 <= s2_v;
+                merge_valid_s2 <= s2_v & s1_prefix;
                 for (i = 0; i < N_MERGE; i = i + 1) begin
                     merge_dir_s2_flat    [2*i +: 2]      <= s2_dir[i];
                     merge_mv_l0_x_s2_flat[MV_W*i +: MV_W]<= s2_mv0_x[i];

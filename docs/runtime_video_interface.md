@@ -54,7 +54,11 @@ Check `0x54[14]` for IBC and `0x54[15]` for Palette before setting the correspon
 
 Setting either bit selects profile ID 9. Use a Screen-Extended Main or Main 10 decoder for 4:2:0 without RDPCM. All other SCC formats require the Screen-Extended Main 4:4:4 family at the selected depth. For example, `0x55` enables IBC signaling and RDPCM on 10-bit 4:2:0. The SPS still describes 4:2:0 samples and the input packing is unchanged.
 
-[Stage 8C](phase8c_verification.md) covers the 78 accepted format bytes and 178 invalid STARTs. [Stage 8D](phase8d_verification.md) adds pre-filter IBC storage and candidate lookup. The encoder still uses temporal references for inter coding and sends zero for eligible Palette flags. Enabling IBC now requires the additional DDR reservation below.
+[Stage 8C](phase8c_verification.md) covers the 78 accepted format bytes and 178 invalid STARTs. [Stage 8D](phase8d_verification.md) adds pre-filter storage and candidate lookup. With IBC enabled, reserve the extra DDR space below before START. Palette flags remain zero at this stage.
+
+IBC uses explicit uni-L0 prediction for square 8×8, 16×16 and 32×32 CUs. An IDR picture carries a P slice with only the current picture in L0. In subsequent P and B slices, L0 ends with the current picture and L1 retains its temporal references. Weight tables and weighted prediction apply only to temporal references. Current-picture prediction reads committed samples before deblocking or SAO.
+
+The stream uses `use_integer_mv_flag = 0`. Temporal vectors retain quarter-sample precision. Current-picture differences use integer luma samples. An odd displacement on a subsampled axis uses four chroma taps. The complete footprint must stay inside the picture, tile and independent slice and satisfy the coding order and wavefront constraints. If the signed difference cannot fit the 12-bit syntax FIFO, the encoder discards that candidate.
 
 ## Monochrome
 
