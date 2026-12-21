@@ -469,7 +469,7 @@ module tb_b_frame_encoder;
         .cfg_sdh_en(TB_SDH_EN),
         .cfg_rdoq_en(TB_RDOQ_EN),
         .cfg_ts_en(TB_TS_EN),
-        .cfg_aq_en(TB_AQ_EN),
+        .cfg_aq_en(TB_AQ_EN || $test$plusargs("ENABLE_AQ")),
         .cfg_aq_strength(TB_AQ_STRENGTH),
         .cfg_slice_chroma_qp_en(TB_SLICE_CHROMA_QP_EN),
         .cfg_rqt_en(TB_RQT_EN),
@@ -543,6 +543,25 @@ module tb_b_frame_encoder;
     integer ccp_cb=0,ccp_cr=0,ccp_zero_cb=0,ccp_zero_cr=0,ccp_off=0;
     integer ccp_intra=0,ccp_inter=0,ccp_negative=0,ccp_positive=0;
     integer ccp_fix_cb=0,ccp_fix_cr=0,ccp_inverse=0,scale_ref,delta_ref;
+    // The mixed-edge fixture is one CTU per frame. Pair each attempted
+    // p0/q0 luma update with its owning CU in the external trace checker.
+    integer plt_frame=-1;
+    always @(posedge clk) if (rst_n && $test$plusargs("TRACE_PLT_EDGES")) begin
+        if (uut.ctu_frame_start) plt_frame<=plt_frame+1;
+        if (uut.trigger_leaf_cu)
+            $display("PLT_OWNER frame=%0d x=%0d y=%0d n=%0d palette=%0d intra=%0d protected=%0d",
+                plt_frame,uut.cu_x,uut.cu_y,uut.cu_size,uut.leaf_palette,
+                uut.md_eff_is_intra,uut.leaf_bypass || uut.leaf_pcm);
+        if (uut.u_inloop_filters.db_pix_wr_raw && uut.u_inloop_filters.db_pix_wr_ready &&
+            uut.u_inloop_filters.db_pix_wr_comp==0 && !uut.u_inloop_filters.db_pix_wr_neighbor &&
+            (uut.u_inloop_filters.u_deblock.write_cnt==0 || uut.u_inloop_filters.u_deblock.write_cnt==3))
+            $display("PLT_EDGE frame=%0d x=%0d y=%0d vert=%0d q=%0d bs=%0d write=%0d changed=%0d",
+                plt_frame,uut.u_inloop_filters.db_pix_wr_x,uut.u_inloop_filters.db_pix_wr_y,
+                uut.u_inloop_filters.db_pix_wr_is_vert,uut.u_inloop_filters.u_deblock.write_cnt==3,
+                uut.u_inloop_filters.u_deblock.latched_bs,uut.u_inloop_filters.db_pix_wr_valid,
+                uut.u_inloop_filters.db_pix_wr_data!=(uut.u_inloop_filters.u_deblock.write_cnt==3 ?
+                    uut.u_inloop_filters.u_deblock.px_q[0] : uut.u_inloop_filters.u_deblock.px_p[0]));
+    end
     integer palette_flag_count=0;
     integer palette_coded=0, palette_chosen=0;
     always @(posedge clk) if (rst_n) begin
@@ -556,6 +575,15 @@ module tb_b_frame_encoder;
                     uut.gop_frame_poc,{uut.ctu_x,uut.cu_x[5:0]},{uut.ctu_y,uut.cu_y[5:0]},
                     uut.cu_size,uut.palette_size,uut.palette_reuse_count,uut.palette_runs,
                     uut.palette_escapes,uut.leaf_bypass,uut.palette_sad);
+        end
+        if(uut.rqt_cu_fin_push && uut.latched_palette) begin
+            if(uut.rqt_leaf_emit_dqp !== (uut.rqt_cu_dqp_en && !uut.ctu_dqp_coded && uut.palette_escapes!=0))
+                $fatal(1,"Palette QP delta eligibility");
+        end
+        if(uut.palette_bin_valid && uut.palette_bin_ready && !uut.palette_bin_ep) begin
+            if(uut.palette_bin_ctx==16 && $test$plusargs("TRACE_PALETTE"))
+                $display("PLT_DQP bypass=%0d delta=%0d",uut.cabac_bypass,uut.cabac_cu_dqp_val);
+            if(uut.palette_bin_ctx==208) $fatal(1,"unconfigured chroma adjustment");
         end
         if(uut.palette_valid && (uut.pcm_recon || !uut.latched_palette))
             $fatal(1,"Palette replay ownership");

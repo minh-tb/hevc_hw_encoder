@@ -1,6 +1,6 @@
 //=============================================================================
 // ctx_model_store.v
-// HEVC CABAC Context Model Store — 186 Main10 or 201 extended contexts, 7 bits each
+// HEVC CABAC Context Model Store — 186 Main10 or 209 extended contexts, 7 bits each
 //
 // Mapped from HM source:
 //   TLibCommon/ContextModel.h       :: ContextModel class, m_ucState
@@ -188,9 +188,9 @@ module ctx_model_store #(
     // Context model state SRAM — N_CTX × 7-bit
     // (1,302 state bits; small enough to be registers, infers LUTRAM in FPGA targets)
     // =========================================================================
-    // SCM INIT_PALETTE_MODE_FLAG is 154 for I, P and B. Initialize it
+    // SCM initializes all Palette contexts to 154 for I, P and B
     // alongside slice_init and retain the 200-cycle extended startup.
-    localparam INIT_CYCLES = N_CTX == 201 ? 200 : N_CTX;
+    localparam INIT_CYCLES = N_CTX >= 200 ? 200 : N_CTX;
     reg [CTX_W-1:0] ctx_mem [0:N_CTX-1];
     // All contexts have retired when the delayed CTU termination is accepted.
     reg [CTX_W-1:0] row_ctx [0:N_CTX-1];

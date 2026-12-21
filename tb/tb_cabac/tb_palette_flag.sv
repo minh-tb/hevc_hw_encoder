@@ -14,8 +14,9 @@ module tb_palette_flag;
     reg [1:0] slice_type=0;
     wire init_busy;
     wire [6:0] rd_state;
-    ctx_model_store #(.N_CTX(201)) store(.qp_in(7'd22),.rd_ctx_id(8'd200),
-        .upd_ctx_id(8'd200),.*);
+    reg [7:0] ctx=200;
+    ctx_model_store #(.N_CTX(209)) store(.qp_in(7'd22),.rd_ctx_id(ctx),
+        .upd_ctx_id(ctx),.*);
     integer cycle=0,flags=0,stalls=0,prev_ctx,count,i,j;
     reg [9:0] stalled;
     reg held=0;
@@ -53,12 +54,21 @@ module tb_palette_flag;
         for (i=0;i<3;i=i+1) begin
             slice_type=i; slice_init=1; @(negedge clk); slice_init=0; count=0;
             while(init_busy) begin @(negedge clk); count=count+1; end
-            if(count!=200 || rd_state!==7'd1) $fatal(1,"init cycles=%0d state=%0d",count,rd_state);
-            upd_valid=1; upd_bin=0; @(negedge clk); upd_valid=0;
-            if(rd_state!==7'd0) $fatal(1,"LPS transition");
-            snapshot=1; @(negedge clk); snapshot=0; upd_valid=1;
-            @(negedge clk); upd_valid=0; if(rd_state!==7'd2) $fatal(1,"MPS transition");
-            restore=1; @(negedge clk); restore=0; if(rd_state!==0) $fatal(1,"row restore");
+            for (j=200;j<=208;j=j+1) begin
+                ctx=j; @(negedge clk);
+                if(count!=200 || rd_state!==7'd1) $fatal(1,"init cycles=%0d state=%0d",count,rd_state);
+                upd_valid=1; upd_bin=0; @(negedge clk); upd_valid=0;
+                if(rd_state!==7'd0) $fatal(1,"LPS transition");
+            end
+            snapshot=1; @(negedge clk); snapshot=0;
+            for (j=200;j<=208;j=j+1) begin
+                ctx=j; upd_valid=1; @(negedge clk); upd_valid=0;
+                if(rd_state!==7'd2) $fatal(1,"MPS transition");
+            end
+            restore=1; @(negedge clk); restore=0;
+            for (j=200;j<=208;j=j+1) begin
+                ctx=j; @(negedge clk); if(rd_state!==0) $fatal(1,"row restore %0d",j);
+            end
         end
         for(i=0;i<4;i=i+1) begin
             cu_depth=i;

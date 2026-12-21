@@ -26,6 +26,8 @@ def check(snapshot, reference=False, *, extended=False):
         raise ValueError("Incomplete or incorrect wrapper OOC run")
     if re.search(r"(?mi)^\s*(?:ERROR|CRITICAL WARNING):|multi-driven net|\[Device 21-9575\]", log):
         raise ValueError("Synthesis error, critical warning, multiple drivers or license rejection")
+    if re.search(r"\[Synth (?:8-11241|8-3848)\]", log):
+        raise ValueError("Undeclared or undriven synthesis net")
     for key, expected in (("WIDTH", 1920), ("HEIGHT", 1080)):
         value = re.search(rf"Parameter FRAME_{key} bound to:\s*(\d+)", log)
         if not value or int(value[1]) != expected:

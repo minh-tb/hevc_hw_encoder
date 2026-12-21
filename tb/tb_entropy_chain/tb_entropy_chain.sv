@@ -110,6 +110,7 @@ module tb_entropy_chain;
         .N_COEFF  (N_COEFF)
     ) dut (.ccp_present(1'b0),.ccp_alpha(4'd0),.rdpcm_enabled(1'b0),.rdpcm_mode(2'd0),.tq_bypass(1'b0),
         .palette_enabled(1'b0),.cu_palette(1'b0),.palette_bin_valid(1'b0),
+        .palette_bin_ep(1'b0),.palette_bin_ctx(8'd0),
         .palette_bin_value(1'b0),.palette_bin_ready(),
         .pcm_valid(1'b0),.pcm_raw(1'b0),.pcm_payload('0),.depth_code(2'd1),
         .picture_bins(),.arithmetic_restart(1'b0),.context_restart(1'b0),

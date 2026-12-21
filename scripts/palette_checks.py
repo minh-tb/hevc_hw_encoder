@@ -24,6 +24,94 @@ def cases():
     yield "tiles", 0x83, 128, 128, 2, 0x01010000
     yield "one_column", 0x84, 64, 128, 10, 0x100
     yield "wavefront", 0x85, 192, 128, 10, 0x100
+    for fmt in (0x80, 0x81, 0x83, 0x84, 0x85, 0x87):
+        yield f"escape_{fmt:02x}", fmt, 64, 64, 0, 0
+        yield f"bypass_{fmt:02x}", fmt, 64, 64, 1, 0
+    yield "runs_only", 0x80, 64, 64, 1, 0
+    yield "runs_wpp", 0x85, 192, 128, 10, 0x100
+    yield "runs_tiles", 0x83, 128, 128, 2, 0x01010000
+    yield "runs_independent", 0x84, 64, 128, 2, 1
+    yield "edge_temporal", 0x85, 64, 64, 0, 0
+    yield "edge_bypass", 0x85, 64, 64, 2, 0
+
+
+def edge_source(case, depth, folder, mono, chroma):
+    raw = array("B" if depth == 8 else "H")
+    for plane in range(1 if mono else 3):
+        scale = 2 if chroma == 1 and plane else 1
+        with (folder / f'in_{"yuv"[plane]}.hex').open("w") as out:
+            for frame in range(case.frames):
+                for y in range(0, case.height, scale):
+                    for x in range(0, case.width, scale):
+                        v = (116 + plane * 12) << (depth - 8)
+                        if case.frames > 1 and x < 32 and frame == 0:
+                            v -= 180
+                        if x >= 32:
+                            v += (3 << (depth - 8)) + (x - 32) + (y % 8)
+                            if x % 8 >= 4:
+                                v += (x * 71 + y * 53 + plane * 5) % 193 - 96
+                        raw.append(v)
+                        print(f"{v:03x}", file=out)
+    return raw
+
+
+def edge_counts(log):
+    from collections import Counter
+    owners = {}
+    for row in re.findall(r"^PLT_OWNER frame=(\d+) x=(\d+) y=(\d+) n=(\d+) palette=(\d+) intra=(\d+) protected=(\d+)$", log, re.M):
+        f, x, y, n, palette, intra, protected = map(int, row)
+        for j in range(y, y+n):
+            for i in range(x, x+n):
+                owners[f, i, j] = (palette, intra, protected)
+    counts = Counter()
+    for row in re.findall(r"^PLT_EDGE frame=(\d+) x=(\d+) y=(\d+) vert=(\d+) q=(\d+) bs=(\d+) write=(\d+) changed=(\d+)$", log, re.M):
+        f, x, y, vert, q, bs, write, changed = map(int, row)
+        side = 1-2*q
+        here = owners[f, x, y]
+        other = owners[f, x+vert*side, y+(1-vert)*side]
+        if here[0] == other[0]:
+            continue
+        if bs != 2 or write != int(not (here[0] or here[2])):
+            raise ValueError(f"invalid mixed boundary {row}, owners {here}/{other}")
+        adj = other if here[0] else here
+        label = "bypass" if adj[2] else "intra" if adj[1] else "inter"
+        counts[label] += 1
+        if changed:
+            counts["palette_masked" if here[0] else "adjacent_masked" if here[2] else "adjacent_filtered"] += 1
+    return dict(counts)
+
+
+def check_runs(log, name, rows, code, mode):
+    require(all(1 < size <= 64 and 0 <= reuse <= size and 1 < runs <= n*n and
+                bypass == int(bool(mode & 3)) and (not bypass or sad == 0)
+                for _, _, _, n, size, reuse, runs, _, bypass, sad in rows), f"{name} run descriptor")
+    levels = sum(row[7] for row in rows)
+    deltas = re.findall(r"^PLT_DQP bypass=(\d+) delta=(-?\d+)$", log, re.M)
+    if name == "runs_only":
+        require(not levels and not deltas, f"{name} delta without escapes")
+    elif name.startswith(("escape_", "bypass_")):
+        # Each 8x8 has three singleton pixels. Only (0,0) is co-sited
+        # with 4:2:0 chroma. In larger CUs the same colours repeat.
+        count = {0: 3, 1: 5, 3: 9}[code & 3]
+        require(levels and all(r[7] == (count if r[3] == 8 else 0) for r in rows),
+                f"{name} unexpected component escape count")
+        require(len(deltas) == 1 and int(deltas[0][0]) == mode and int(deltas[0][1]) != 0,
+                f"{name} missing nonzero QP delta {deltas}")
+        require(mode or sum(r[9] for r in rows), f"{name} lossy escape rounding inactive")
+    require(sum(r[5] for r in rows) > 0, f"{name} no predictor reuse")
+    return dict(selected=len(rows), reuse=sum(r[5] for r in rows),
+                pixels=sum(r[3]**2 for r in rows), bypass=sum(r[8] for r in rows),
+                runs=sum(r[6] for r in rows), levels=levels, qp_deltas=len(deltas),
+                escape_sad=sum(r[9] for r in rows))
+
+
+def check_edges(log, name, rows):
+    edges = edge_counts(log)
+    required = (("bypass", "palette_masked", "adjacent_masked") if name == "edge_bypass" else
+                ("intra", "inter", "palette_masked", "adjacent_filtered"))
+    require(all(edges.get(k, 0) for k in required), f"{name} missing mixed edges {edges}")
+    return dict(selected=len(rows), reuse=sum(r[5] for r in rows),
+                pixels=sum(r[3]**2 for r in rows), bypass=sum(r[8] for r in rows), edges=edges)
 
 
 def source(case, depth, folder, mono, chroma):
@@ -34,6 +122,10 @@ def source(case, depth, folder, mono, chroma):
             for y in range(0, case.height, scale):
                 for x in range(0, case.width, scale):
                     value = 25 + 47*((x//16 + y//16 + plane) % 4)
+                    if case.name.startswith(("escape_", "bypass_", "runs_")):
+                        value = 25 + 47*((x//4 + plane) % 3)
+                        if case.name != "runs_only" and (x % 8, y % 8) in ((0, 0), (3, 3), (6, 5)):
+                            value = 211 + x % 8 + plane
                     if case.name == "mixed" and x >= 32:
                         value = (x*5 + y*11 + plane*33) % 178 + 32
                     if case.name == "wavefront":
@@ -46,11 +138,16 @@ def source(case, depth, folder, mono, chroma):
     return raw
 
 
-def check_decisions(log, name, exact):
+def check_decisions(log, name, code, mode):
+    exact = (mode & 3) == 2
     pattern = (r"^PALETTE poc=(\d+) x=(\d+) y=(\d+) n=(\d+) entries=(\d+) reuse=(\d+) "
                r"runs=(\d+) escapes=(\d+) bypass=(\d+) sad=(\d+)$")
     rows = [tuple(map(int, m)) for m in re.findall(pattern, log, re.M)]
     require(rows and len(rows) == log.count("PALETTE poc="), f"{name} missing or malformed decisions")
+    if name.startswith(("escape_", "bypass_", "runs_")):
+        return check_runs(log, name, rows, code, mode)
+    if name.startswith("edge_"):
+        return check_edges(log, name, rows)
     require(all(n in (8, 16, 32) and size == 1 and reuse in (0, 1) and
                 runs == 1 and escapes == sad == 0 and bypass == exact
                 for _, _, _, n, size, reuse, runs, escapes, bypass, sad in rows),
@@ -71,13 +168,16 @@ def check_decisions(log, name, exact):
 
 def verify_case(sim, decoder, traced, root, setting):
     name, code, width, height, mode, layout = setting
-    case = Stream(name, width, height, 1, 22, mode=mode, layout=layout,
-                  extra=(*STALLS, "+TRACE_PALETTE", "+TRACE_BINS"))
+    edge = name.startswith("edge_")
+    extra = ("+TRACE_PLT_EDGES",) if edge else ("+ENABLE_AQ",) if name.startswith(
+        ("escape_", "bypass_", "runs_")) else ()
+    case = Stream(name, width, height, 2 if name == "edge_temporal" else 1, 27 if edge else 22,
+                  mode=mode, layout=layout, extra=(*STALLS, "+TRACE_PALETTE", "+TRACE_BINS", *extra))
     folder = root / name
-    row = encode(sim, decoder, folder, code, case, source=source)
+    row = encode(sim, decoder, folder, code, case, source=edge_source if edge else source)
     log = (folder / "rtl.log").read_text(errors="replace")
-    counts = check_decisions(log, name, case.exact)
-    require(counts["pixels"] == width*height//(2 if name == "mixed" else 1),
+    counts = check_decisions(log, name, code, mode)
+    require(counts["pixels"] == case.frames*width*height//(2 if name == "mixed" or edge else 1),
             f"{name} Palette coverage")
     selected, bins = check_trace(folder, traced, 10 if code & 4 else 8, log, "PLT")
     require(selected == counts["selected"], f"{name} CU count mismatch")

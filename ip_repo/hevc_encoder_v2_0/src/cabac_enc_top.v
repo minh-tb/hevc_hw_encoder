@@ -78,7 +78,8 @@ module cabac_enc_top #(
     input  wire [2:0]  cu_merge_idx,
     input  wire        cu_pred_intra,
     input  wire        palette_enabled, cu_palette,
-    input  wire        palette_bin_valid, palette_bin_value,
+    input  wire        palette_bin_valid, palette_bin_value, palette_bin_ep,
+    input  wire [7:0]            palette_bin_ctx,
     output wire        palette_bin_ready,
     input  wire [5:0]  cu_intra_mode,
     input  wire [2:0]  cu_chroma_pred_mode,
@@ -201,7 +202,7 @@ module cabac_enc_top #(
     wire [CTX_ID_W-1:0] upd_ctx_id;
     wire                 upd_bin;
 
-    ctx_model_store #(.CTX_ID_W(CTX_ID_W), .N_CTX(PIXEL_WIDTH > 10 ? 201 : 186)) u_ctx (
+    ctx_model_store #(.CTX_ID_W(CTX_ID_W), .N_CTX(PIXEL_WIDTH > 10 ? 209 : 186)) u_ctx (
         .clk        (clk),
         .rst_n      (rst_n),
         .snapshot(snapshot),.restore(restore),
@@ -588,12 +589,12 @@ module cabac_enc_top #(
     // CTU-delayed syntax, with SAO emitted before the corresponding bank.
     wire eff_ctu_sao_delay_en = (ctu_sao_delay_en === 1'b1);
     wire eff_ctu_bin_drain_en = (ctu_bin_drain_en === 1'b1);
-    wire palette_ep = palette_bin_valid===1'b1;
+    wire palette_present = palette_bin_valid===1'b1;
     assign palette_bin_ready = cu_bin_rdy;
-    wire cu_bin_valid = sc_bin_valid | sp_bin_valid | sf_bin_valid | palette_ep;
-    wire cu_bin_value = sc_bin_valid ? sc_bin_value : sp_bin_valid ? sp_bin_value : palette_ep ? palette_bin_value : sf_bin_value;
-    wire [CTX_ID_W-1:0] cu_bin_ctx_id = sc_bin_valid ? sc_ctx_id : sp_bin_valid ? sp_ctx_id : sf_ctx_id;
-    wire cu_bin_is_ep = sc_bin_valid ? sc_is_ep : sp_bin_valid ? sp_is_ep : palette_ep | sf_is_ep;
+    wire cu_bin_valid = sc_bin_valid | sp_bin_valid | sf_bin_valid | palette_present;
+    wire cu_bin_value = sc_bin_valid ? sc_bin_value : sp_bin_valid ? sp_bin_value : palette_present ? palette_bin_value : sf_bin_value;
+    wire [CTX_ID_W-1:0] cu_bin_ctx_id = sc_bin_valid ? sc_ctx_id : sp_bin_valid ? sp_ctx_id : palette_present ? palette_bin_ctx : sf_ctx_id;
+    wire cu_bin_is_ep = sc_bin_valid ? sc_is_ep : sp_bin_valid ? sp_is_ep : palette_present ? palette_bin_ep : sf_is_ep;
     wire [1:0] drain_tag;
     wire [PIXEL_WIDTH-1:0] drain_data;
     wire record_valid,record_done,record_ready,pcm_take;
@@ -730,7 +731,7 @@ module cabac_enc_top #(
     // =========================================================================
     // synthesis translate_off
     always @(posedge clk) begin
-        if (palette_ep && (sc_bin_valid || sp_bin_valid || sf_bin_valid || extra_record))
+        if (palette_present && (sc_bin_valid || sp_bin_valid || sf_bin_valid || extra_record))
             $fatal(1,"Palette bins overlap another CU syntax source");
         // Warn if multiple mutually-exclusive bin sources assert simultaneously
         if (eff_ctu_sao_delay_en) begin

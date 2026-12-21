@@ -1152,14 +1152,26 @@ module hevc_encoder_top #(
     wire [11:0] palette_escapes;
     wire [10:0] palette_runs;
     wire [21:0] palette_sad;
-    wire palette_bin_valid, palette_bin_value, palette_bin_ready, palette_done;
+    wire palette_bin_valid, palette_bin_value, palette_bin_ready, palette_done, palette_bin_ep;
+    wire [7:0] palette_bin_ctx;
     reg latched_palette, cabac_palette;
+    // Declare the shared CABAC inputs before the Palette generate scope.
+    reg  [2:0]  cabac_cu_l2;
+    reg cabac_bypass;
+    reg         cabac_cu_code_dqp;
+    reg signed [6:0] cabac_cu_dqp_val;
     wire palette_leaf=palette_enabled && cu_size<=32;
-    wire palette_ready=!palette_enabled || (palette_leaf ? palette_decided : palette_idle);
-    // With one entry and no escapes, all indices and the entire run are
-    // inferred. Preserve an exact IBC decision when both tools are enabled.
-    wire leaf_palette=palette_leaf && palette_decided && palette_size==1 &&
-                      palette_escapes==0 && !(ibc_win && ibc_exact);
+    wire palette_scored, palette_win;
+    wire palette_simple=palette_size==1 && palette_escapes==0;
+    // Select a lossless Palette trial whenever CU bypass is available.
+    // The trial and the final CU flag must agree on escape quantization.
+    wire palette_bypass=tq_enabled;
+    wire palette_ready=!palette_enabled || (palette_leaf ?
+                       (palette_decided && (palette_simple || palette_scored)) : palette_idle);
+    // Preserve an exact current-picture match. Otherwise prefer the
+    // inferred one-colour case or a winning scored multi-symbol trial.
+    wire leaf_palette=palette_leaf && palette_decided && !(ibc_win && ibc_exact) &&
+                      (palette_simple || (palette_scored && palette_win && !ibc_win));
     wire leaf_pcm=policy_enable && policy_decided && policy_pcm;
     wire leaf_direct=leaf_pcm || leaf_palette;
     wire leaf_ibc=ibc_enabled && ibc_win && !leaf_direct;
@@ -1343,7 +1355,8 @@ module hevc_encoder_top #(
     wire [2:0]  md_eff_chroma_pred_mode  = md_mode_valid ? rmd_eff_chroma_pred_mode  : md_latched_chroma_pred_mode;
     wire [5:0]  md_eff_chroma_dir        = leaf_direct ? 1 : md_mode_valid ? rmd_eff_chroma_dir        : md_latched_chroma_dir;
     // Only promote a protected merge to skip after all three planes prove zero.
-    wire leaf_bypass = !leaf_pcm && (exact_picture || (policy_enable && policy_decided && policy_bypass));
+    wire leaf_bypass = leaf_palette ? palette_bypass :
+                       !leaf_pcm && (exact_picture || (policy_enable && policy_decided && policy_bypass));
     wire md_eff_skip_flag = !leaf_ibc && !leaf_direct && !leaf_bypass && (md_mode_valid ? md_best_skip_flag : md_latched_skip_flag);
     wire        md_eff_merge_flag        = leaf_ibc ? 0 : leaf_direct ? 0 : md_mode_valid ? md_best_merge_flag        : md_latched_merge_flag;
     wire [2:0]  md_eff_merge_idx         = md_mode_valid ? md_best_merge_idx         : md_latched_merge_idx;
@@ -3684,12 +3697,26 @@ module hevc_encoder_top #(
                    cu_x==0 && cu_y==0 && xheads[ctu_x];
         wire reset_history=top_blocked[ctu_y] || (wpp && active_ctu_cols==1);
         wire save_history=wpp && ctu_x==1 && trigger_leaf_cu && cu_is_last_in_ctu;
+        wire [9:0] run_addr;
+        wire [16:0] run_data;
+        wire [11:0] escape_addr;
+        wire [10:0] escape_data;
+        reg [31:0] normal_cost;
+        always @(posedge clk) if(md_mode_valid) normal_cost<=md_best_rd_cost;
+        palette_cost u_cost (
+            .clk(clk),.rst_n(rst_n),.decided(palette_decided),.accept(trigger_leaf_cu),
+            .bypass(palette_bypass),.ten_bit(depth_code==1),.chroma(active_format[1:0]),
+            .side(cu_size[5:0]),.size(palette_size),.reuse_count(palette_reuse_count),
+            .runs(palette_runs),.escapes(palette_escapes),.sad(palette_sad),
+            .lambda_q8({10'd0,md_lambda_motion_q8}),.normal_cost(normal_cost),
+            .valid(palette_scored),.win(palette_win)
+        );
         palette_trial u_trial (
             .clk(clk),.rst_n(rst_n),.start(request),
             .accept(trigger_leaf_cu),.choose(leaf_palette),.consumed(palette_done),
             .clear(ctu_frame_start || (first && reset_history)),
             .restore(first && wpp && !reset_history),.save(save_history),
-            .bypass(exact_picture),.depth_code(depth_code),.chroma_format(active_format[1:0]),
+            .bypass(palette_bypass),.depth_code(depth_code),.chroma_format(active_format[1:0]),
             .side(cu_size[5:0]),.qp(ctu_eff_qp),
             .cb_qp_offset(eff_total_cb_off_r),.cr_qp_offset(eff_total_cr_off_r),
             .idle(palette_idle),.decided(palette_decided),.orig_read(palette_read),
@@ -3700,20 +3727,42 @@ module hevc_encoder_top #(
             .pred_size(previous_size),.reused(reuse_flags),
             .run_count(palette_runs),.escape_count(palette_escapes),.sad(palette_sad),
             .entry_addr(entry_addr),.entry_data(entry_data),
-            .run_addr(10'd0),.run_data(),.escape_addr(12'd0),.escape_data(),
+            .run_addr(run_addr),.run_data(run_data),.escape_addr(escape_addr),.escape_data(escape_data),
             .out_valid(palette_valid),.out_last(palette_last),
             .out_comp(palette_comp),.out_x(palette_x),.out_y(palette_y),.out_pixel(palette_pixel)
         );
+        wire header_valid, header_value, header_done, body_valid, body_value, body_ep, body_done;
+        wire [7:0] body_ctx;
         palette_header u_header (
             .clk(clk),.rst_n(rst_n),
             .start(cabac_state==CABAC_WAIT_CU_DONE && cabac_cu_done && cabac_palette),
             .mono(active_format[1:0]==0),.ten_bit(depth_code==1),.escapes(palette_escapes!=0),
             .pred_size(previous_size),.size(palette_size),.num_reused(palette_reuse_count),
             .reused(reuse_flags),.entry_addr(entry_addr),.entry_data(entry_data),
-            .bin_ready(palette_bin_ready),.bin_valid(palette_bin_valid),
-            .bin_value(palette_bin_value),.done(palette_done)
+            .bin_ready(palette_bin_ready),.bin_valid(header_valid),
+            .bin_value(header_value),.done(header_done)
         );
+        // The PPS has no CU chroma QP adjustment list. Pending luma
+        // delta syntax also applies to bypass CUs with escape samples.
+        syntax_palette u_body (
+            .clk(clk),.rst_n(rst_n),.start(header_done && !palette_simple),
+            .size(palette_size),.run_count(palette_runs),.escape_count(palette_escapes),
+            .log2_size(cabac_cu_l2),.ten_bit(depth_code==1),.bypass(cabac_bypass),
+            .dqp_pending(cabac_cu_code_dqp),.chroma_pending(1'b0),.delta_qp(cabac_cu_dqp_val),
+            .run_addr(run_addr),.run_data(run_data),.escape_addr(escape_addr),.escape_data(escape_data),
+            .bin_ready(palette_bin_ready),.bin_valid(body_valid),.bin_value(body_value),
+            .bin_ep(body_ep),.bin_ctx(body_ctx),.done(body_done)
+        );
+        assign palette_bin_valid=header_valid || body_valid;
+        assign palette_bin_value=header_valid ? header_value : body_value;
+        assign palette_bin_ep=header_valid || body_ep;
+        assign palette_bin_ctx=body_ctx;
+        assign palette_done=(header_done && palette_simple) || body_done;
     end else begin : no_palette
+        assign palette_scored=0;
+        assign palette_win=0;
+        assign palette_bin_ep=0;
+        assign palette_bin_ctx=0;
         assign palette_idle=1;
         assign palette_decided=0;
         assign palette_read=0;
@@ -7161,7 +7210,6 @@ module hevc_encoder_top #(
 
     // CABAC_FE packed coefficient read address (forward-declared wires)
     reg         cabac_cu_coeff_bank;
-    reg  [2:0]  cabac_cu_l2;
     reg  [1:0]  cabac_cur_comp;
     reg  [3:0]  cabac_cur_slot;
     wire [11:0] cabac_y_off_w = calc_rqt_y_offset(cabac_cur_slot, cabac_cu_l2);
@@ -7572,9 +7620,10 @@ module hevc_encoder_top #(
     // CU finish / dQP / promoted skip control signals (single-cycle in RQT_CU_FIN)
     wire        rqt_leaf_any_cbf     = rqt_cu_any_luma_cbf | rqt_cu_any_cb_cbf | rqt_cu_any_cr_cbf;
     wire        rqt_leaf_promoted_skip = !rqt_cu_is_intra && (rqt_cu_part_mode == 3'd0) && rqt_cu_merge && !rqt_leaf_any_cbf;
-    wire        rqt_leaf_emit_dqp    = rqt_cu_dqp_en && !ctu_dqp_coded && rqt_leaf_any_cbf;
+    wire rqt_leaf_qp_present = latched_palette ? palette_escapes!=0 : rqt_leaf_any_cbf;
+    wire rqt_leaf_emit_dqp = rqt_cu_dqp_en && !ctu_dqp_coded && rqt_leaf_qp_present;
     wire signed [6:0] rqt_leaf_dqp_val = $signed({1'b0, rqt_cu_eff_qp}) - $signed({1'b0, last_coded_qp});
-    wire [5:0]  rqt_fin_deblock_qp   = (rqt_cu_dqp_en && !(ctu_dqp_coded || rqt_leaf_any_cbf)) ? last_coded_qp : rqt_cu_eff_qp;
+    wire [5:0]  rqt_fin_deblock_qp   = (rqt_cu_dqp_en && !(ctu_dqp_coded || rqt_leaf_qp_present)) ? last_coded_qp : rqt_cu_eff_qp;
 
     assign rqt_cu_fin_push    = (rqt_state == RQT_CU_FIN);
     assign rqt_cu_done_pulse  = (rqt_state == RQT_CU_FIN) ||
@@ -8436,7 +8485,6 @@ module hevc_encoder_top #(
     reg cu_fifo_pcm[0:3],cabac_pcm;
     reg cu_fifo_palette[0:3];
     reg cu_fifo_bypass[0:3];
-    reg cabac_bypass;
     reg         cu_fifo_skip            [0:3];
     reg [1:0]   cu_fifo_skip_ctx        [0:3];
     reg         cu_fifo_merge           [0:3];
@@ -8528,8 +8576,6 @@ module hevc_encoder_top #(
     reg signed [11:0] cabac_cu_pu1_mvd_l1_x;
     reg signed [11:0] cabac_cu_pu1_mvd_l1_y;
     reg         cabac_cu_is_last_in_ctu;
-    reg         cabac_cu_code_dqp;
-    reg signed [6:0] cabac_cu_dqp_val;
     reg [`CTU_COORD_WIDTH-1:0] cabac_cu_ctu_x;
     reg [`CTU_COORD_WIDTH-1:0] cabac_cu_ctu_y;
     reg [1:0]   cabac_cu_slice_type;
@@ -9660,6 +9706,7 @@ module hevc_encoder_top #(
         .palette_enabled  (palette_enabled), .cu_palette(cabac_palette),
         .palette_bin_valid(palette_bin_valid), .palette_bin_value(palette_bin_value),
         .palette_bin_ready(palette_bin_ready),
+        .palette_bin_ep(palette_bin_ep),.palette_bin_ctx(palette_bin_ctx),
         .cu_intra_mode    (cabac_in_cu_intra_m),
         .cu_chroma_pred_mode (cabac_in_cu_chroma_pm),
         .cu_left_intra_mode (cabac_in_cu_left_m),
