@@ -1,26 +1,26 @@
 `timescale 1ns/1ps
-// Exercise the registered v2 prediction write port using alternating
+// Exercise the registered v1 and v2 prediction write port using alternating
 // banks. Read the previous TU while filling the next one, with gaps.
-module tb_recon_writes;
+module tb_recon_writes #(parameter W=12);
     reg clk=0,rst_n=0;
     always #1 clk=~clk;
     reg wr=0,rd=0;
-    reg [11:0] pixel;
+    reg [W-1:0] pixel;
     reg [5:0] x,y,u,v;
     reg [1:0] comp;
     wire ready,valid,rd_ready;
-    wire [11:0] result;
+    wire [W-1:0] result;
     wire [1:0] plane;
     wire last;
-    recon_unit #(.PIXEL_WIDTH(12),.REGISTER_PRED_WR(1)) dut(
-        .clk(clk),.rst_n(rst_n),.depth_code(2'd2),.comp(comp),
+    recon_unit #(.PIXEL_WIDTH(W),.REGISTER_PRED_WR(1)) dut(
+        .clk(clk),.rst_n(rst_n),.depth_code(W==10 ? 2'd1 : 2'd2),.comp(comp),
         .pred_valid(wr),.pred_ready(ready),.pred_x(x),.pred_y(y),.pred_pixel(pixel),
         .pred_last(x==31 && y[4:0]==31),.res_valid(rd),.res_ready(rd_ready),.res_coeff(16'sd0),
         .res_x_pu(u),.res_y_pu(v),.res_x_ctu(u),.res_y_ctu(v),.res_last(u==31 && v[4:0]==31),
         .out_valid(valid),.out_ready(1'b1),.out_pixel(result),.out_last(last),.out_comp(plane));
     integer bank,t,seen=0;
-    function automatic [11:0] value(input integer n,input integer p);
-        value=(n*689+p*19+11)&4095;
+    function automatic [W-1:0] value(input integer n,input integer p);
+        value=(n*689+p*19+11)&((1<<W)-1);
     endfunction
     always @(negedge clk) if(rst_n && valid) begin
         if(result!==value(seen/1024,seen%1024) || plane!==(seen/1024)%3 || last!==(seen%1024==1023))
@@ -45,7 +45,7 @@ module tb_recon_writes;
         @(negedge clk);wr=0;rd=0;
         repeat(4) @(negedge clk);
         if(seen!=6144) $fatal(1,"missing data %d",seen);
-        $display("PASS registered prediction writes, %0d pixels in alternating banks",seen);
+        $display("PASS registered prediction writes, %0d bits, %0d pixels in alternating banks",W,seen);
         $finish;
     end
 endmodule

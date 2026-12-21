@@ -6453,8 +6453,10 @@ module hevc_encoder_top #(
         end
     end
 
+    // Break the weighted-prediction path at the RAM input on both wrappers.
+    // The bank and address travel with the pixel while the residual is in flight.
     recon_unit #(.PIXEL_WIDTH(PIXEL_WIDTH),
-                 .REGISTER_PRED_WR(EXTENDED_PROFILE_EN)) u_recon_unit (
+                 .REGISTER_PRED_WR(1)) u_recon_unit (
         .depth_code(depth_code),
         .clk              (clk),
         .rst_n            (rst_n),

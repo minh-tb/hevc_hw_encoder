@@ -114,7 +114,7 @@ def directed(build):
         "tb_quant/tb_quant_parameters": (None,),
         "tb_quant/tb_depth_quant": (None,),
         "tb_transform/tb_depth_transform": (None,),
-        "tb_recon_unit/tb_recon_writes": (None,),
+        "tb_recon_unit/tb_recon_writes": lanes,
         "tb_recon_unit/tb_depth_recon": (None,),
         "tb_intra_pred_top/tb_depth_intra": ("BYPASS_RDPCM=0", "BYPASS_RDPCM=1"),
         "tb_intra_rmd/tb_depth_satd": (None,),

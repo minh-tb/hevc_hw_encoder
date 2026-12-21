@@ -106,7 +106,7 @@ Evaluated on **Foreman 128x128 10-bit** (`v4.0` default 3-frame sign-off run: PO
 
 The [runtime video interface](docs/runtime_video_interface.md) describes the 1920×1080 default, the legacy 128×128 preset, the v1 32-bit input, and the v2 64-bit input. Both packages use the same source manifest. Use the capability register to identify supported v2 formats.
 
-The [Phase 7 sign-off report](docs/phase7i_verification.md) covers the current 1920×1080 wrappers, all 12 runtime formats, HM 18.0 reconstruction checks and the 150 MHz Vivado OOC results. The earlier throughput and device figures in this README describe historical builds.
+The [Phase 8 sign-off report](docs/phase8i_verification.md) covers the 1920×1080 v1 and v2 wrappers, screen content coding, the 150 MHz Vivado OOC results and measured coding efficiency. See the [runtime interface](docs/runtime_video_interface.md) for format selection and IBC memory requirements. The [Phase 7 report](docs/phase7i_verification.md) documents the original 12-format verification. Earlier throughput and device figures in this README describe historical builds.
 
 Run [scripts/verify.py](scripts/verify.py) from the repository root. The unit tests need Icarus Verilog. Fresh runtime tests use MSYS2 Verilator and the local HM 18.0 decoder.
 
