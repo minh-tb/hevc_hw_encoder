@@ -61,6 +61,7 @@ def directed(build):
         "tb_inter_pred/tb_ibc_temporal": (None,),
         "tb_inter_pred/tb_ibc_deblock": (None,),
         "tb_inter_pred/tb_ibc_lists": (None,),
+        "tb_inter_pred/tb_bipred_restriction": (None,),
         "tb_inter_pred/tb_ibc_ref_idx": (None,),
         "tb_frame_store/tb_axi_word_arbiter": (None,),
         "tb_frame_store/tb_ibc_directory": (None,),

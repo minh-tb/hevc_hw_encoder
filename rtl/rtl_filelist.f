@@ -1,5 +1,5 @@
 // Centralized HEVC Hardware Encoder RTL Compilation Filelist
-// Canonical inventory: 3 headers (.vh) + 106 synthesizable Verilog modules (.v) = 109 files
+// Canonical inventory: 3 headers (.vh) + 107 synthesizable Verilog modules (.v) = 110 files
 +incdir+rtl/common
 
 // Common definitions & arbiters
@@ -59,6 +59,7 @@ rtl/inter/ibc_vector.v
 rtl/inter/ibc_prediction.v
 rtl/inter/ibc_amvp.v
 rtl/inter/ibc_trial.v
+rtl/inter/bipred_restriction.v
 rtl/inter/mvp_predictor.v
 rtl/inter/ref_frame_buffer.v
 rtl/inter/ref_search_cache.v

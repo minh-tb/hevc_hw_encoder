@@ -562,6 +562,36 @@ module tb_b_frame_encoder;
                 uut.u_inloop_filters.db_pix_wr_data!=(uut.u_inloop_filters.u_deblock.write_cnt==3 ?
                     uut.u_inloop_filters.u_deblock.px_q[0] : uut.u_inloop_filters.u_deblock.px_p[0]));
     end
+    // Audit the post-list decision before RDO can discard a restricted
+    // candidate. A different winning PU is legal after the cost changes.
+    genvar guard_index;
+    generate for (guard_index=0;guard_index<5;guard_index=guard_index+1) begin : check_merge
+        always @(posedge clk) if (rst_n && uut.merge_s2_valid_out &&
+                                  uut.merge_valid_s2_bus[guard_index] &&
+                                  uut.merge_restriction[guard_index].l0_only) begin
+            if (!act_format[6] || !uut.merge_8x8 ||
+                uut.merge_dir_s2_flat[2*guard_index+:2]!=0 ||
+                uut.merge_mv_l1_x_s2_flat[12*guard_index+:12]!=0 ||
+                uut.merge_mv_l1_y_s2_flat[12*guard_index+:12]!=0 ||
+                uut.merge_ref_l1_s2_flat[4*guard_index+:4]!=0)
+                $fatal(1,"invalid 8x8 merge restriction");
+            if ($test$plusargs("TRACE_SCC_BI"))
+                $display("SCC_L0 poc=%0d x=%0d y=%0d index=%0d mv0=%0d,%0d mv1=%0d,%0d",
+                    uut.gop_frame_poc,uut.cu_x,uut.cu_y,guard_index,
+                    $signed(uut.merge_mv_l0_x_s2_flat[12*guard_index+:12]),
+                    $signed(uut.merge_mv_l0_y_s2_flat[12*guard_index+:12]),
+                    $signed(uut.raw_merge_x1[12*guard_index+:12]),
+                    $signed(uut.raw_merge_y1[12*guard_index+:12]));
+        end
+    end endgenerate
+    always @(posedge clk) if (rst_n && $test$plusargs("TRACE_SCC_BI")) begin
+        if (uut.u_inter_pred.me_state==uut.u_inter_pred.ME_BI_L1_WAIT &&
+            uut.u_inter_pred.fme_done && uut.u_inter_pred.bi_drop_l1)
+            $display("SCC_AMVP_RESTRICT poc=%0d",uut.gop_frame_poc);
+        if (uut.latched_ibc && uut.ibc_out_valid && uut.wp_active &&
+            (!uut.inter_pred_valid || uut.inter_pred_pixel!=uut.ibc_out_pixel))
+            $fatal(1,"weighted current-picture prediction");
+    end
     integer palette_flag_count=0;
     integer palette_coded=0, palette_chosen=0;
     always @(posedge clk) if (rst_n) begin

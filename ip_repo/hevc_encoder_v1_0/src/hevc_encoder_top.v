@@ -1993,6 +1993,37 @@ module hevc_encoder_top #(
             query_idx1 <= nbr_idx1;
         end
     end
+    // 7-40: this PPS keeps deblocking enabled, so a current-picture
+    // reference always requires two versions of the decoded picture.
+    // Capture the requested PU dimensions in units of four luma pixels.
+    reg merge_8x8;
+    always @(posedge clk) begin
+        if (!rst_n) merge_8x8<=0;
+        else if (mvp_request) merge_8x8<=req_pu_bw==2 && req_pu_bh==2;
+    end
+
+    // Apply 8-102/103 after the complete list is built. Keep the merge
+    // index intact. MC, RDO and stored motion must see the same direction.
+    wire [9:0] raw_merge_dir;
+    wire [59:0] raw_merge_x1, raw_merge_y1;
+    wire [19:0] raw_merge_ref1;
+    genvar mi;
+    generate for (mi=0;mi<5;mi=mi+1) begin : merge_restriction
+        wire [2:0] slot0=merge_ref_l0_s2_flat[4*mi] ? ref_l0[5:3] : ref_l0[2:0];
+        wire [2:0] slot1=raw_merge_ref1[4*mi] ? ref_l1[5:3] : ref_l1[2:0];
+        wire drop_l1;
+        bipred_restriction u_rule (
+            .two_versions(ibc_enabled),.block_8x8(merge_8x8),.same_picture(slot0==slot1),
+            .x0(merge_mv_l0_x_s2_flat[12*mi+:12]),.y0(merge_mv_l0_y_s2_flat[12*mi+:12]),
+            .x1(raw_merge_x1[12*mi+:12]),.y1(raw_merge_y1[12*mi+:12]),.drop_l1(drop_l1)
+        );
+        wire l0_only=raw_merge_dir[2*mi+:2]==2 && drop_l1;
+        assign merge_dir_s2_flat[2*mi+:2]=l0_only ? 2'd0 : raw_merge_dir[2*mi+:2];
+        assign merge_mv_l1_x_s2_flat[12*mi+:12]=l0_only ? 12'd0 : raw_merge_x1[12*mi+:12];
+        assign merge_mv_l1_y_s2_flat[12*mi+:12]=l0_only ? 12'd0 : raw_merge_y1[12*mi+:12];
+        assign merge_ref_l1_s2_flat[4*mi+:4]=l0_only ? 4'd0 : raw_merge_ref1[4*mi+:4];
+    end endgenerate
+
     mvp_predictor #(
         .PIPELINED (1),
         .MV_W      (12),
@@ -2037,13 +2068,13 @@ module hevc_encoder_top #(
         .amvp_mv_l1_y_flat     (amvp_mv_l1_y_flat),
         .merge_valid_out       (merge_s2_valid_out),
         .merge_valid_s2        (merge_valid_s2_bus),
-        .merge_dir_s2_flat     (merge_dir_s2_flat),
+        .merge_dir_s2_flat     (raw_merge_dir),
         .merge_mv_l0_x_s2_flat (merge_mv_l0_x_s2_flat),
         .merge_mv_l0_y_s2_flat (merge_mv_l0_y_s2_flat),
-        .merge_mv_l1_x_s2_flat (merge_mv_l1_x_s2_flat),
-        .merge_mv_l1_y_s2_flat (merge_mv_l1_y_s2_flat),
+        .merge_mv_l1_x_s2_flat (raw_merge_x1),
+        .merge_mv_l1_y_s2_flat (raw_merge_y1),
         .merge_ref_l0_s2_flat  (merge_ref_l0_s2_flat),
-        .merge_ref_l1_s2_flat  (merge_ref_l1_s2_flat)
+        .merge_ref_l1_s2_flat  (raw_merge_ref1)
     );
 
     // Inter Sub-PU RDO Controller FSM
@@ -5262,6 +5293,7 @@ module hevc_encoder_top #(
         .pu_grid_w             (spu_grid_w),
         .pu_grid_h             (spu_grid_h),
         .pu_stride_8           (spu_cu_l2_r == 3'd5),
+        .two_versions          (ibc_enabled),
         .pu_bipred_restricted  (!bup_active && spu_active && (spu_cu_l2_r == 3'd3)),
         .best_amvp_cost        (search_best_amvp_cost),
         .best_merge_cost       (search_best_merge_cost),

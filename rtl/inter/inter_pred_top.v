@@ -79,6 +79,7 @@ module inter_pred_top #(
     input  wire [2:0]                  pu_grid_h,
     input  wire                        pu_stride_8,
     input  wire                        pu_bipred_restricted,
+    input  wire                        two_versions,
     output reg  [COST_W-1:0]           best_amvp_cost,
     output reg  [COST_W-1:0]           best_merge_cost,
 
@@ -472,6 +473,15 @@ module inter_pred_top #(
     wire signed [MV_QP_W-1:0] cur_mrg_mv1_y = merge_mv_l1_y_s2_flat[mrg_idx_r*MV_QP_W +: MV_QP_W];
     wire [2:0] merge_slot0=multi && merge_ref0[4*mrg_idx_r] ? slot_alt0 : ref_slot_in;
     wire [2:0] merge_slot1=multi && merge_ref1[4*mrg_idx_r] ? slot_alt1 : ref_slot_l1;
+    // 8.5.3.2.1. With two fractional vectors and different motion, an
+    // 8x8 CU cannot use the bi cost. L0 competes separately. Check each
+    // L1 predictor before ranking it, also when mvd_l1_zero is in use.
+    wire bi_drop_l1;
+    bipred_restriction #(.MV_W(MV_QP_W)) u_bi_rule (
+        .two_versions(two_versions === 1'b1),.block_8x8(me_cu_size_log2_r==3 && !me_rect_en_r),
+        .same_picture(ref_slot_l0_r==ref_slot_l1_r),
+        .x0(l0_mv_x_r),.y0(l0_mv_y_r),.x1(fme_mv_x_w),.y1(fme_mv_y_w),.drop_l1(bi_drop_l1)
+    );
     wire prefer_bi=!me_tz_only_r && me_slice_b_r && !me_bipred_res_r && bi_valid_r &&
                    cost_bi_cmp<cost_l0_4tile_cmp && cost_bi_cmp<cost_l1_cmp;
     wire prefer_l1=!me_tz_only_r && me_slice_b_r && cost_l1_cmp<cost_l0_cmp;
@@ -841,7 +851,7 @@ module inter_pred_top #(
                 ME_BI_L1_WAIT: begin
                     if (fme_done) begin
                         if (me_mvd_l1_zero_r && !bi_cand_idx_r) begin
-                            bi_valid_r       <= 1'b1;
+                            bi_valid_r       <= !bi_drop_l1;
                             bi_l1_mv_x_r     <= fme_mv_x_w;
                             bi_l1_mv_y_r     <= fme_mv_y_w;
                             bi_sad_r         <= fme_sad_w;
@@ -860,7 +870,8 @@ module inter_pred_top #(
                                 me_state             <= ME_COMPARE;
                             end
                         end else if (me_mvd_l1_zero_r && bi_cand_idx_r) begin
-                            if (fme_sad_w < bi_sad_r) begin
+                            if (!bi_drop_l1 && (!bi_valid_r || fme_sad_w < bi_sad_r)) begin
+                                bi_valid_r <= 1'b1;
                                 bi_l1_mv_x_r     <= fme_mv_x_w;
                                 bi_l1_mv_y_r     <= fme_mv_y_w;
                                 bi_sad_r         <= fme_sad_w;
@@ -870,7 +881,7 @@ module inter_pred_top #(
                             search_use_l1_slot_r <= 1'b0;
                             me_state             <= ME_COMPARE;
                         end else begin
-                            bi_valid_r           <= 1'b1;
+                            bi_valid_r           <= !bi_drop_l1;
                             bi_l1_mv_x_r         <= fme_mv_x_w;
                             bi_l1_mv_y_r         <= fme_mv_y_w;
                             bi_sad_r             <= fme_sad_w;
